@@ -66,6 +66,14 @@
     Parameters VerifiedClaimsYaml/FailedClaimsYaml/UnverifiedClaimsYaml/DecisionsYaml
     override specific sections; the rest are inherited from the existing checkpoint.
 
+.PARAMETER ExpectedHead
+    Bound HEAD-transition postcondition. The canonical runner also supplies its EpochId,
+    Wave, phase and matching RESYNC_REQUIRED receipt; this is not a generic HEAD override.
+
+.PARAMETER ExpectedCheckpointSha256
+    Compare-and-swap precondition for the prior operational checkpoint. A write-ahead
+    receipt records the exact new checkpoint hash before atomic replacement.
+
 .PARAMETER WriteHandoffCopy
     Also writes planning/lifecycle/context-epoch.yaml (git-tracked handoff copy).
 #>
@@ -94,6 +102,8 @@ param(
     [string]$ArtifactsYaml        = "",
     [string]$AdditionalArtifactsYaml = "",
 
+    [string]$ExpectedHead = "",
+    [string]$ExpectedCheckpointSha256 = "",
     [switch]$PreserveEvidence,
     [switch]$WriteHandoffCopy
 )
@@ -157,6 +167,22 @@ if (Test-Path -LiteralPath $coreProvenancePath -PathType Leaf) {
 }
 
 # ---------------------------------------------------------------------------
+# Provision checkout-local runtime files without modifying tracked project configuration.
+# ---------------------------------------------------------------------------
+$runtimeHelper = Join-Path $PSScriptRoot 'local_runtime_exclusions.py'
+if (-not (Test-Path -LiteralPath $runtimeHelper -PathType Leaf)) { throw 'LOCAL_RUNTIME_EXCLUSION_TOOL_MISSING' }
+if ((Test-Path -LiteralPath $coreProvenancePath -PathType Leaf) -and
+    $runtimeHelper -eq (Join-Path $ProjectRoot '.mxagile/tools/local_runtime_exclusions.py')) {
+    if ($core.PSObject.Properties.Name -notcontains 'recovery_tools' -or
+        $core.recovery_tools.PSObject.Properties.Name -notcontains 'local_runtime_exclusions.py' -or
+        (Get-FileHash -LiteralPath $runtimeHelper -Algorithm SHA256).Hash.ToLowerInvariant() -ne $core.recovery_tools.'local_runtime_exclusions.py') {
+        throw 'RECOVERY_TOOL_INTEGRITY_FAILED: local runtime provisioning refused.'
+    }
+}
+$runtimeOutput = & python -B $runtimeHelper --project-root $ProjectRoot
+if ($LASTEXITCODE -ne 0) { throw "LOCAL_CONCORD_RUNTIME_EXCLUSION_FAILED: $runtimeOutput" }
+
+# ---------------------------------------------------------------------------
 # Helper: extract a YAML array block (e.g. verified:, failed:) from content
 # ---------------------------------------------------------------------------
 function Extract-YamlBlock {
@@ -164,6 +190,7 @@ function Extract-YamlBlock {
     if ([string]::IsNullOrEmpty($content)) { return "" }
     $lines = $content -split "`r?`n"
     $collecting = $false
+    $indentless = $false
     $result = [System.Collections.Generic.List[string]]::new()
     foreach ($line in $lines) {
         if ($line -match "^${key}:\s*\[\]") { return "" }
@@ -172,8 +199,11 @@ function Extract-YamlBlock {
             continue
         }
         if ($collecting) {
-            if ($line -match '^\S' -and $line -notmatch '^\s') { break }
-            if (-not [string]::IsNullOrWhiteSpace($line)) { $result.Add($line) }
+            if ($line -match '^\S' -and $line -notmatch '^-(\s|$)') { break }
+            if ($line -match '^-(\s|$)') { $indentless = $true }
+            if (-not [string]::IsNullOrWhiteSpace($line)) {
+                $result.Add($(if ($indentless) { '  ' + $line } else { $line }))
+            }
         }
     }
     if ($result.Count -eq 0) { return "" }
@@ -268,6 +298,11 @@ if ($PreserveEvidence) {
             break
         }
     }
+}
+if ($ExpectedHead) { $RolloverReason = "expected_head_transition" }
+if ($ExpectedHead -and -not [string]::IsNullOrWhiteSpace($existingVerified)) {
+    $existingUnverified = @($existingUnverified, $existingVerified | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+    $existingVerified = ""
 }
 if (-not [string]::IsNullOrWhiteSpace($AdditionalArtifactsYaml)) {
     $existingArtifacts = @($existingArtifacts, $AdditionalArtifactsYaml | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
@@ -409,7 +444,33 @@ if (-not (Test-Path -LiteralPath $concordDir -PathType Container)) {
 }
 
 $targetPath = Join-Path $concordDir "context-epoch.yaml"
-$tmpPath    = Join-Path $concordDir "context-epoch.yaml.tmp"
+$tmpPath    = Join-Path $concordDir ("context-epoch." + [Guid]::NewGuid().ToString('N') + ".tmp")
+function Assert-ExpectedCheckpoint {
+    $transitionPath = Join-Path $ProjectRoot '.mxagile\state\runs\head-transition.json'
+    if (Test-Path -LiteralPath $transitionPath) {
+        $transition = Get-Content -LiteralPath $transitionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($transition.state -notin @('COMPLETED', 'ABORTED')) {
+            if (-not $ExpectedHead -or $transition.state -ne 'RESYNC_REQUIRED' -or $transition.transition_id -ne $EpochId -or
+                $transition.post_identity.head -ne $ExpectedHead -or $transition.epoch_sha256 -ne $ExpectedCheckpointSha256) {
+                throw 'HEAD_TRANSITION_INCOMPLETE'
+            }
+        }
+    }
+    if ($ExpectedHead) {
+        $observedHead = (& git -C $ProjectRoot rev-parse HEAD | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $observedHead -ne $ExpectedHead) { throw 'HEAD_TRANSITION_POST_STATE_CHANGED' }
+        & git -C $ProjectRoot ls-files -u | ForEach-Object { throw 'GIT_OPERATION_IN_PROGRESS' }
+        foreach ($marker in @('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')) {
+            $markerPath = (& git -C $ProjectRoot rev-parse --git-path $marker | Out-String).Trim()
+            if (-not [System.IO.Path]::IsPathRooted($markerPath)) { $markerPath = Join-Path $ProjectRoot $markerPath }
+            if (Test-Path -LiteralPath $markerPath) { throw 'GIT_OPERATION_IN_PROGRESS' }
+        }
+    }
+    if ($ExpectedCheckpointSha256 -and ((Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash -ne $ExpectedCheckpointSha256)) {
+        throw 'HEAD_TRANSITION_EPOCH_CHANGED'
+    }
+}
+Assert-ExpectedCheckpoint
 $resyncRunId = "RUN-$([Guid]::NewGuid().ToString('N').Substring(0, 12))"
 function Write-ResyncEvent {
     param([string]$EventType)
@@ -417,15 +478,25 @@ function Write-ResyncEvent {
     if (-not (Test-Path -LiteralPath $writer)) { $writer = Join-Path $PSScriptRoot 'run_events.py' }
     $python = Get-Command python -ErrorAction SilentlyContinue
     $git = Get-Command git -ErrorAction SilentlyContinue
-    if (-not $python -or -not $git -or -not (Test-Path -LiteralPath $writer)) { return }
+    if (-not $python -or -not $git -or -not (Test-Path -LiteralPath $writer)) { return 'UNAVAILABLE' }
     & $git.Source -C $ProjectRoot check-ignore --quiet -- '.mxagile/state/runs/events-PROJECT_HISTORY-2099-12.jsonl' 2>$null
-    if ($LASTEXITCODE -ne 0) { return }
-    $payload = @{ epoch_id = $EpochId; rollover_reason = $RolloverReason; current_phase = $detectedPhase } | ConvertTo-Json -Compress
-    $eventCode = 'import json,sys; from pathlib import Path; sys.path.insert(0,str(Path(sys.argv[1]).resolve().parent)); import run_events; run_events.append_event(Path(sys.argv[2]),sys.argv[3],run_id=sys.argv[4],mission_id=sys.argv[5] or None,wave_id=sys.argv[6] or None,actor="lifecycle_resync",host="mxagile",payload=json.loads(sys.argv[7]))'
-    & $python.Source -B -c $eventCode $writer $ProjectRoot $EventType $resyncRunId $MissionId $detectedWave $payload | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Warning "Lifecycle event audit unavailable: $EventType" }
+    if ($LASTEXITCODE -ne 0) { return 'STORE_NOT_IGNORED' }
+    $requestPath = Join-Path $concordDir ([Guid]::NewGuid().ToString('N') + '.audit-request.tmp')
+    try {
+        $request = @{ event_type = $EventType; run_id = $resyncRunId; mission_id = $MissionId; wave_id = $(if ($detectedWave) { $detectedWave } else { $null });
+            actor = 'lifecycle_resync'; host = 'mxagile'; payload = @{ epoch_id = $EpochId; rollover_reason = $RolloverReason; current_phase = $detectedPhase } }
+        [System.IO.File]::WriteAllText($requestPath, ($request | ConvertTo-Json -Depth 8 -Compress), [System.Text.UTF8Encoding]::new($false))
+        & $python.Source -B $writer --project-root $ProjectRoot append --request $requestPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Audit append failed' }
+        return 'RECORDED'
+    } catch {
+        Write-Warning "Lifecycle event audit unavailable: $EventType"
+        return 'UNAVAILABLE'
+    } finally {
+        if (Test-Path -LiteralPath $requestPath) { Remove-Item -LiteralPath $requestPath -Force }
+    }
 }
-Write-ResyncEvent 'lifecycle_resync_started'
+$auditStarted = Write-ResyncEvent 'lifecycle_resync_started'
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText($tmpPath, $yaml, $utf8NoBom)
@@ -440,14 +511,34 @@ foreach ($field in $requiredFields) {
     }
 }
 
-# Atomic rename: replace target with tmp
-if (Test-Path -LiteralPath $targetPath) {
-    Remove-Item -LiteralPath $targetPath -Force
+try {
+    Assert-ExpectedCheckpoint
+    if ($EpochId -match '^HEADTX-[a-f0-9]{32}$' -and $ExpectedHead -and $ExpectedCheckpointSha256) {
+        $receiptPath = Join-Path $ProjectRoot '.mxagile\state\runs\head-transition-checkpoint.json'
+        $receiptTmp = $receiptPath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+        $receipt = @{ transition_id = $EpochId; head = $ExpectedHead; before_sha256 = $ExpectedCheckpointSha256;
+            after_sha256 = (Get-FileHash -LiteralPath $tmpPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+        try {
+            [System.IO.File]::WriteAllText($receiptTmp, ($receipt | ConvertTo-Json -Compress), $utf8NoBom)
+            if (Test-Path -LiteralPath $receiptPath) { [System.IO.File]::Replace($receiptTmp, $receiptPath, [NullString]::Value) }
+            else { [System.IO.File]::Move($receiptTmp, $receiptPath) }
+        } finally {
+            if (Test-Path -LiteralPath $receiptTmp) { Remove-Item -LiteralPath $receiptTmp -Force }
+        }
+    }
+    if (Test-Path -LiteralPath $targetPath) {
+        [System.IO.File]::Replace($tmpPath, $targetPath, [NullString]::Value)
+    } else {
+        [System.IO.File]::Move($tmpPath, $targetPath)
+    }
+} finally {
+    if (Test-Path -LiteralPath $tmpPath) { Remove-Item -LiteralPath $tmpPath -Force }
 }
-Move-Item -LiteralPath $tmpPath -Destination $targetPath -Force
 
 Write-Host "Checkpoint written: $targetPath" -ForegroundColor Green
-Write-ResyncEvent 'lifecycle_resync_completed'
+$auditCompleted = Write-ResyncEvent 'lifecycle_resync_completed'
+# Keep native CLI audit reporting off the success stream used by PowerShell wrappers.
+Write-Host (@{ checkpoint_state = 'WRITTEN'; audit = @{ started = $auditStarted; completed = $auditCompleted } } | ConvertTo-Json -Compress)
 
 # ---------------------------------------------------------------------------
 # Optional: handoff copy to planning/lifecycle/

@@ -77,6 +77,7 @@ class ProjectFacts:
     planned_waves: set[str] = field(default_factory=set)
     migration_state: dict[str, Any] = field(default_factory=dict)
     last_update: dict[str, Any] = field(default_factory=dict)
+    head_transition: dict[str, Any] = field(default_factory=dict)
     core_provenance: dict[str, Any] = field(default_factory=dict)
     projection_status: dict[str, Any] = field(default_factory=dict)
     auxiliary_interruption: dict[str, Any] = field(default_factory=dict)
@@ -264,6 +265,15 @@ def load_project_facts(project_root: str | Path) -> ProjectFacts:
     facts.head = _git_value(root, "rev-parse", "HEAD")
     if facts.branch is None or facts.head is None:
         facts.load_issues.append("GIT_IDENTITY_UNAVAILABLE")
+    transition_path = root / '.mxagile/state/runs/head-transition.json'
+    if os.path.lexists(transition_path):
+        if str(Path(__file__).resolve().parent) not in sys.path:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from head_transition import status
+            facts.head_transition = status(root)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            facts.head_transition = {'state': 'INVALID'}
     _run_doctor(facts)
     return facts
 
@@ -333,6 +343,8 @@ def _lifecycle_integrity(facts: ProjectFacts) -> tuple[list[dict[str, str]], lis
         except ValueError as exc:
             code = str(exc)
             findings.append(_finding(code, 'Framework recovery requires a confirmed new host session; an acknowledged-update loop requires framework inspection, not another restart.', 'unavailable', '.mxagile/state/runs/framework-update-recovery.json', 'inspect' if code != 'FRAMEWORK_SESSION_RESTART_REQUIRED' else 'restart'))
+    if facts.head_transition and facts.head_transition.get('state') not in {'COMPLETED', 'ABORTED'}:
+        findings.append(_finding('HEAD_TRANSITION_INCOMPLETE', 'A bound HEAD transition is incomplete; inspect its receipt and use its exact resume/abort route.', 'fail', '.mxagile/state/runs/head-transition.json', 'resume'))
     migration = facts.migration_state
     migration_status = migration.get("status", "none") if migration else "none"
     canonicalization = migration.get("artifact_canonicalization", "none") if migration else "none"

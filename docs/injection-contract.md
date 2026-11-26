@@ -83,6 +83,11 @@ Consumers of this contract include:
 | `specs/` | CREATE | Empty directory | `mxagile-init.ps1` | Project | Never overwrite content | Idempotent (skip if exists) |
 | `planning/tasks/` | CREATE | Empty directory | `mxagile-init.ps1` | Project | Never overwrite content | Idempotent (skip if exists) |
 | `.gitignore` entries | MANAGED | N/A | `apply-project-agent-instructions.ps1` | Shared | Append missing entries | Idempotent (no duplicates appended) |
+| Git common-dir `info/exclude`, `MXAGILE LOCAL CONCORD RUNTIME` block | MANAGED LOCAL | `scripts/local_runtime_exclusions.py` | `install-core.ps1`; lazy epoch provisioning | MxAgile block; Git/developer owns surrounding file | Exact `/.concord/context-epoch.yaml` and `/.concord/delegation-handoffs/` only; no project commit or broad `.concord/` rule | Idempotent, preserves unowned entries; shared by local linked worktrees, files remain checkout-local |
+| `.concord/context-epoch.yaml`, `.concord/delegation-handoffs/` | LOCAL RUNTIME | Canonical epoch/handoff writers | Runtime tools | Checkout/session | Excluded locally, never implicitly untracked or moved into shared Git metadata | Existing tracked runtime is reported `TRACKED_RUNTIME`; requires explicit ownership reconciliation |
+| `.mxagile/tools/local_runtime_exclusions.py` | COPY | `scripts/local_runtime_exclusions.py` | `install-core.ps1` | MxAgile | Included in recovery tool fingerprint inventory | Canonical install/update only |
+| `.mxagile/tools/control-plane/head_transition.py` | COPY | `experiments/control-plane/head_transition.py` | `install-core.ps1` | MxAgile | Bound HEAD execution/recovery; included in recovery tool fingerprint inventory | Experimental Core only; not a generic HEAD authorization bypass |
+| `.mxagile/state/runs/head-transition.json`, `head-transition-checkpoint.json`, `head-transition.lock` | LOCAL RUNTIME | Bound Git operation and canonical epoch write-ahead receipt | Installed HEAD runner / epoch writer | Worktree runtime, framework-operated | Preserve on Core sync under existing ignored run-store contract | Incomplete receipt blocks delivery; exact completed post-state enables recovery, never independently grants Mission/Wave authority |
 
 ---
 

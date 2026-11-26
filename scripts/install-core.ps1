@@ -616,6 +616,9 @@ try {
     $updateMutationStarted = $true
     $updateStage = 'PROJECT_INITIALIZATION'
     Add-ContextModeRuntimeGitIgnore -Root $ProjectRoot
+    $runtimeExcludeOutput = & python -B (Join-Path $PSScriptRoot 'local_runtime_exclusions.py') --project-root $ProjectRoot
+    if ($LASTEXITCODE -ne 0) { throw "LOCAL_CONCORD_RUNTIME_EXCLUSION_FAILED: $runtimeExcludeOutput" }
+    Write-Host "LOCAL_CONCORD_RUNTIME_EXCLUSIONS: $runtimeExcludeOutput" -ForegroundColor DarkGray
 
     # Step 1a: MxAgile directory scaffold  -  also installs mxcli.exe
     $initScript = Join-Path $PSScriptRoot "mxagile-init.ps1"
@@ -886,7 +889,7 @@ try {
     $controlPlaneSource = Join-Path (Split-Path -Parent $PSScriptRoot) 'experiments/control-plane'
     $controlPlaneDest = Join-Path $destToolsDir 'control-plane'
     New-Item -ItemType Directory -Path $controlPlaneDest -Force | Out-Null
-    foreach ($controlPlaneFile in @('guard.py', 'enforcement.py', 'child_contract.py', 'control-plane-verdict.schema.json')) {
+    foreach ($controlPlaneFile in @('guard.py', 'enforcement.py', 'head_transition.py', 'child_contract.py', 'control-plane-verdict.schema.json')) {
         $controlPlaneFileSource = Join-Path $controlPlaneSource $controlPlaneFile
         if (-not (Test-Path -LiteralPath $controlPlaneFileSource -PathType Leaf)) {
             throw "Control-plane component not found: $controlPlaneFileSource"
@@ -994,6 +997,7 @@ try {
     }
     Copy-Item -LiteralPath $doctorSource -Destination (Join-Path $destToolsDir "project_compatibility.py") -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'projection_io.py') -Destination (Join-Path $destToolsDir 'projection_io.py') -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'local_runtime_exclusions.py') -Destination (Join-Path $destToolsDir 'local_runtime_exclusions.py') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'wave_ids.py') -Destination (Join-Path $destToolsDir 'wave_ids.py') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'framework_update_recovery.py') -Destination (Join-Path $destToolsDir 'framework_update_recovery.py') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dependency_health.py') -Destination (Join-Path $destToolsDir 'dependency_health.py') -Force
@@ -1110,6 +1114,7 @@ try {
                 "scripts/setup-agent-system.ps1",
                 "scripts/generate-mxagile-platform-skills.ps1",
                 "scripts/projection_io.py",
+                "scripts/local_runtime_exclusions.py",
                 "scripts/update-transaction.ps1"
             )
             consumer_note      = "Distribution-owned scripts are NOT consumer project artifacts. Their absence in a consumer project is expected and normal, never a defect."
@@ -1133,11 +1138,13 @@ try {
                 ".mxagile/tools/serve_project_board.py",
                 ".mxagile/tools/board_smoke.py",
                 ".mxagile/tools/project_compatibility.py",
+                ".mxagile/tools/local_runtime_exclusions.py",
                 ".mxagile/tools/git_index_integrity.py",
                 ".mxagile/tools/test_harness_cleanup.py",
                 ".mxagile/tools/mendix_merge_preflight.py",
                 ".mxagile/tools/control-plane/guard.py",
                 ".mxagile/tools/control-plane/enforcement.py",
+                ".mxagile/tools/control-plane/head_transition.py",
                 ".mxagile/tools/control-plane/child_contract.py",
                 ".mxagile/tools/control-plane/control-plane-verdict.schema.json",
                 ".mxagile/tools/control-plane/run_events.py",

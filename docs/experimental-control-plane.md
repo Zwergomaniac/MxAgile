@@ -5,6 +5,94 @@ Branch: `experiment/control-plane-sak-principles`.
 Baseline: `mxagile-reality-hardening-2026-11-11` at `53bf7d63ef4a3de8aa10564edbf09dd03a94b91c`.
 Full Release Gate: intentionally not run at this checkpoint.
 
+## RF-RICK-01: authorized HEAD transition
+
+The current Consumer report (`2a9ffa53` -> allowed `git pull --no-rebase` -> conflict-free
+merge `672fbf19` -> unchanged epoch -> `HEAD_STALE`) is `STILL_OPEN` on the investigated
+remote main `8312e07`; its enforcing experimental hook is not present in that main tree.
+The implementation in this experimental branch introduces a bound execution boundary,
+not a weakened HEAD check or a claimed PostToolUse hook.
+
+See [Lifecycle Re-Sync policy](../.mxagile/policies/lifecycle-resync.md) for the installed
+`head_transition.py execute/resume/abort` routes, supported options, receipt/lock ownership,
+postcondition checks and interrupted-checkpoint recovery. Raw HEAD-changing Git commands
+under the experimental adapter require that route. Unexpected external changes still fail
+closed, as do conflicts, branch/worktree mismatches and changed epoch/scope on resume.
+The canonical writer is reused; checkpoint replacement is atomic and prior verified
+claims are carried as unverified rather than silently revalidated on a new HEAD.
+
+The latest Consumer report additionally confirms that the manual canonical writer restored
+`WRITE_ALLOWED`; its reported registry/model/Git/SQLite checks were healthy. Those are
+Consumer-reported results, not independently re-run here, and support the classification
+as a lifecycle boundary defect rather than an unhealthy merge.
+
+Regression coverage follows the latest R1-R10 matrix: `HeadTransitionTests` exercises pull
+and explicit merge commits, conflicts/abort, rebase/cherry-pick, external drift, linked
+worktree, independent audit failure and idempotent post-resync. Additional cases cover
+interrupts on either side of atomic checkpoint replacement, dirty bases, detached rebase
+conflicts and preservation/staleness of evidence. Existing framework-update recovery tests
+cover one canonical resync, next action `delivery_preflight`, idempotent recovery, a separate
+audit outcome and the unchanged genuine-restart barrier. This is not Full Release
+Gate evidence and does not imply rollout to consumer projects or main.
+
+`LOCAL_CONCORD_RUNTIME_STATE_NOT_EXCLUDED` is a coupled installation/provisioning gap:
+without narrow local exclusions an epoch can accidentally become tracked during `git add`,
+and later block a clean Git transition. The same hardening provisions a managed Git
+common-dir `info/exclude` block for the epoch and delegation handoffs. No tracked project
+configuration is edited for these exclusions, no broad Concord directory rule is added,
+and tracked Concord project knowledge remains visible. `LocalConcordRuntimeTests` and the
+installed upgrade fixture cover provisioning, preservation, idempotent updates and linked
+worktrees. Already tracked runtime is reported, never silently untracked.
+
+The separate `NameError: lifecycle_resync` is reproducible with Windows PowerShell 5.1
+on the experimental writer, not the investigated main (which lacks this audit code).
+Audit append now uses a JSON request file and the audit CLI instead of native `python -c`
+quoting/empty positional arguments. Its availability is reported separately from the
+checkpoint; temporary request files are removed.
+
+## Frozen Lifecycle Verification — 2026-11-26
+
+No functionality was added after the verification scope freeze. The combined frozen
+Lifecycle/Mocketeer impact plan selected 42 suites with no unmapped paths (required tier 3).
+The canonical Impact command completed its 575-test Python phase with 7 failures,
+1 error and 1 skipped native-Claude discovery probe, then stopped before PowerShell.
+All eight status errors reproduce on unchanged HEAD `734fb25d`: `dependency_health`
+is absent from the status schema and the emitted dependency category is not represented.
+They are baseline defects, not evidence for weakening a lifecycle guard.
+
+The canonical `--tier release` run completed all 129 discovered PowerShell suites:
+112 PASS, 16 FAIL, 1 INCOMPLETE. Thirteen failing suites reproduce on an isolated
+unchanged-HEAD Git snapshot: revision invariant wording, provenance/routing wording,
+operating-mode/orientation/ownership wording, pre-existing project-name residue,
+inventory orphans, dependency startup projection wording, and status/board schema drift.
+The installer INCOMPLETE records its skipped already-initialized mxcli path. The missing
+explicit extension-bundled Claude runtime is a separate capability gap, never PASS.
+
+Three affected suites exposed change regressions. Native audit JSON had leaked onto
+PowerShell's success stream, corrupting nested rollover/pre-compaction return objects.
+The report now uses the host stream, preserving native CLI observability without changing
+wrapper return contracts. A disposable update fixture omitted the new runtime-exclusion
+helper and transition/writer payload; its payload is now complete. Its completed-resync
+expectation now checks `delivery_preflight`, not another `lifecycle_resync` cycle.
+Fresh repair evidence: rollover 94 checks PASS; coordinator 70 checks PASS;
+framework-update recovery 37 tests PASS; PS5.1/pwsh audit compatibility 2 tests PASS.
+The new consumer-name reference in this section's preceding report was also anonymized;
+pre-existing residue outside the authorized scope was not changed.
+
+The full release result remains **FAIL**, not a reconstructed PASS from targeted retries.
+No full rerun or release acceptance is claimed after the bounded repairs. Unchanged passing
+suite evidence is retained; baseline defects were not repaired to manufacture a green gate.
+Local checkpointing is distinct from release: the documented baseline exception in
+[Commit Authority](../.mxagile/policies/commit-authority.md) permits a bounded checkpoint
+with explicit outstanding evidence, subject to index/identity/secrets/staged-scope checks.
+No consumer rollout, push, runtime acceptance or main-branch fix is implied.
+
+Reproduce the combined selection with `python tests/run-impact-tests.py --list`; run
+`--tier impact` or `--tier release` with the same explicitly classified scope paths,
+excluding unrelated local editor/ignore changes. Use `--base 734fb25d` after checkpointing
+to include these workstream commits. Lifecycle and Mocketeer checkpoint diffs stay separate;
+only their impact-map file is shared, with each rule staged into its owning checkpoint.
+
 ## Decision Summary
 
 MxAgile already has canonical Mission/Wave state, context re-sync, update blocking, bounded

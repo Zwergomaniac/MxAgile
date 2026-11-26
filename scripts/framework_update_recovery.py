@@ -261,7 +261,7 @@ def restart_status(root):
     pending = value['restart_required']
     partial = safe_path(root, '.mxagile/state/update-transaction.json').exists()
     action = ('resume_update' if partial or value['state'] != 'INSTALLED' else 'confirm_actual_host_restart') if pending or partial else (
-        'normal_lifecycle_resync' if progress['resync_completed'] else 'read_contracts_then_recover_session')
+        'delivery_preflight' if progress['resync_completed'] else 'read_contracts_then_recover_session')
     contracts = list(CONTRACT_READS)
     contracts += [name for name in ('CLAUDE.md', 'AGENTS.md', '.github/copilot-instructions.md') if safe_path(root, name).is_file()]
     return {'result': 'RESTART_REQUIRED' if pending else ('READY' if progress['resync_completed'] else 'RECOVERY_PENDING'),
@@ -289,6 +289,8 @@ def recovery_health_result(root, result, value=None):
     result['dependency_health'] = dependency_snapshot(root)
     if value and isinstance(value.get('recovery_doctor'), dict):
         result['recovery_doctor'] = {**value['recovery_doctor'], 'evidence_scope': 'HISTORICAL_DOCTOR'}
+    if value and isinstance(value.get('recovery_resync'), dict):
+        result['recovery_resync'] = value['recovery_resync']
     return result
 
 
@@ -550,10 +552,16 @@ def recover_session(root, contracts_reloaded=False):
         progress['resync_completed'] = True
         value['recovery_resync'] = {'epoch_sha256': after, 'completed_at': datetime.now(timezone.utc).isoformat()}
         save()
-        events.append_event(root, 'run_resumed', run_id=run_id, actor='framework_restart_recovery', host='mxagile',
-                            payload={'update_id': value['update_id'], 'recovery': 'completed', 'source_commit': value['commit']})
+        try:
+            events.append_event(root, 'run_resumed', run_id=run_id, actor='framework_restart_recovery', host='mxagile',
+                                payload={'update_id': value['update_id'], 'recovery': 'completed', 'source_commit': value['commit']})
+            audit = 'RECORDED'
+        except Exception:
+            audit = 'UNAVAILABLE'
+        value['recovery_resync']['audit_state'] = audit
+        save()
         return recovery_health_result(root, {'result': 'READY', 'update_id': value['update_id'], 'restart_required': False,
-                'restart_progress': progress, 'delivery_authorized': False, 'next_action': 'normal_lifecycle_resync'}, value)
+                'restart_progress': progress, 'delivery_authorized': False, 'next_action': 'delivery_preflight'}, value)
 
 
 def controlled_call(root, args):

@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import sys
+import subprocess
 import uuid
 from pathlib import Path
 from dataclasses import dataclass
@@ -623,6 +624,14 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> 
     if program in {'python', 'python3', 'py'}:
         if args[:1] == ['-B']:
             args = args[1:]
+        if args and Path(args[0]).is_absolute() and Path(args[0]).resolve() == tools / 'control-plane/head_transition.py':
+            try:
+                from framework_update_recovery import verify_recovery_tools
+                verify_recovery_tools(facts.root, facts.core_provenance)
+                import head_transition
+                return head_transition.controlled_call(facts.root, args[1:])
+            except (ValueError, OSError, subprocess.SubprocessError):
+                return None
         diagnostic = len(args) >= 2 and Path(args[0]).is_absolute() and Path(args[0]).resolve() == tools / 'control-plane/child_contract.py' and args[1] == 'diagnostic-handoff'
         if diagnostic:
             selectors = args[2:]
@@ -706,6 +715,8 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> 
         if not Path(args[2]).is_absolute() or Path(args[2]).resolve() != tools / 'Write-MxAgileEpochCheckpoint.ps1':
             return None
         root_arg = args[4]
+        if facts.head_transition and facts.head_transition.get('state') not in {'COMPLETED', 'ABORTED'}:
+            return None
         action = 'context_resync'
     else:
         return None
@@ -889,6 +900,13 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                 recovery_action = 'inspect'
             result.update({'decision': 'deny', 'reason': code if code in resolution_codes else f'GUARD_UNAVAILABLE: {type(exc).__name__}',
                            'recovery': recovery_action})
+    if (result['decision'] == 'allow' and not result.get('controlled_recovery')
+            and payload.get('tool_name') == 'Bash' and 'head_transition.py' in detail.lower()):
+        result.update(decision='deny', reason='BOUND_HEAD_TRANSITION_AUTHORIZATION_REQUIRED', recovery='inspect')
+    if (result['decision'] == 'allow' and not result.get('controlled_recovery')
+            and payload.get('tool_name') == 'Bash' and op_class == INTEGRATION_MUTATION
+            and re.search(r'\bgit(?:\.exe)?\b.*\b(?:pull|merge|rebase|cherry-pick)\b', detail)):
+        result.update(decision='deny', reason='BOUND_HEAD_TRANSITION_REQUIRED: use the installed head_transition.py execute route; another epoch resync does not authorize a bare Git command', recovery='inspect')
     result["event"] = {
         "type": ('recovery_required' if result.get('controlled_recovery') else ("child_started" if op_class == CHILD_SPAWN else "delivery_authorized")) if result["decision"] == "allow" and op_class in ENFORCED
         else ("delivery_blocked" if result["decision"] == "deny" else ("publication_requested" if op_class == PUBLICATION else None)),

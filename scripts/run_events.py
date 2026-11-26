@@ -413,9 +413,14 @@ def _cli() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("read")
     commands.add_parser("resume")
+    append = commands.add_parser("append")
+    append.add_argument("--request", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.command == "read":
+        if args.command == "append":
+            request = json.loads(args.request.read_text(encoding="utf-8-sig"))
+            output = append_event(args.project_root, **request)
+        elif args.command == "read":
             output = read_events(args.project_root)
         else:
             output = resume_context(args.project_root)

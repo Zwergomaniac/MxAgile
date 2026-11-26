@@ -154,6 +154,14 @@ try {
     Assert-True 'project-owned lifecycle state is preserved byte-identically' ($preserved.Count -eq $owned.Count) "preserved=$($preserved.Count)/$($owned.Count)"
     $installedAdapter = @('guard.py', 'enforcement.py', 'child_contract.py', 'control-plane-verdict.schema.json', 'run_events.py', 'run-event.schema.json') | Where-Object { -not (Test-Path (Join-Path $project ".mxagile/tools/control-plane/$_")) }
     Assert-True 'update distributes the control-plane adapter into .mxagile/tools/control-plane' (@($installedAdapter).Count -eq 0) "missing=$($installedAdapter -join ',')"
+    foreach ($localRuntimeProbe in @('.concord/context-epoch.yaml', '.concord/delegation-handoffs/HANDOFF-local.json')) {
+        & git -C $project check-ignore --quiet -- $localRuntimeProbe
+        Assert-True "installed local runtime exclusion: $localRuntimeProbe" ($LASTEXITCODE -eq 0) $localRuntimeProbe
+    }
+    $localExclude = (& git -C $project rev-parse --git-path info/exclude | Out-String).Trim()
+    if (-not [IO.Path]::IsPathRooted($localExclude)) { $localExclude = Join-Path $project $localExclude }
+    $localExcludeBefore = [IO.File]::ReadAllText($localExclude)
+    Assert-True 'installer uses narrow exclusions, not a broad Concord directory rule' ($localExcludeBefore -notmatch '(?m)^/?\.concord/\s*$') $localExcludeBefore
     Assert-RunStoreIgnored $project
     Assert-True 'update reports the hook registration' (($update -join "`n") -match 'CONTROL_PLANE_HOOK: REGISTERED') (($update | Select-String 'CONTROL_PLANE_HOOK') -join ';')
     $projectionProof=Get-Content -LiteralPath (Join-Path $project '.mxagile/state/projections-manifest.json') -Raw | ConvertFrom-Json
@@ -164,7 +172,7 @@ try {
     Expand-Archive -LiteralPath $faultZip -DestinationPath $faultDist
     Copy-Item -Path (Join-Path $RepoRoot 'scripts/*') -Destination (Join-Path $faultDist 'scripts') -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $RepoRoot '.mxagile/schemas/update-transaction.schema.json') -Destination (Join-Path $faultDist '.mxagile/schemas/update-transaction.schema.json') -Force
-    foreach ($changedControlFile in @('guard.py','control-plane-verdict.schema.json')) { Copy-Item -LiteralPath (Join-Path $RepoRoot "experiments/control-plane/$changedControlFile") -Destination (Join-Path $faultDist "experiments/control-plane/$changedControlFile") -Force }
+    foreach ($changedControlFile in @('guard.py','enforcement.py','head_transition.py','control-plane-verdict.schema.json')) { Copy-Item -LiteralPath (Join-Path $RepoRoot "experiments/control-plane/$changedControlFile") -Destination (Join-Path $faultDist "experiments/control-plane/$changedControlFile") -Force }
     $faultGenerator=Join-Path $faultDist 'scripts/generate-mxagile-platform-skills.ps1'
     $faultText=Get-Content -LiteralPath $faultGenerator -Raw -Encoding utf8
     $faultText=$faultText.Replace('# --- Main ---', '# --- Main ---' + "`n" + 'if (-not $PreflightOnly) { throw "fixture projection apply failure" }')
@@ -268,12 +276,31 @@ try {
     $allowed = Invoke-InstalledAdapter $project $payload
     Assert-True 'implementation write is allowed after re-sync on an implementing Wave' ($allowed.hookSpecificOutput.permissionDecision -eq 'allow') ($allowed | ConvertTo-Json -Compress)
 
+    $headRunner = Join-Path $project '.mxagile/tools/control-plane/head_transition.py'
+    Assert-True 'bound HEAD runner is distributed by the canonical installer' (Test-Path -LiteralPath $headRunner) $headRunner
+    $tree = (& git -C $project rev-parse 'HEAD^{tree}' | Out-String).Trim()
+    $baseHead = (& git -C $project rev-parse HEAD | Out-String).Trim()
+    $mergeTarget = (& git -C $project -c user.name=t -c user.email=t@example.invalid commit-tree $tree -p $baseHead -m 'bound fixture HEAD advance' | Out-String).Trim()
+    $command = "python -B `"$headRunner`" --project-root `"$project`" execute --run-id RUN-installed-head-transition -- merge --ff-only $mergeTarget"
+    $boundHook = Invoke-InstalledAdapter $project @{ tool_name = 'Bash'; tool_input = @{ command = $command } }
+    Assert-True 'installed hook authorizes only the integrity-bound transition route' ($boundHook.hookSpecificOutput.permissionDecision -eq 'allow') ($boundHook | ConvertTo-Json -Compress)
+    $boundRaw = @(& python -B $headRunner --project-root $project execute --run-id RUN-installed-head-transition -- merge --ff-only $mergeTarget)
+    Assert-True 'installed runner completes merge and canonical post-resync' ($LASTEXITCODE -eq 0) ($boundRaw -join '; ')
+    $bound = ($boundRaw -join "`n") | ConvertFrom-Json
+    Assert-True 'installed transition attests the exact target HEAD' ($bound.state -eq 'COMPLETED' -and $bound.head -eq $mergeTarget) ($bound | ConvertTo-Json -Compress)
+    $afterBound = Invoke-InstalledAdapter $project $payload
+    Assert-True 'next installed implementation write needs no manual resync' ($afterBound.hookSpecificOutput.permissionDecision -eq 'allow') ($afterBound | ConvertTo-Json -Compress)
+    $epochHash = (Get-FileHash (Join-Path $project '.concord/context-epoch.yaml')).Hash
+    $repeated = (& python -B $headRunner --project-root $project resume --transition-id $bound.transition_id | ConvertFrom-Json)
+    Assert-True 'installed repeated post-resync is idempotent' ($repeated.state -eq 'ALREADY_COMPLETED' -and (Get-FileHash (Join-Path $project '.concord/context-epoch.yaml')).Hash -eq $epochHash) ($repeated | ConvertTo-Json -Compress)
+
     Write-Host '--- 8. Second update is idempotent for the host registration ---' -ForegroundColor Cyan
     Invoke-Git $project add -A
     Invoke-Git $project commit -qm 'resync' --allow-empty
     $second = @(& pwsh -NoProfile -Command "& '$(Join-Path $RepoRoot 'scripts/install-core.ps1')' -ProjectRoot '$project' -IsUpdate `$true -ProvenanceCoreCommit '$currentCommit'" 2>&1)
     Assert-True 'second update succeeds' ($LASTEXITCODE -eq 0) ($second | Select-Object -Last 5 | Out-String)
     Assert-True 'second update reports CURRENT registration' (($second -join "`n") -match 'CONTROL_PLANE_HOOK: CURRENT') (($second | Select-String 'CONTROL_PLANE_HOOK') -join ';')
+    Assert-True 'second update preserves the local exclusion block without duplicate entries' ([IO.File]::ReadAllText($localExclude) -eq $localExcludeBefore) $localExclude
     $groups = @(Get-PreToolGroups $project)
     Assert-True 'no duplicate hook, developer hook still present' (@($groups | Where-Object { Test-OwnedGroup $_ }).Count -eq 1 -and @($groups | Where-Object { $_.hooks[0].command -eq 'developer-audit-hook' }).Count -eq 1) "groups=$($groups.Count)"
 

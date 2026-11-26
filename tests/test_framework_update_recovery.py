@@ -100,7 +100,7 @@ class SessionStartRecoveryTests(unittest.TestCase):
         self.assertFalse(result['human_confirmation_required'])
         value['restart_progress'] = dict.fromkeys(recovery.RESTART_STAGES, True)
         self.write(recovery.STATE, value)
-        self.assertEqual(self.start()['first_action'], 'lifecycle_resync')
+        self.assertEqual(self.start()['first_action'], 'delivery_preflight')
 
     def test_partial_update_and_invalid_state_hold_delivery_without_mode_prompt(self):
         self.write('.mxagile/state/update-transaction.json', {'state': 'PARTIAL_UPDATE'})
@@ -517,13 +517,17 @@ class UpdateRecoveryTests(Phase1BFixture):
             preflight.update(state='READY_FOR_RESYNC', reason_codes=[])
             ready = recovery.recover_session(self.root, contracts_reloaded=True)
         self.assertEqual(ready['result'], 'READY')
+        self.assertEqual(ready['recovery_resync']['audit_state'], getattr(self, 'expected_audit_state', 'RECORDED'))
         self.assertEqual(ready['recovery_doctor']['dependency_health'], doctor['dependency_health'])
         self.assertEqual(ready['recovery_doctor']['evidence_scope'], 'HISTORICAL_DOCTOR')
         self.assertIn('summary', ready['dependency_health'])
         self.assertTrue(all(ready['restart_progress'].values()))
         self.assertIn('-PreserveEvidence', calls[-1])
         self.assertEqual(json.loads(path.read_bytes())['contract_reload']['state'], 'DECLARED')
-        self.assertEqual(recovery.restart_status(self.root)['next_action'], 'normal_lifecycle_resync')
+        # R5: completing the update recovery already performed the canonical resync.
+        self.assertEqual(recovery.restart_status(self.root)['next_action'], 'delivery_preflight')
+        self.assertEqual(ready['next_action'], 'delivery_preflight')
+        self.assertEqual(sum('-PreserveEvidence' in call for call in calls), 1)
         before = path.read_bytes()
         self.assertEqual(recovery.acknowledge_restart(self.root)['result'], 'ALREADY_ACKNOWLEDGED')
         with mock.patch.object(recovery.subprocess, 'run') as runner:
@@ -534,6 +538,17 @@ class UpdateRecoveryTests(Phase1BFixture):
             self.assertIn('NOT_OBSERVABLE', repeated['dependency_health']['summary'])
             runner.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
+
+    def test_update_resync_completion_survives_audit_failure(self):
+        _, events = self.compatibility._auxiliary_runtime()
+        append = events.append_event
+        self.expected_audit_state = 'UNAVAILABLE'
+        def fail_completion(root, event_type, **kwargs):
+            if event_type == 'run_resumed' and kwargs.get('actor') == 'framework_restart_recovery':
+                raise OSError('fixture audit unavailable')
+            return append(root, event_type, **kwargs)
+        with mock.patch.object(events, 'append_event', side_effect=fail_completion):
+            self.test_complete_recovery_records_stages_and_preserves_concrete_blockers()
 
     def test_recovery_reports_missing_contract_failed_doctor_and_failed_writer_without_restart(self):
         _, path = self.installed_restart()
@@ -726,10 +741,13 @@ class DisposableSelfUpdateTests(Phase1BFixture):
                              '.mxagile/agents/diagnostic-agent.md', '.mxagile/schemas/delegation-handoff.schema.json',
                              '.mxagile/schemas/finding.schema.json', '.mxagile/schemas/project-timeline.schema.json',
                              'scripts/wave_ids.py', 'scripts/framework_update_recovery.py', 'scripts/install-core.ps1',
-                             'scripts/dependency_health.py', 'scripts/Register-MxAgileControlPlaneHook.ps1',
+                             'scripts/dependency_health.py', 'scripts/local_runtime_exclusions.py',
+                             'scripts/Write-MxAgileEpochCheckpoint.ps1', 'scripts/run_events.py',
+                             'scripts/Register-MxAgileControlPlaneHook.ps1',
                              'scripts/update-transaction.ps1', 'scripts/setup-agent-system.ps1', 'scripts/project_compatibility.py',
                              'scripts/apply-project-agent-instructions.ps1', 'scripts/generate-mxagile-platform-skills.ps1',
                              'experiments/control-plane/child_contract.py', 'experiments/control-plane/guard.py',
+                             'experiments/control-plane/head_transition.py',
                              'experiments/control-plane/enforcement.py', 'experiments/control-plane/control-plane-verdict.schema.json'):
                 shutil.copyfile(repo / relative, candidate / relative)
             _git(candidate, 'init', '-q')

@@ -27,6 +27,69 @@ oder Lifecycle-Evidenz faelschlicherweise als valide erscheinen lassen wuerde.
 
 ---
 
+## Gebundene HEAD-Transition (Control-Plane-Experiment)
+
+Ein Delivery-Preflight allein ist **keine** Post-Operation-Attestation. Unter dem
+experimentellen PreToolUse-Guard muessen `pull`, `merge`, `rebase` und `cherry-pick`
+ueber den installierten, integritaetsgeprueften `head_transition.py` laufen:
+
+```powershell
+python -B "<absolute-project-root>\.mxagile\tools\control-plane\head_transition.py" --project-root "<absolute-project-root>" execute --run-id RUN-current-session -- pull --no-rebase
+```
+
+Installation und kanonische Epoch-Provisionierung verwalten lokal im Git common-dir
+`info/exclude` ausschliesslich `/.concord/context-epoch.yaml` und
+`/.concord/delegation-handoffs/`. Kein Projekt-Commit, keine breite `.concord/`-Regel,
+kein automatisches Untracking oder Verbergen bewusst getrackter Projektartefakte.
+Linked Worktrees teilen die lokale Exclusion, nicht ihre Epoch-Dateien. Bereits getrackte
+Runtime-Dateien werden als `TRACKED_RUNTIME` reportet und nicht stillschweigend migriert.
+
+Der Runner besitzt die gesamte Grenze: kanonischer Delivery-Preflight -> gebundener
+Git-Aufruf ohne Shell -> Postcondition -> kanonischer Epoch Writer -> atomarer
+Checkpoint -> naechster Delivery-Preflight. Er bindet Project Root, worktree-spezifisches
+Git Directory, Branch, Base HEAD, Zielcommit, Epoch-Hash, Mission, Wave und Transition-ID.
+Der aktuelle Adapter hat **keinen PostToolUse-Hook**; rohe HEAD-Mutationen erhalten
+`BOUND_HEAD_TRANSITION_REQUIRED`, nicht die Behauptung eines automatischen Post-Hooks.
+Unerwartete externe HEAD-Drift bleibt unveraendert `HEAD_STALE` und fail-closed.
+
+Receipt/Lock liegen ausschliesslich im gitignorierten, worktree-lokalen
+`.mxagile/state/runs/`; sie sind kein neues Mission-/Wave-Register und Audit ist niemals
+Lifecycle-Autoritaet. Unmerged Entries, Integrationsmarker, Fehler und Abbruch lassen die
+Transition offen und finalisieren keinen Epoch. `RUNNING`/`TRANSITION_INCOMPLETE`
+blockieren normale Writes auch nach Rueckkehr zum alten HEAD. Gezielte Recovery erfolgt
+mit `resume --transition-id <receipt-id>` nur nach belegtem Git-Erfolg oder mit
+`abort --transition-id <receipt-id>` fuer die eigene Integration. Kein generisches
+"uebernimm aktuellen HEAD" und kein manuelles Editieren des Epoch/Receipts.
+
+Ein erfolgreicher Git-Aufruf, dessen Resync unterbrochen wurde, bleibt
+`RESYNC_REQUIRED`. Ein Write-ahead-Receipt bindet den exakten atomar geschriebenen
+Checkpoint-Hash; nach Interrupt zwischen Checkpoint und Abschluss wird dieser erneut
+attestiert, nicht blind neu geschrieben. Eine Wiederholung fuer die bereits abgeschlossene,
+weiterhin exakt passende Transition meldet `ALREADY_COMPLETED`, ohne neuen Checkpoint,
+Receipt-Umschreibung oder Audit-Events. No-op Git-Operationen bei unveraendertem HEAD
+schreiben den gueltigen Epoch ebenfalls nicht neu. Fehlende/abweichende Belege bleiben blockierend.
+Alte VERIFIED-Claims werden bei der Transition zu UNVERIFIED; FAILED/UNVERIFIED-Evidenz
+bleibt erhalten. Checkpoint-/Transition-Erfolg und Audit (`RECORDED`, `UNAVAILABLE`,
+`NOT_OBSERVABLE`) werden getrennt ausgegeben.
+
+Framework-Updates behalten ihren kanonischen Update-/Restart-Recovery-Pfad;
+`head_transition.py` ist **kein** Ersatz fuer Update-Autorisierung, Contract Reload,
+Doctor oder echte Host-Restart-Bestaetigung. Nach dessen bereits abgeschlossenem Resync
+lautet die Folgeaktion `delivery_preflight`, nicht noch ein Resync-Zyklus.
+
+Die gebundene Route erfordert Git 2.38+ fuer eine read-only `merge-tree`-Attestation;
+fehlende Capability blockiert bereits vor der Operation. Merge-Parents **und** erwarteter
+Merge-Tree sowie Cherry-Pick-/Rebase-Patch-Identitaet werden geprueft, nicht nur Exit-Code
+oder eine beobachtete neue HEAD-SHA. Ein nachtraeglich durch einen Hook veraenderter Tree
+wird auch bei passenden Parents/Reflog-Nonce nicht uebernommen.
+
+Unterstuetzte Git-Optionen sind bewusst begrenzt; fuer nicht unterstuetzte Optionen wird
+kein Ersatzverhalten geraten. Kein `--continue`, `--quit`, `--abort` oder Shell-Komposition
+in der Execute-Route; Abort hat die eigene gebundene Route. Pull-Ziele sind ein
+konfigurierter Upstream oder explizit Remote-Name plus Branch, keine URL/Credentials.
+
+---
+
 ## Autoritaetsreihenfolge
 
 Bei Widerspruechen zwischen Quellen gilt:

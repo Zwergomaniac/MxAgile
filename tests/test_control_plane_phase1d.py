@@ -101,10 +101,20 @@ class PublicationGateTests(Phase1BFixture):
                 result = self.hook("Bash", {"command": command})
                 self.assertEqual((result["operation_class"], result["decision"]), ("PUBLICATION", "ask"))
                 self.assertEqual(enforcement.hook_output(result)["hookSpecificOutput"]["permissionDecision"], "ask")
-        self.assertEqual(self.hook("Bash", {"command": "git merge feature"})["decision"], "allow")
+        merge = self.hook("Bash", {"command": "git merge feature"})
+        self.assertEqual(merge["decision"], "deny")
+        self.assertIn('BOUND_HEAD_TRANSITION_REQUIRED', merge['reason'])
         event_types = [event["event_type"] for event in enforcement.run_events.read_events(self.root)["events"]]
         self.assertIn("delivery_authorized", event_types)
         self.assertEqual(event_types.count("publication_requested"), 3)
+
+
+    def test_unverified_head_runner_cannot_fall_back_to_generic_delivery_permission(self):
+        self.set_wave('implementing')
+        runner = self.write('.mxagile/tools/control-plane/head_transition.py', 'raise SystemExit(2)\n')
+        result = self.hook('Bash', {'command': f'python -B "{runner}" --project-root "{self.root}" execute --run-id RUN-unverified -- merge incoming'})
+        self.assertEqual(result['decision'], 'deny')
+        self.assertNotIn('controlled_recovery', result)
 
 
 class ChildAcceptanceStateTests(AcceptanceFixture):

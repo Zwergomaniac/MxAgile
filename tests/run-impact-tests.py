@@ -192,6 +192,8 @@ RULES = (
             "scripts/Save-MxAgileRoutingDecision.ps1"), 2,
      ("test-agent-delegation-results.ps1", "test-capability-discovery-routing.ps1", "test_control_plane_phase1c.py",
       "test_control_plane_phase1d.py")),
+    (("scripts/local_runtime_exclusions.py",), 2,
+        ("test_control_plane_guard.py", "test-control-plane-upgrade-from-baseline.ps1", "test-core-installer.ps1")),
     (("scripts/Write-MxAgileEpochCheckpoint.ps1", "tests/test_run_events.py"), 2,
         ("test-agent-delegation-results.ps1", "test-context-lifecycle-rollover.ps1", "test_run_events.py", "test-control-plane-upgrade-from-baseline.ps1")),
     (("scripts/Read-MxAgileEpochCheckpoint.ps1",), 2,

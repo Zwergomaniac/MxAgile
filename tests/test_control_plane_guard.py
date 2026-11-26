@@ -280,5 +280,358 @@ class DelegationTests(GuardFixture):
         self.assertIn("SOURCE_FINGERPRINT_STALE", self.codes(result))
 
 
+class LocalConcordRuntimeTests(GuardFixture):
+    """LOCAL_CONCORD_RUNTIME_STATE_NOT_EXCLUDED is part of the HEAD-transition contract."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(ROOT / 'scripts'))
+
+    def writer(self, root=None):
+        completed = subprocess.run(['pwsh', '-NoProfile', '-File', str(ROOT / 'scripts/Write-MxAgileEpochCheckpoint.ps1'),
+                                    '-ProjectRoot', str(root or self.root), '-MissionId', MISSION, '-PreserveEvidence'],
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    def test_fresh_provisioned_epoch_and_handoff_are_local_without_gitignore_or_commit(self):
+        head = _git(self.root, 'rev-parse', 'HEAD')
+        self.writer()
+        self.write('.concord/delegation-handoffs/HANDOFF-local.json', '{}\n')
+        self.assertEqual(_git(self.root, 'status', '--porcelain', '--untracked-files=all'), '')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), head)
+        self.assertFalse((self.root / '.gitignore').exists())
+
+    def test_managed_exclusion_is_idempotent_and_preserves_unowned_entries(self):
+        self.writer()
+        import local_runtime_exclusions as local
+        result = local.configure(self.root)
+        exclude = Path(result['exclude_path'])
+        exclude.write_bytes(exclude.read_bytes() + b'# developer-owned\n/local-cache/\n')
+        snapshot = exclude.read_bytes()
+        self.assertEqual(local.configure(self.root)['state'], 'CONFIGURED')
+        self.assertEqual(exclude.read_bytes(), snapshot)
+        for pattern in local.PATTERNS:
+            self.assertEqual(exclude.read_text().splitlines().count(pattern), 1)
+
+    def test_tracked_concord_project_artifact_remains_visible_when_modified(self):
+        self.writer()
+        self.write('.concord/project-decision.md', 'tracked project knowledge\n')
+        _git(self.root, 'add', '.concord/project-decision.md')
+        _git(self.root, 'commit', '-qm', 'tracked Concord artifact')
+        self.write('.concord/project-decision.md', 'modified project knowledge\n')
+        self.assertIn('.concord/project-decision.md', _git(self.root, 'status', '--porcelain'))
+        _git(self.root, 'ls-files', '--error-unmatch', '.concord/project-decision.md')
+
+    def test_linked_worktree_gets_local_epoch_without_changing_the_other_checkpoint(self):
+        self.writer()
+        epoch = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        linked = self.root / 'linked'
+        _git(self.root, 'worktree', 'add', '-qb', 'local-concord-linked', str(linked), 'HEAD')
+        self.writer(linked)
+        handoff = linked / '.concord/delegation-handoffs/HANDOFF-local.json'
+        handoff.parent.mkdir(parents=True)
+        handoff.write_text('{}\n')
+        self.assertEqual(_git(linked, 'status', '--porcelain', '--untracked-files=all'), '')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), epoch)
+        _git(self.root, 'worktree', 'remove', '--force', str(linked))
+
+    def test_already_tracked_runtime_is_reported_not_silently_untracked(self):
+        _git(self.root, 'add', '.concord/context-epoch.yaml')
+        _git(self.root, 'commit', '-qm', 'legacy tracked runtime')
+        import local_runtime_exclusions as local
+        result = local.configure(self.root)
+        self.assertEqual(result['state'], 'TRACKED_RUNTIME')
+        self.assertIn('.concord/context-epoch.yaml', result['tracked_runtime'])
+        _git(self.root, 'ls-files', '--error-unmatch', '.concord/context-epoch.yaml')
+
+
+class HeadTransitionTests(GuardFixture):
+    """RF-RICK-01: authorized pull changed HEAD but left the operational epoch stale."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(GUARD_DIR))
+        import head_transition
+        self.transition = head_transition
+        self.set_wave('implementing')
+        self.write('.gitignore', '.concord/\n.mxagile/state/runs/\n')
+        _git(self.root, 'config', 'user.name', 't')
+        _git(self.root, 'config', 'user.email', 't@example.invalid')
+        _git(self.root, 'add', '-A')
+        _git(self.root, 'commit', '-qm', 'authorize implementing fixture')
+        self.resync()
+        self.original_epoch = (self.root / '.concord/context-epoch.yaml').read_bytes()
+
+    def branch_commit(self, text='remote', conflict=False):
+        base = _git(self.root, 'branch', '--show-current')
+        _git(self.root, 'checkout', '-qb', 'incoming')
+        self.write('payload.txt', text + '\n')
+        _git(self.root, 'add', 'payload.txt')
+        _git(self.root, 'commit', '-qm', 'incoming change')
+        target = _git(self.root, 'rev-parse', 'HEAD')
+        _git(self.root, 'checkout', '-q', base)
+        if conflict:
+            self.write('payload.txt', 'local\n')
+            _git(self.root, 'add', 'payload.txt')
+            _git(self.root, 'commit', '-qm', 'local change')
+            self.resync()
+            self.original_epoch = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        return target
+
+    def assert_allowed(self):
+        verdict = self.transition.guard.delivery_authorization(self.transition.guard.load_project_facts(self.root), 'IMPLEMENTATION_WRITE')
+        self.assertEqual(verdict['verdict'], 'pass', verdict['must_findings'])
+
+    def test_R1_conflict_free_pull_advances_epoch_and_allows_next_write(self):
+        target = self.branch_commit()
+        self.write('local-only.txt', 'local independent change\n')
+        _git(self.root, 'add', 'local-only.txt')
+        _git(self.root, 'commit', '-qm', 'local independent change')
+        self.resync()
+        self.original_epoch = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        _git(self.root, 'remote', 'add', 'fixture-origin', str(self.root))
+        result = self.transition.execute(self.root, ['pull', '--no-rebase', 'fixture-origin', 'incoming'], 'RUN-rick-r1')
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertIn(target, _git(self.root, 'show', '-s', '--format=%P', 'HEAD').split())
+        self.assertNotEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        import run_events
+        events = run_events.read_events(self.root)['events']
+        for event_type in ('lifecycle_resync_started', 'lifecycle_resync_completed'):
+            self.assertEqual(sum(event['event_type'] == event_type for event in events), 1)
+        self.assert_allowed()
+
+    def test_conflict_free_merge_creates_commit_and_advances_epoch_without_manual_resync(self):
+        target = self.branch_commit()
+        old = _git(self.root, 'rev-parse', 'HEAD')
+        result = self.transition.execute(self.root, ['merge', '--no-ff', '--no-edit', target], 'RUN-merge-commit')
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertEqual(_git(self.root, 'show', '-s', '--format=%P', 'HEAD').split(), [old, target])
+        self.assertNotEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.assert_allowed()
+
+    def test_writer_audit_works_in_windows_powershell_and_pwsh_with_empty_wave(self):
+        import run_events
+        self.write_yaml('planning/lifecycle/process-state.yaml', {'waves': {}})
+        for shell in ('powershell.exe', 'pwsh'):
+            if not shutil.which(shell):
+                self.skipTest(shell + ' unavailable')
+            completed = subprocess.run([shell, '-NoProfile', '-File', str(ROOT / 'scripts/Write-MxAgileEpochCheckpoint.ps1'),
+                                        '-ProjectRoot', str(self.root), '-MissionId', MISSION, '-PreserveEvidence'],
+                                       capture_output=True, text=True, timeout=60)
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertNotIn('NameError', completed.stderr)
+            outcome = json.loads(next(line for line in completed.stdout.splitlines() if line.startswith('{')))
+            self.assertEqual(outcome['audit'], {'started': 'RECORDED', 'completed': 'RECORDED'})
+        events = run_events.read_events(self.root)
+        self.assertGreaterEqual(events['total_valid'], 4)
+        self.assertFalse(list((self.root / '.concord').glob('*.tmp')))
+
+    def test_transition_preserves_failed_evidence_but_invalidates_old_verified_claims(self):
+        checkpoint = yaml.safe_load(self.original_epoch)
+        checkpoint.update(verified=['old-head assertion'], failed=['known failure'], unverified=['unknown'])
+        self.write_yaml('.concord/context-epoch.yaml', checkpoint)
+        target = self.branch_commit()
+        self.transition.execute(self.root, ['merge', '--ff-only', target], 'RUN-evidence-stale')
+        actual = yaml.safe_load((self.root / '.concord/context-epoch.yaml').read_text())
+        self.assertEqual(actual['verified'], [])
+        self.assertEqual(actual['failed'], ['known failure'])
+        self.assertIn('old-head assertion', actual['unverified'])
+        self.assertIn('unknown', actual['unverified'])
+
+    def test_cherry_pick_attests_only_the_bound_target(self):
+        target = self.branch_commit()
+        result = self.transition.execute(self.root, ['cherry-pick', target], 'RUN-cherry-target')
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertEqual((self.root / 'payload.txt').read_text(), 'remote\n')
+        self.assert_allowed()
+
+    def test_rebase_attests_rewritten_head(self):
+        target = self.branch_commit()
+        self.write('local-only.txt', 'local\n')
+        _git(self.root, 'add', 'local-only.txt')
+        _git(self.root, 'commit', '-qm', 'local change')
+        self.resync()
+        result = self.transition.execute(self.root, ['rebase', target], 'RUN-rebase-target')
+        self.assertEqual(result['state'], 'COMPLETED')
+        _git(self.root, 'merge-base', '--is-ancestor', target, 'HEAD')
+        self.assert_allowed()
+
+    def test_interrupt_after_atomic_checkpoint_uses_exact_write_ahead_receipt(self):
+        from unittest.mock import patch
+        target = self.branch_commit()
+        save = self.transition._save
+        failed = False
+        def interrupt(root, record):
+            nonlocal failed
+            if record['state'] == 'COMPLETED' and not failed:
+                failed = True
+                raise OSError('fixture interruption after checkpoint replacement')
+            save(root, record)
+        with patch.object(self.transition, '_save', side_effect=interrupt):
+            with self.assertRaises(OSError):
+                self.transition.execute(self.root, ['merge', '--ff-only', target], 'RUN-atomic-interrupt')
+        record = self.transition.status(self.root)
+        self.assertEqual(record['state'], 'RESYNC_REQUIRED')
+        before_resume = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        result = self.transition.resume(self.root, record['transition_id'])
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertEqual(result['epoch_audit'], 'NOT_OBSERVABLE')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), before_resume)
+        self.assert_allowed()
+
+    def test_repeated_post_resync_is_idempotent_without_new_epoch_or_audit(self):
+        target = self.branch_commit()
+        result = self.transition.execute(self.root, ['merge', '--ff-only', target], 'RUN-repeat-resync')
+        snapshot = {path.relative_to(self.root): path.read_bytes() for path in (self.root / '.mxagile/state/runs').glob('*.json*')}
+        epoch = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        repeated = self.transition.resume(self.root, result['transition_id'])
+        self.assertEqual(repeated['state'], 'ALREADY_COMPLETED')
+        self.assertFalse(repeated['epoch_advanced'])
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), epoch)
+        self.assertEqual({path.relative_to(self.root): path.read_bytes() for path in (self.root / '.mxagile/state/runs').glob('*.json*')}, snapshot)
+        self.assert_allowed()
+
+    def test_writer_audit_failure_reports_successful_checkpoint_separately(self):
+        self.write('.mxagile/tools/control-plane/run_events.py', 'raise SystemExit(2)\n')
+        completed = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(ROOT / 'scripts/Write-MxAgileEpochCheckpoint.ps1'),
+                                    '-ProjectRoot', str(self.root), '-MissionId', MISSION, '-PreserveEvidence'],
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        outcome = json.loads(next(line for line in completed.stdout.splitlines() if line.startswith('{')))
+        self.assertEqual(outcome['checkpoint_state'], 'WRITTEN')
+        self.assertEqual(outcome['audit'], {'started': 'UNAVAILABLE', 'completed': 'UNAVAILABLE'})
+        self.assertTrue((self.root / '.concord/context-epoch.yaml').is_file())
+        self.assertFalse(list((self.root / '.concord').glob('*.tmp')))
+
+    def test_R2_conflicting_merge_never_finalizes_epoch(self):
+        target = self.branch_commit(conflict=True)
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.execute(self.root, ['merge', '--no-edit', target], 'RUN-rick-r2')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.assertEqual(self.transition.status(self.root)['state'], 'TRANSITION_INCOMPLETE')
+        verdict = self.transition.guard.delivery_authorization(self.transition.guard.load_project_facts(self.root), 'IMPLEMENTATION_WRITE')
+        self.assertIn('HEAD_TRANSITION_INCOMPLETE', self.codes(verdict))
+
+    def test_R3_aborted_merge_does_not_advance_epoch(self):
+        target = self.branch_commit(conflict=True)
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.execute(self.root, ['merge', target], 'RUN-rick-r3')
+        record = self.transition.status(self.root)
+        result = self.transition.abort(self.root, record['transition_id'])
+        self.assertEqual(result['state'], 'ABORTED')
+        self.assertFalse(result['epoch_advanced'])
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.assert_allowed()
+
+    def test_raw_abort_does_not_falsely_restore_write_authority(self):
+        target = self.branch_commit(conflict=True)
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.execute(self.root, ['merge', target], 'RUN-raw-abort')
+        _git(self.root, 'merge', '--abort')
+        verdict = self.transition.guard.delivery_authorization(self.transition.guard.load_project_facts(self.root), 'IMPLEMENTATION_WRITE')
+        self.assertIn('HEAD_TRANSITION_INCOMPLETE', self.codes(verdict))
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+
+    def test_rebase_conflict_abort_is_bound_even_while_head_is_detached(self):
+        target = self.branch_commit(conflict=True)
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.execute(self.root, ['rebase', target], 'RUN-rebase-conflict')
+        record = self.transition.status(self.root)
+        self.assertEqual(record['state'], 'TRANSITION_INCOMPLETE')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.transition.abort(self.root, record['transition_id'])
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.assert_allowed()
+
+    def test_unexpected_merge_tree_is_not_attested_even_with_matching_parents(self):
+        target = self.branch_commit()
+        hook = self.root / '.git/hooks/post-merge'
+        hook.write_text(
+            '#!/bin/sh\nset -e\nprintf "unexpected\\n" > foreign.txt\ngit add foreign.txt\n'
+            'tree=$(git write-tree)\nset -- $(git show -s --format=%P HEAD)\n'
+            'replacement=$(printf "unexpected merge\\n" | git commit-tree "$tree" -p "$1" -p "$2")\n'
+            'git update-ref -m "$GIT_REFLOG_ACTION: unexpected merge" HEAD "$replacement"\n',
+            encoding='utf-8')
+        hook.chmod(0o755)
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.execute(self.root, ['merge', '--no-ff', '--no-edit', target], 'RUN-unexpected-tree')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        record = self.transition.status(self.root)
+        self.assertEqual(record['state'], 'TRANSITION_INCOMPLETE')
+        self.assertEqual(record['failure'], 'UNEXPECTED_HEAD_CHANGE')
+        self.assertIn(record['transition_id'], record['post_reflog'])
+        self.assertEqual(_git(self.root, 'show', '-s', '--format=%P', 'HEAD').split(), [record['base']['head'], target])
+
+    def test_missing_git_attestation_capability_blocks_before_head_changes(self):
+        from unittest.mock import patch
+        target = self.branch_commit()
+        original = self.transition.git
+        def legacy_git(root, *args, **kwargs):
+            return 'git version 2.30.0' if args == ('--version',) else original(root, *args, **kwargs)
+        head = _git(self.root, 'rev-parse', 'HEAD')
+        with patch.object(self.transition, 'git', side_effect=legacy_git):
+            with self.assertRaisesRegex(self.transition.TransitionError, 'HEAD_TRANSITION_GIT_UNSUPPORTED'):
+                self.transition.execute(self.root, ['merge', target], 'RUN-unsupported-git')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), head)
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.assertFalse(self.transition.status(self.root))
+
+    def test_dirty_git_state_cannot_start_a_transition(self):
+        target = self.branch_commit()
+        self.write('planning/execution-waves.md', 'uncommitted state\n')
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.execute(self.root, ['merge', target], 'RUN-dirty-base')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.assertFalse(self.transition.status(self.root))
+
+    def test_R4_unexpected_external_head_remains_stale(self):
+        target = self.branch_commit()
+        _git(self.root, 'merge', '--ff-only', target)
+        verdict = self.transition.guard.delivery_authorization(self.transition.guard.load_project_facts(self.root), 'IMPLEMENTATION_WRITE')
+        self.assertIn('HEAD_STALE', self.codes(verdict))
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.execute(self.root, ['merge', target], 'RUN-rick-r4')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+
+    def test_R6_linked_worktree_advances_only_own_epoch(self):
+        target = self.branch_commit()
+        linked = self.root / 'linked'
+        _git(self.root, 'worktree', 'add', '-qb', 'linked-fixture', str(linked), 'HEAD')
+        shutil.copytree(self.root / '.concord', linked / '.concord')
+        linked_epoch = yaml.safe_load((linked / '.concord/context-epoch.yaml').read_text())
+        linked_epoch['repository']['branch'] = 'linked-fixture'
+        (linked / '.concord/context-epoch.yaml').write_text(yaml.safe_dump(linked_epoch), encoding='utf-8')
+        result = self.transition.execute(linked, ['merge', '--ff-only', target], 'RUN-rick-r6')
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        self.assertNotEqual((linked / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        _git(self.root, 'worktree', 'remove', '--force', str(linked))
+
+    def test_R7_audit_failure_is_separate_from_lifecycle_completion(self):
+        from unittest.mock import patch
+        target = self.branch_commit()
+        with patch.object(self.transition, 'append_event', side_effect=OSError('fixture audit unavailable')):
+            result = self.transition.execute(self.root, ['merge', '--ff-only', target], 'RUN-rick-r7')
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertEqual(result['audit_started'], 'UNAVAILABLE')
+        self.assertEqual(result['audit_completed'], 'UNAVAILABLE')
+        self.assert_allowed()
+
+    def test_interrupted_post_resync_is_bound_and_not_generic_head_adoption(self):
+        from unittest.mock import patch
+        target = self.branch_commit()
+        with patch.object(self.transition, '_finish', side_effect=self.transition.TransitionError('fixture interruption')):
+            with self.assertRaises(self.transition.TransitionError):
+                self.transition.execute(self.root, ['merge', '--ff-only', target], 'RUN-interrupted')
+        record = self.transition.status(self.root)
+        self.assertEqual(record['state'], 'RESYNC_REQUIRED')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), self.original_epoch)
+        with self.assertRaises(self.transition.TransitionError):
+            self.transition.resume(self.root, 'HEADTX-' + 'f' * 32)
+        result = self.transition.resume(self.root, record['transition_id'])
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assert_allowed()
+
+
 if __name__ == "__main__":
     unittest.main()
