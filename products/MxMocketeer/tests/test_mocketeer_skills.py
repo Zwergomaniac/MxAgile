@@ -168,5 +168,344 @@ class MocketeerSkillTests(unittest.TestCase):
         self.assertFalse((PRODUCT_ROOT / "dist").exists())
 
 
+class FunctionalContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "mocketeer_functional", PRODUCT_ROOT / "scripts/verify_functional_contract.py")
+        cls.verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.verifier)
+
+    @staticmethod
+    def fixture(revision=1):
+        import json
+        actions, states = [], []
+        for name, operation in (("SAVE", "UPDATE"), ("UNDO", "RESTORE")):
+            effect = {"effect_id": "EFF-" + name, "required_action": "REGRESSION_REQUIRED",
+                      "entity": "ExampleRecord", "operation": operation, "scope": "own region",
+                      "direct_effects": [name.lower()], "dependent_effects": [],
+                      "history_audit": "recorded", "undo": "ACT-UNDO",
+                      "derived_calculations": [], "affected_screens": ["SCREEN-EDIT"],
+                      "affected_states": ["STATE-EDIT"], "source_ids": ["REQ-001"]}
+            actions.append({"action_id": "ACT-" + name, "control_id": name.lower(),
+                            "screen_ref": "SCREEN-EDIT", "state_refs": ["STATE-EDIT"],
+                            "trigger": "click", "actors": ["ROLE-EDITOR"], "scope": "own region",
+                            "preconditions": ["record selected"], "permission_refs": ["PERM-EDIT"],
+                            "validation": ["record is editable"], "effect_refs": [effect["effect_id"]],
+                            "persistence": {"mode": "EXPLICIT_SAVE"}, "history": {"mode": "RECORDED"},
+                            "undo": {"mode": "AVAILABLE", "action_ref": "ACT-UNDO"},
+                            "success": name.lower(), "failure": "no change", "navigation_targets": ["SCREEN-EDIT"],
+                            "negative_behavior": "viewer cannot mutate", "req_refs": ["REQ-001"],
+                            "classification": "FUNCTIONAL",
+                            "static_review": {"result": "STATIC_PASS", "revision": revision},
+                            "implementation_evidence": {"handler": name.lower(), "input_ids": [],
+                                "role_guard": "if (role !== 'editor') return;",
+                                "effect_sources": {effect["effect_id"]: "record.value = 'save';" if name == "SAVE" else "record.value = history.pop() || 'initial';"}}})
+            states.append(effect)
+        contract = {"schema_version": "1.1", "mockup": {"id": "MOCKUP-ANONYMOUS", "revision": revision},
+                    "roles": [{"id": "ROLE-EDITOR"}],
+                    "requirements": [{"id": "REQ-001", "status": "CONFIRMED_BY_STAKEHOLDER"}],
+                    "permissions": [{"id": "PERM-EDIT", "role_ref": "ROLE-EDITOR", "effect": "ALLOW",
+                                     "scope": "own region", "explicit": True, "source_refs": ["REQ-001"]}],
+                    "decisions": [], "sources": [], "flows": [], "open_questions": [], "conflicts": [],
+                    "screens": [{"id": "SCREEN-EDIT", "actions": actions,
+                                 "interaction_states": [{"state_id": "STATE-EDIT", "effects": states}]}],
+                    "preservation": {"status": "PASS", "functional_delta": []}}
+        body = '<section id="SCREEN-EDIT"><button id="save" data-mx-action="ACT-SAVE" onclick="save()">Save</button><button id="undo" data-mx-action="ACT-UNDO" onclick="undo()">Undo</button><p id="result" role="status">ready</p></section>'
+        code = "let role = 'editor'; let record = {value: 'initial'}; let history = []; function save() { if (role !== 'editor') return; history.push(record.value); record.value = 'save'; document.getElementById('result').textContent = 'save'; } function undo() { if (role !== 'editor') return; record.value = history.pop() || 'initial'; document.getElementById('result').textContent = 'undo'; }"
+        def render(value, markup=body, script=code):
+            return '<!doctype html><html><body>' + markup + '<script>' + script + '</script><script type="application/json" id="mocketeer-spec">' + json.dumps(value) + '</script></body></html>'
+        return contract, render, body, code
+
+    @staticmethod
+    def flow():
+        return [{"id": "FLOW-EDIT", "steps": [
+            {"step_id": "STEP-SAVE", "type": "user_action", "actor_role": "ROLE-EDITOR", "screen_ref": "SCREEN-EDIT", "action_ref": "ACT-SAVE", "req_refs": ["REQ-001"]},
+            {"step_id": "STEP-UNDO", "type": "user_action", "actor_role": "ROLE-EDITOR", "screen_ref": "SCREEN-EDIT", "action_ref": "ACT-UNDO", "req_refs": ["REQ-001"]}]}]
+
+    def test_m365_static_only_is_ready_with_complete_consumer_debt(self):
+        contract, render, _, _ = self.fixture()
+        report = self.verifier.inspect_contract(render(contract))
+        self.assertTrue(report["handoff_ready"], report["issues"])
+        self.assertEqual(report["evidence_level"], "STATIC_ONLY")
+        self.assertEqual(report["mockup_runtime_verification"], "NOT_OBSERVABLE")
+        self.assertEqual(report["consumer_runtime_verification"], "NOT_VERIFIED")
+        self.assertEqual(len(report["required_consumer_verification"]), 2)
+        self.assertEqual(report["required_consumer_verification"][0]["scope"], "own region")
+
+    def test_preserved_buttons_and_layout_independent_flow(self):
+        previous, render, body, _ = self.fixture(38)
+        previous["flows"] = self.flow()
+        import copy
+        current = copy.deepcopy(previous)
+        current["mockup"].update(revision=39, previous_revision=38)
+        for action in current["screens"][0]["actions"]:
+            action["static_review"]["revision"] = 39
+        current["preservation"]["functional_delta"] = [{"source_id": item, "classification": "PRESERVED"} for item in ("ACT-SAVE", "ACT-UNDO", "FLOW-EDIT", "STEP-SAVE", "STEP-UNDO")]
+        report = self.verifier.inspect_contract(render(current, '<main>' + body + '</main>'), render(previous))
+        self.assertTrue(report["handoff_ready"], report["issues"])
+
+    def test_revision_feature_loss_matrix_blocks(self):
+        import copy
+        previous, render, body, code = self.fixture(38)
+        previous["flows"] = self.flow()
+        for defect in ("button", "navigation", "actor", "save_mode", "undo", "flow_step", "handler", "effect"):
+            with self.subTest(defect=defect):
+                current = copy.deepcopy(previous)
+                current["mockup"].update(revision=39, previous_revision=38)
+                current["preservation"]["functional_delta"] = [{"source_id": item, "classification": "PRESERVED"} for item in ("ACT-SAVE", "ACT-UNDO", "FLOW-EDIT", "STEP-SAVE", "STEP-UNDO")]
+                for action in current["screens"][0]["actions"]:
+                    action["static_review"]["revision"] = 39
+                action = current["screens"][0]["actions"][0]
+                markup, script = body, code
+                if defect == "button":
+                    current["screens"][0]["actions"].pop(0)
+                    markup = markup.replace('<button id="save" data-mx-action="ACT-SAVE" onclick="save()">Save</button>', '')
+                elif defect == "navigation":
+                    markup = markup.replace('id="SCREEN-EDIT"', 'id="missing-screen"')
+                elif defect == "actor":
+                    action["actors"] = ["ROLE-VIEWER"]
+                elif defect == "save_mode":
+                    action["persistence"]["mode"] = "AUTOSAVE"
+                elif defect == "undo":
+                    action["undo"] = {"mode": "NONE"}
+                elif defect == "flow_step":
+                    current["flows"][0]["steps"].pop()
+                elif defect == "handler":
+                    script = script.replace('function save()', 'function removed()')
+                elif defect == "effect":
+                    script = script.replace("record.value = 'save';", "record.value = 'noop';")
+                report = self.verifier.inspect_contract(render(current, markup, script), render(previous))
+                self.assertFalse(report["handoff_ready"], report)
+                self.assertEqual(report["preservation"]["status"], "FAILED")
+
+    def test_explicit_supersession_requires_scoped_confirmed_authority(self):
+        import copy
+        old, render, body, code = self.fixture(38)
+        current = copy.deepcopy(old)
+        current["mockup"].update(revision=39, previous_revision=38)
+        for action in current["screens"][0]["actions"]:
+            action["static_review"]["revision"] = 39
+        current["screens"][0]["actions"][0].update(action_id="ACT-REPLACE", control_id="replacement")
+        current["decisions"] = [{"id": "DEC-REPLACE", "decision_status": "CONFIRMED", "authorizes": [{"source_id": "ACT-SAVE", "classification": "SUPERSEDED", "replacement_ref": "ACT-REPLACE"}]}]
+        current["preservation"]["functional_delta"] = [{"source_id": "ACT-SAVE", "classification": "SUPERSEDED", "replacement_ref": "ACT-REPLACE", "authority_refs": ["DEC-REPLACE"]}, {"source_id": "ACT-UNDO", "classification": "PRESERVED"}]
+        markup = body.replace('id="save"', 'id="replacement"').replace('data-mx-action="ACT-SAVE"', 'data-mx-action="ACT-REPLACE"')
+        self.assertTrue(self.verifier.inspect_contract(render(current, markup), render(old))["handoff_ready"])
+        current["decisions"][0]["decision_status"] = "PROPOSED"
+        self.assertFalse(self.verifier.inspect_contract(render(current, markup), render(old))["handoff_ready"])
+
+    def test_html_only_phantom_missing_inputs_and_inert_controls(self):
+        contract, render, body, code = self.fixture()
+        for markup, script in ((body + '<button id="extra">Extra</button>', code), (body, code.replace('function save()', 'function missing()')), (body, code.replace("getElementById('result')", "getElementById('missing')"))):
+            with self.subTest(markup=markup, script=script):
+                self.assertFalse(self.verifier.inspect_contract(render(contract, markup, script))["handoff_ready"])
+        action = contract["screens"][0]["actions"][0]
+        action.update(classification="INTENTIONALLY_INERT", inert_reason="future phase", authority_refs=["DEC-INERT"])
+        contract["decisions"] = [{"id": "DEC-INERT", "decision_status": "CONFIRMED", "authorizes": [{"source_id": "ACT-SAVE", "classification": "INTENTIONALLY_INERT"}]}]
+        action["implementation_evidence"] = {}
+        report = self.verifier.inspect_contract(render(contract, body.replace(' onclick="save()"', '')))
+        self.assertTrue(report["handoff_ready"], report["issues"])
+        self.assertNotEqual(report["mockup_runtime_verification"], "PASS")
+
+    def test_incomplete_actions_effects_legacy_and_unknown_static_review_block(self):
+        import copy
+        source, render, _, _ = self.fixture()
+        for field in ("scope", "validation", "history", "permission_refs", "failure"):
+            current = copy.deepcopy(source)
+            del current["screens"][0]["actions"][0][field]
+            with self.subTest(field=field):
+                self.assertFalse(self.verifier.inspect_contract(render(current))["handoff_ready"])
+        del source["screens"][0]["interaction_states"][0]["effects"][0]["direct_effects"]
+        self.assertFalse(self.verifier.inspect_contract(render(source))["handoff_ready"])
+        legacy = '<script type="application/json" id="mocketeer-spec">{"schema_version":"1.0","mockup":{"revision":1}}</script>'
+        self.assertFalse(self.verifier.inspect_contract(legacy)["handoff_ready"])
+
+
+    def test_optional_runtime_protocol_does_not_promote_consumer_evidence(self):
+        import hashlib
+        contract, render, _, _ = self.fixture()
+        html = render(contract)
+        runtime = {"execution_capability": True, "source_sha256": hashlib.sha256(html.encode()).hexdigest(),
+                   "revision": 1, "run_ref": "RUN-protocol-fixture",
+                   "observations": [{"action_ref": "ACT-" + name, "role_ref": "ROLE-EDITOR", "scope": "own region", "state_ref": "STATE-EDIT", "effect_ref": "EFF-" + name, "result": "PASS", "observation": "fixture outcome"} for name in ("SAVE", "UNDO")]}
+        report = self.verifier.inspect_contract(html, runtime=runtime)
+        self.assertEqual(report["evidence_level"], "MOCKUP_RUNTIME_VERIFIED")
+        self.assertEqual(report["consumer_runtime_verification"], "NOT_VERIFIED")
+        self.assertEqual(len(report["required_consumer_verification"]), 2)
+        runtime["observations"][0]["result"] = "DEFECT"
+        report = self.verifier.inspect_contract(html, runtime=runtime)
+        self.assertFalse(report["handoff_ready"])
+        self.assertEqual(report["static_contract_verification"], "STATIC_PASS")
+        self.assertEqual(report["mockup_runtime_verification"], "DEFECT")
+        runtime["source_sha256"] = "foreign source"
+        self.assertFalse(self.verifier.inspect_contract(html, runtime=runtime)["handoff_ready"])
+
+    def test_debt_generates_existing_tc_schema_candidates_without_html_authority(self):
+        import json
+        from jsonschema import Draft7Validator
+        contract, render, _, _ = self.fixture()
+        report = self.verifier.inspect_contract(render(contract))
+        with self.assertRaisesRegex(ValueError, "AUTHORITY_REQUIRED"):
+            self.verifier.build_proof_points(contract, report, {}, {})
+        for role in (None, "", " ", 42):
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "AUTHORITY_REQUIRED"):
+                self.verifier.build_proof_points(contract, report, {"REQ-001": "REQ-019"}, {"ROLE-EDITOR": role})
+        points = self.verifier.build_proof_points(contract, report, {"REQ-001": "REQ-019"}, {"ROLE-EDITOR": "ROLE-REGISTERED"})
+        schema = json.loads((PRODUCT_ROOT.parents[1] / '.mxagile/schemas/test-contract.schema.json').read_text())
+        validator = Draft7Validator({"$ref": "#/definitions/proof_point", "definitions": schema["definitions"]})
+        for point in points:
+            validator.validate(point)
+            self.assertEqual(point["traceability"]["requirement_ids"], ["REQ-019"])
+            self.assertIn("own region", point["notes"])
+            self.assertIn("RUNTIME", point["required_layers"])
+            self.assertNotIn("ACT-SAVE", point["traceability"]["requirement_ids"])
+        plan = (PRODUCT_ROOT.parents[1] / '.mxagile/skills/verification-plan.md').read_text()
+        self.assertIn("Mocketeer Handoff Debt Consumption", plan)
+        self.assertIn("INFRASTRUCTURE_UNAVAILABLE", plan)
+        self.assertIn("test_generation_hint", plan)
+
+    def test_bad_baseline_duplicate_controls_dynamic_code_and_unknown_review(self):
+        import copy
+        source, render, body, code = self.fixture()
+        mutations = []
+        missing_review = copy.deepcopy(source)
+        missing_review["screens"][0]["actions"][0]["static_review"]["result"] = "NOT_DERIVABLE"
+        mutations.append(render(missing_review))
+        mutations.append(render(source, body + '<button id="save" data-mx-action="ACT-SAVE">Duplicate</button>'))
+        mutations.append(render(source, body, code + ';eval(dynamicCode);'))
+        malformed = copy.deepcopy(source)
+        malformed["screens"] = None
+        mutations.append(render(malformed))
+        for html in mutations:
+            self.assertFalse(self.verifier.inspect_contract(html)["handoff_ready"])
+        source["mockup"].update(revision=2, previous_revision=1)
+        self.assertFalse(self.verifier.inspect_contract(render(source))["handoff_ready"])
+
+    def test_unresolved_authority_and_wrong_flow_transition_block(self):
+        contract, render, _, _ = self.fixture()
+        contract["flows"] = [{"id": "FLOW-EDIT", "steps": [{"step_id": "STEP-START", "transitions": [{"to": "STEP-MISSING"}]}]}]
+        self.assertFalse(self.verifier.inspect_contract(render(contract))["handoff_ready"])
+        contract["flows"] = []
+        contract["open_questions"] = [{"id": "Q-001", "blocks_implementation": True, "status": "OPEN"}]
+        self.assertFalse(self.verifier.inspect_contract(render(contract))["handoff_ready"])
+
+
+    def test_intentional_removal_and_change_need_exact_authority(self):
+        import copy
+        previous, render, body, code = self.fixture(38)
+        for classification in ("INTENTIONALLY_CHANGED", "INTENTIONALLY_REMOVED"):
+            with self.subTest(classification=classification):
+                current = copy.deepcopy(previous)
+                current["mockup"].update(revision=39, previous_revision=38)
+                for action in current["screens"][0]["actions"]:
+                    action["static_review"]["revision"] = 39
+                markup = body
+                if classification == "INTENTIONALLY_CHANGED":
+                    current["screens"][0]["actions"][0]["negative_behavior"] = "explicitly denied outside own region"
+                else:
+                    current["screens"][0]["actions"].pop(0)
+                    current["screens"][0]["interaction_states"][0]["effects"][0]["status"] = "SUPERSEDED"
+                    markup = markup.replace('<button id="save" data-mx-action="ACT-SAVE" onclick="save()">Save</button>', '')
+                current["decisions"] = [{"id": "DEC-CHANGE", "decision_status": "CONFIRMED", "authorizes": [{"source_id": "ACT-SAVE", "classification": classification}]}]
+                current["preservation"]["functional_delta"] = [{"source_id": "ACT-SAVE", "classification": classification, "authority_refs": ["DEC-CHANGE"]}, {"source_id": "ACT-UNDO", "classification": "PRESERVED"}]
+                self.assertTrue(self.verifier.inspect_contract(render(current, markup), render(previous))["handoff_ready"])
+                current["decisions"][0]["authorizes"][0]["source_id"] = "ACT-UNRELATED"
+                self.assertFalse(self.verifier.inspect_contract(render(current, markup), render(previous))["handoff_ready"])
+
+    def test_missing_unexpectedly_and_unknown_never_pass(self):
+        import copy
+        previous, render, _, _ = self.fixture(38)
+        for classification in ("MISSING_UNEXPECTEDLY", "UNKNOWN"):
+            current = copy.deepcopy(previous)
+            current["mockup"].update(revision=39, previous_revision=38)
+            for action in current["screens"][0]["actions"]:
+                action["static_review"]["revision"] = 39
+            current["preservation"]["functional_delta"] = [{"source_id": "ACT-SAVE", "classification": classification}, {"source_id": "ACT-UNDO", "classification": "PRESERVED"}]
+            self.assertFalse(self.verifier.inspect_contract(render(current), render(previous))["handoff_ready"])
+
+    def test_partial_runtime_keeps_static_only_debt(self):
+        import hashlib
+        contract, render, _, _ = self.fixture()
+        html = render(contract)
+        runtime = {"execution_capability": True, "source_sha256": hashlib.sha256(html.encode()).hexdigest(), "revision": 1,
+                   "run_ref": "RUN-partial-fixture", "observations": [{"action_ref": "ACT-SAVE", "role_ref": "ROLE-EDITOR", "scope": "own region", "state_ref": "STATE-EDIT", "effect_ref": "EFF-SAVE", "result": "PASS", "observation": "save seen"}]}
+        report = self.verifier.inspect_contract(html, runtime=runtime)
+        self.assertTrue(report["handoff_ready"])
+        self.assertEqual(report["evidence_level"], "STATIC_ONLY")
+        self.assertEqual(report["mockup_runtime_verification"], "NOT_OBSERVABLE")
+        self.assertEqual(len(report["required_consumer_verification"]), 2)
+        self.assertEqual(len(report["runtime_observations"]), 1)
+
+    def test_reported_action_family_inventory_detects_anonymous_losses(self):
+        import copy
+        previous, render, body, code = self.fixture(38)
+        families = ("MOVEMENT-CREATE", "MOVEMENT-EDIT", "MOVEMENT-DELETE", "MOVEMENT-CONFIRM", "MATRIX-EDIT",
+                    "INTERNAL-TRANSFER", "NOTIFICATION", "MONTH-ROLLBACK", "YEAR-TRANSITION", "HR-IMPORT",
+                    "SPECIAL-WITHDRAWAL", "EXPORT", "GOALS", "TEAM-MODE", "TEAM-CREATE", "TEAM-REMOVE",
+                    "REGION-MANAGE", "CENTER-MANAGE", "HIERARCHY-TREE", "DEMO-SCOPE")
+        for family in families:
+            previous["screens"][0]["actions"][0]["action_id"] = "ACT-" + family
+            old_markup = body.replace('data-mx-action="ACT-SAVE"', 'data-mx-action="ACT-' + family + '"')
+            current = copy.deepcopy(previous)
+            current["mockup"].update(revision=39, previous_revision=38)
+            current["screens"][0]["actions"].pop(0)
+            current["screens"][0]["actions"][0]["static_review"]["revision"] = 39
+            current["preservation"]["functional_delta"] = [{"source_id": "ACT-" + family, "classification": "PRESERVED"}, {"source_id": "ACT-UNDO", "classification": "PRESERVED"}]
+            markup = old_markup.replace('<button id="save" data-mx-action="ACT-' + family + '" onclick="save()">Save</button>', '')
+            with self.subTest(family=family):
+                report = self.verifier.inspect_contract(render(current, markup), render(previous, old_markup))
+                self.assertTrue(any(issue["code"] == "MISSING_UNEXPECTEDLY" and issue["source_id"] == "ACT-" + family for issue in report["issues"]))
+                self.assertFalse(report["handoff_ready"])
+
+
+    def test_missing_binding_and_unclassified_custom_controls_block(self):
+        import copy
+        contract, render, body, code = self.fixture()
+        current = copy.deepcopy(contract)
+        current["screens"][0]["actions"][0]["implementation_evidence"]["binding_source"] = "let role = 'editor';"
+        self.assertFalse(self.verifier.inspect_contract(render(current, body.replace(' onclick="save()"', '')))["handoff_ready"])
+        for markup, script in ((body + '<div id="extra" contenteditable></div>', code),
+                               (body + '<div id="extra">Custom</div>', code + ";document.getElementById('extra').addEventListener('click', save);"),
+                               (body.replace('onclick="save()"', 'onclick="missing();save()"'), code)):
+            self.assertFalse(self.verifier.inspect_contract(render(contract, markup, script))["handoff_ready"])
+        binding = "document.getElementById('save').addEventListener('click', save)"
+        current["screens"][0]["actions"][0]["implementation_evidence"]["binding_source"] = binding
+        self.assertTrue(self.verifier.inspect_contract(render(current, body.replace(' onclick="save()"', ''), code + ';' + binding + ';'))["handoff_ready"])
+
+    def test_nested_unknowns_orphans_and_failed_preservation_are_not_ready(self):
+        import copy
+        source, render, _, _ = self.fixture()
+        for kind in ("persistence", "effect", "orphan", "preservation", "schema"):
+            contract = copy.deepcopy(source)
+            if kind == "persistence":
+                contract["screens"][0]["actions"][0]["persistence"]["mode"] = "UNKNOWN"
+            elif kind == "effect":
+                contract["screens"][0]["interaction_states"][0]["effects"][0]["dependent_effects"] = ["UNKNOWN"]
+            elif kind == "orphan":
+                extra = copy.deepcopy(contract["screens"][0]["interaction_states"][0]["effects"][0])
+                extra["effect_id"] = "EFF-PHANTOM"
+                contract["screens"][0]["interaction_states"][0]["effects"].append(extra)
+            elif kind == "preservation":
+                contract["preservation"]["status"] = "FAILED"
+            else:
+                contract["schema_version"] = "999"
+            with self.subTest(kind=kind):
+                self.assertFalse(self.verifier.inspect_contract(render(contract))["handoff_ready"])
+
+
+    def test_comment_string_or_nonexecutable_script_is_not_implementation(self):
+        contract, render, _, code = self.fixture()
+        for script in (code.replace("record.value = 'save';", "/* record.value = 'save'; */"),
+                       code.replace("record.value = 'save';", 'let fake = "record.value = \'save\';";'),
+                       code.replace("if (role !== 'editor') return;", "/* if (role !== 'editor') return; */"),
+                       code.replace("if (role !== 'editor') return;", 'let fake = "if (role !== \'editor\') return;";')):
+            self.assertFalse(self.verifier.inspect_contract(render(contract, script=script))["handoff_ready"])
+        html = render(contract).replace('<script>', '<script type="text/template">', 1)
+        self.assertFalse(self.verifier.inspect_contract(html)["handoff_ready"])
+        html = render(contract).replace('<script>', '<script type="module">', 1)
+        self.assertFalse(self.verifier.inspect_contract(html)["handoff_ready"])
+
+
 if __name__ == "__main__":
     unittest.main()

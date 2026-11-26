@@ -23,6 +23,34 @@ for the full product contract. The Golden Mockup is an optional asset, not boots
 - Embed exactly one valid `#mocketeer-spec` JSON block and preserve stable traceability IDs.
 - Do not infer business rules from sample data or add unconfirmed behavior.
 
+## Static Functional Consistency and Optional Execution
+
+Microsoft 365 Copilot generates and reviews HTML source without assuming local execution.
+For each visible/actionable control, assign a stable DOM ID and data-mx-action pointing
+at the same action_id in the Contract. Include editable fields and role-hidden controls;
+CSS hiding is not permission enforcement. Reconcile both directions: CONTRACT_ONLY,
+MOCKUP_ONLY, BEHAVIOR_MISMATCH, ROLE_MISMATCH, STATE_MISMATCH.
+
+Read handlers and called functions, referenced inputs/IDs, role guards, validation,
+state changes, effect simulation, feedback, navigation targets and flow coverage.
+Match implementation evidence to the actual handler path, not an unrelated code
+fragment. Empty handlers, missing inputs/targets, phantom metadata and unclassified
+controls are defects; dynamic/unprovable references are STATIC_SUSPICIOUS or
+NOT_DERIVABLE. Neither is classified as functioning. Use STATIC_PASS only for fully
+reviewed, consistent source at the current revision. Explicit UI_ONLY, VISUAL_ONLY,
+INTENTIONALLY_INERT and NAVIGATION_ONLY classifications need intent/authority and a
+clear reason; never use them to hide a broken business action.
+
+If a real browser/execution capability is available, use it for additional mockup
+observations. Bind observations to the source revision/hash and actual run trace;
+classify PASS, DEFECT, INTENTIONALLY_INERT or NOT_OBSERVABLE per control. Otherwise
+record NOT_OBSERVABLE and concrete action/role/scope/state/effect consumer debt.
+Never infer CONSUMER_RUNTIME_VERIFICATION PASS from HTML or a mockup browser run.
+
+The optional repository `scripts/verify_functional_contract.py` checks declared static
+review and source references; it is not a JS interpreter, not a mandatory M365 tool,
+and not a substitute for semantic review. Unsupported/dynamic source remains uncertain.
+
 For complex cross-role or stateful behavior, invoke `mocketeer-business-flows` before
 generation. For an existing file, use `mocketeer-refinement` instead.
 

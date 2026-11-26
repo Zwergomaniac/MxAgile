@@ -227,6 +227,91 @@ Rules:
 - `source_ids` — REQ-NNN or DEC-NNN requiring this effect to exist.
 - `status` — OPEN (default for new effects), IN_PROGRESS, DONE, BLOCKED.
 
+## Additive Functional Action and Evidence Contract
+
+Extend the existing embedded `#mocketeer-spec`; do not create another requirements,
+metadata or scenario system. Older v1.0/v1.1 inputs remain readable without these
+fields, but missing evidence is unassessed, never HANDOFF_READY. Do not bump the
+schema version or invent authority during intake. Refine under the existing migration
+and stakeholder confirmation rules.
+
+Each business-relevant control has one `screens[].actions[]` entry. Stable action_id
+is referenced by the DOM's data-mx-action and by flow steps' additive action_ref.
+Use existing screens, roles, permissions, requirements and interaction_states/effects
+as referenced sources; do not copy a second effect/permission definition into the action.
+
+Required action fields:
+- action_id, control_id (stable DOM ID), screen_ref, state_refs[], trigger;
+- actors[] (ROLE refs), explicit scope, preconditions[], permission_refs[], validation[];
+- effect_refs[] (existing nested effect_id), persistence, history, undo;
+- success, failure, negative_behavior, navigation_targets[];
+- req_refs[] and relevant decision_refs[] with declared business authority;
+- classification: FUNCTIONAL | UI_ONLY | VISUAL_ONLY | INTENTIONALLY_INERT | NAVIGATION_ONLY;
+- static_review: result (static enum), revision, reviewed paths and evidence references;
+- implementation_evidence: handler, called_functions[], input_ids[], role_guard,
+  validation/feedback/persistence/history/undo evidence, effect_sources keyed by effect_id,
+  and binding_source for non-inline event binding. Evidence must identify the actual
+  handler/call path and source location, not merely quote an unrelated matching string.
+
+Persistence/history/undo are objects with an explicit mode and applicable save mode,
+trigger, action_ref and consequence. Empty arrays are allowed only for an explicitly
+inapplicable dimension; record reason for NONE/not-applicable values. UNKNOWN, omitted
+fields or unresolved permissions are gaps, not working functionality. Editable fields,
+notifications, scope selectors, locks and undo are controls too.
+
+Existing effect entries keep required_action and source/downstream refs. Add entity
+(business object, not an automatically chosen Mendix entity), operation (CREATE,
+UPDATE, DELETE, ARCHIVE, RESTORE, COMMIT; NONE for explicitly UI-only effects), scope,
+direct_effects[], dependent_effects[], history_audit, undo, derived_calculations[],
+affected_screens[] and affected_states[]. Distinguish intended domain effects from
+in-memory prototype simulation. Every known material dependency/history/undo effect
+must be explicit; absence cannot mean a cascade or audit effect was proven.
+
+For intentionally inert/visual controls, include inert_reason and scoped authority_refs.
+Keep known future domain effects and consumer debt; no mockup execution evidence is
+claimed. NAVIGATION_ONLY requires a resolvable navigation target. UI_ONLY still needs
+working source bindings/state changes. Inert classification cannot excuse broken work.
+
+`preservation.functional_delta[]` uses source_id, classification, authority_refs[] and
+replacement_ref for SUPERSEDED. Classifications: PRESERVED, INTENTIONALLY_CHANGED,
+INTENTIONALLY_REMOVED, SUPERSEDED, MISSING_UNEXPECTEDLY, UNKNOWN. One entry for each
+previous action/FLOW/FLOWSTEP; compare referenced effect semantics, not only IDs.
+New functions use revision_delta. Changes/removals/replacements require confirmed
+scoped `authorizes[]` on the existing decision or explicit stakeholder source:
+
+```json
+{
+  "id": "DEC-REPLACE",
+  "decision_status": "CONFIRMED",
+  "authorizes": [
+    {"source_id": "ACT-OLD", "classification": "SUPERSEDED", "replacement_ref": "ACT-NEW"}
+  ]
+}
+```
+
+A proposed decision or unrelated confirmed decision is not change authority. Source
+IDs are not canonical MxAgile IDs; validated intake mapping remains mandatory.
+
+Add `assessment.functional_verification` using Handoff's three separate levels:
+STATIC_CONTRACT_VERIFICATION (mandatory source review), MOCKUP_RUNTIME_VERIFICATION
+(optional execution) and CONSUMER_RUNTIME_VERIFICATION (consumer-owned).
+Static results: STATIC_PASS, STATIC_DEFECT, STATIC_SUSPICIOUS, NOT_DERIVABLE.
+Mockup results: PASS, DEFECT, INTENTIONALLY_INERT, NOT_OBSERVABLE. Prototype evidence
+never sets consumer runtime PASS. Evidence levels: STATIC_ONLY or
+MOCKUP_RUNTIME_VERIFIED, only with revision/hash-bound observations and real run trace.
+
+`required_consumer_verification[]` contains concrete action_ref, role_ref, scope,
+state_ref, effect_ref, expected_effect, required_layers plus relevant flow/error/negative
+references. No browser capability → NOT_OBSERVABLE plus complete debt; M365 may still
+be READY after complete passed static review/preservation/completeness. Keep debt even
+when prototype runtime passes. Known static defects and incomplete authority still block.
+
+The optional repository reference checker reports declared static review plus bounded
+source-reference checks. It does not interpret all JavaScript, validate arbitrary
+business semantics or grant authority. M365 performs the semantic review from supplied
+source/knowledge without running it. Dynamic/unsupported source must remain uncertain
+until review proves the binding; do not invent an automated PASS.
+
 ## Revision Delta Effects
 
 The `revision_delta` object records typed effects of a refinement in `revision_delta.effects`.

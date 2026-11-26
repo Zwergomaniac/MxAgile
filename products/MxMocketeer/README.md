@@ -59,6 +59,62 @@ The optional `assessment` block records maturity dimensions, identified gaps, an
 
 Canonical schema content: `skills/mocketeer-design-contract/SKILL.md`
 
+### Capability-Aware Functional Handoff
+
+Microsoft 365 Copilot is the primary host. Preservation and Static Functional
+Consistency work from supplied HTML/JS and the embedded Contract; they require no
+browser, Playwright, shell, local server or Python execution. Source access and
+confirmed business authority remain necessary. Previous functions cannot silently
+vanish: every action/flow/step has a functional_delta classification and scoped
+change/removal/replacement authority. Matching IDs alone are not preservation.
+
+STATIC_ONLY can be ready with complete passed preservation/static/completeness checks,
+NOT_OBSERVABLE mockup runtime and concrete consumer verification debt. Optional actual
+browser execution can add MOCKUP_RUNTIME_VERIFIED evidence, never consumer runtime PASS.
+MxAgile consumes structured action/role/scope/state/effect obligations through existing
+intake, Test Contract and Verification Plan skills, not business reconstruction from HTML.
+Legacy contracts remain readable as unassessed input; missing proof is not readiness.
+
+An optional repository-only read-only helper checks declared static review plus bounded
+source references. It is not a general JavaScript analyzer or business-authority engine,
+not a required M365 capability, and not an installed Core consumer command:
+
+```powershell
+python .\products\MxMocketeer\scripts\verify_functional_contract.py .\current.html --previous .\previous.html
+```
+
+Comments and string-only snippets do not count as implementation evidence; non-executable
+script types are excluded. Module-to-inline bindings remain suspicious until scope is
+resolved. For arbitrary/dynamic code, semantic source review must resolve uncertainty;
+a matching snippet does not prove a business effect. The helper returns structured debt and draft
+TC-schema candidates only; canonical mapping, accepted ACs, ID allocation and later VPL
+activation remain MxAgile responsibilities. Live M365 retrieval/execution behavior still
+requires the host acceptance procedure; repository tests do not prove it.
+
+### Frozen Mocketeer Verification — 2026-11-26
+
+The product hardening was frozen before release verification; no further product behavior
+was added. Its 30-test suite passed within the combined 575-test Impact Python phase.
+The seven skill, preservation, functional consistency, concrete debt, legacy and optional
+runtime boundaries remain unchanged. Product validation passed 210 checks; source identity
+74, role semantics 64, AC faithfulness 37, business flow 20 and cross-contract drift 39 checks
+passed. These are scoped repository results, not live M365 or consumer-runtime acceptance.
+
+The combined Full Release command completed 129 suites: 112 PASS, 16 FAIL, 1 INCOMPLETE.
+Thirteen failing suites were reproduced on unchanged HEAD `734fb25d`. Three Lifecycle-only
+regression suites were subsequently corrected and passed targeted retries; no Mocketeer
+functional correction was required. The skipped native-Claude probe is a capability gap;
+the installer skip remains INCOMPLETE. See the separate
+[Lifecycle verification report](../../docs/experimental-control-plane.md#frozen-lifecycle-verification--2026-11-26)
+for baseline and repair classification. Full Release remains **FAIL**; targeted repairs are
+not a fresh Full PASS. A documented-baseline local checkpoint is not release authorization.
+
+Actual browser evidence is limited to the anonymous Save/Undo fixture's in-memory state
+and history. Live M365 and actual consumer runtime remain **NOT_VERIFIED**. No rollout,
+push or customer-project mutation was performed. Product changes and the generated bridge
+projection form a separate checkpoint from Lifecycle; the impact-map product rule belongs
+to this product checkpoint.
+
 ## Golden Reference Mockup
 
 The complete Golden Mockup HTML source is

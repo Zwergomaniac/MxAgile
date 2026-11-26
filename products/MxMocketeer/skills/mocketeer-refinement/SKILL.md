@@ -19,6 +19,12 @@ Use the complete transformation, preservation, and revision guidance included be
 3. For targeted edits, resolve stable targets and preconditions; fail closed on ambiguity,
    count mismatch, scope violation, or preservation failure.
 4. Preserve unrelated screens, data, requirements, decisions, roles, rules, flows, and IDs.
+   Before the edit, inventory previous actions/flows/steps from both source and Contract;
+   after the edit, apply `mocketeer-preservation` functional_delta comparison. A stable
+   ID without equivalent behavior is not preservation. Record confirmed scoped authority
+   for intentional changes/removals/replacements; silent feature loss blocks output.
+   Re-run static control/handler/input/effect/role/navigation consistency for changed and
+   dependent controls. No browser capability is required for this review.
 5. Increment revision metadata only for an actual design change. Keep proposals
    `PROPOSED` until the authorized acceptance step.
 

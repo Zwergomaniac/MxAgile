@@ -123,6 +123,15 @@ Wenn `revision > 1` (Verfeinerung eines bestehenden Contracts):
    a. Der Inhalt in einem neueren Eintrag weiterexistiert (explizites Supersedes), ODER
    b. Ein DEC-NNN die Entfernung genehmigt.
    Wenn keines der beiden zutrifft: STOP und `DECISION_REQUIRED: CONTENT_LOSS_DETECTED` melden.
+   Zusaetzlich den Functional Handoff Evidence Gate aus design-contract-intake pruefen:
+   bisherige action/FLOW/FLOWSTEP-IDs vollstaendig als PRESERVED, INTENTIONALLY_CHANGED,
+   INTENTIONALLY_REMOVED, SUPERSEDED, MISSING_UNEXPECTEDLY oder UNKNOWN vergleichen.
+   Stabile Metadaten ohne Handler/Input/Effect sind keine Preservation. Scoped Authority
+   und replacement_ref muessen aufloesbar sein; MISSING_UNEXPECTEDLY blockiert Handoff.
+   Completeness, STATIC_PASS und konkrete Consumer-Debt pruefen. Microsoft-365-Copilot
+   darf STATIC_ONLY/NOT_OBSERVABLE liefern, ohne Browser/Shell vorauszusetzen. Echte
+   Runtime-/Rollen-/Domain-Verifikation bleibt Consumer-Aufgabe; HTML/JS ist Evidence,
+   keine Business Authority. Fehlende Pflichtdaten nicht frei rekonstruieren.
 
 ### Phase 4 — Revision Acceptance
 

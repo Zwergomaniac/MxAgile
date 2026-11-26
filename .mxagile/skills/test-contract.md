@@ -51,6 +51,32 @@ For each `acceptance_criteria` entry in the requirement:
 6. For each role's `cannot[]` in the Design Contract: add a negative proof point per rule in
    `policies/test-contract-derivation.md → Negative proof points from cannot[]`.
 
+### Structured Mocketeer Functional Obligations
+
+After the functional intake gate passes, enumerate source screens.actions together
+with their existing interaction_states/effects and assessment.functional_verification.
+For each accepted action, generate proof candidates for actor × explicit scope × state
+× expected effect, including validation/failure, history/undo, navigation, declared flow
+paths and explicit negative permissions. Keep required_consumer_verification as debt,
+even if mockup runtime passed. A prototype observation never satisfies RUNTIME/MODEL
+or real consumer role/security evidence.
+
+Use only accepted ACs and the validated source-to-canonical id_map. Unknown scope,
+permission, effect or mapping → HANDOFF_INCOMPLETE / AUTHORITY_REQUIRED; do not
+reconstruct business logic from HTML/JS. Legacy known declarations remain readable,
+but missing action evidence does not become an invented proof obligation or PASS.
+
+Write action/effect/role/state/flow source IDs only to traceability.design_contract_elements;
+canonical requirement_ids use accepted mapped Requirements. Record explicit source
+scope/state/effect, persistence, feedback and history/undo in schema-authorized claim
+and notes; map data_state only when its meaning is known, otherwise any with the
+source state retained in notes. Do not add unauthorized schema fields. Include MODEL,
+RUNTIME and FRONTEND for material effects/security, appropriate FRONTEND proofs for
+explicit UI-only/navigation/inert behavior, and separate declared negative proofs.
+Allocate stable PP IDs through the existing contract path, not a second test system.
+The optional product reference checker can emit schema-valid draft candidates from
+validated mappings; it does not accept ACs, authorize roles or activate TC/VPL.
+
 ## Step 3 — Assign IDs
 
 Assign PP-001, PP-002, ... sequentially. IDs are stable once assigned — never renumber.

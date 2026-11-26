@@ -49,10 +49,47 @@ A bare source ID MUST NEVER be interpreted across identity spaces without a vali
 
 Before treating a Design Contract as an intake source:
 
-1. **Locate the contract block** — find `<script type="application/json" id="mocketeer-spec">` in the HTML `<head>`.
+1. **Locate the contract block** — require exactly one `<script type="application/json" id="mocketeer-spec">` in the supplied complete HTML source (head or body). Duplicate blocks are malformed intake, not alternative authorities.
 2. **Extract and parse JSON** — abort intake if JSON is malformed; record `INTAKE_FAILED: malformed_json`.
-3. **Check schema version** — `schema_version` must be `1`. Higher versions: intake as STATIC-level evidence only; record `INTAKE_PARTIAL: unsupported_schema_version`.
+3. **Check schema version** — read legacy `1` / `"1"` / `"1.0"` and the existing additive `"1.1"` product contract. Unknown versions remain STATIC-level evidence only; record `INTAKE_PARTIAL: unsupported_schema_version`. Never upgrade a source version during intake.
 4. **Verify minimum structure** — `mockup.id`, `mockup.revision`, `roles`, `requirements` must be present. Any missing: record `INTAKE_PARTIAL: incomplete_contract`.
+
+## Functional Handoff Evidence Gate
+
+Before claiming a source development-ready, consume its `preservation` and
+`assessment.functional_verification` plus screens.actions, interaction_states/effects
+and flows. Apply the seven Mocketeer modules' shared contract, not HTML-derived rules.
+
+- Require revision-bound preservation PASS with complete previous-function inventory,
+  functional_delta classification and scoped confirmed change/replacement authority.
+  MISSING_UNEXPECTEDLY blocks; UNKNOWN/missing baseline is not preservation PASS.
+- Require completeness PASS and STATIC_PASS with actual static control/handler/input/
+  navigation/role/effect/flow evidence. HANDOFF_READY is an upstream assertion, not
+  automatic acceptance. A matching ID or source snippet alone does not prove semantics.
+- Every visible business control must link to an action with actor/scope/state,
+  preconditions, permissions, validation, effect, persistence, history/undo,
+  success/failure, negative behavior and navigation. Missing fields → HANDOFF_INCOMPLETE;
+  unconfirmed or unscoped authority → AUTHORITY_REQUIRED; missing/suspicious functional
+  evidence → MOCKUP_VERIFICATION_REQUIRED. Keep the source readable as PARTIAL input,
+  but do not treat the affected action as ready or invent its intent from HTML/JS.
+- Microsoft 365 Copilot does not require browser, Playwright, shell or local execution.
+  STATIC_ONLY + mockup runtime NOT_OBSERVABLE can be ready if all static gates pass
+  and concrete required_consumer_verification debt is complete. Preserve that debt;
+  never promote absent observation to PASS. Optional MOCKUP_RUNTIME_VERIFIED requires
+  actual revision/hash-bound execution observations and trace, not a host-name claim.
+- Prototype PASS never proves consumer runtime/roles/persistence/domain effects.
+  Consumer runtime verification remains NOT_VERIFIED until actual consumer evidence.
+- Resolve CONTRACT_ONLY, MOCKUP_ONLY, BEHAVIOR_MISMATCH, ROLE_MISMATCH, STATE_MISMATCH;
+  blocking static/runtime defects and unresolved business questions still block.
+- Legacy contracts without functional evidence remain readable and unassessed. Import
+  known declared intent without inventing readiness, removal authority or runtime proof.
+
+Map accepted source obligations to existing Test Contract proof points, then materialize
+Verification Plans at Verifying entry. Preserve action × role × scope × state × effect,
+flow/error paths and explicit negative authorization. Source action/effect/flow IDs go
+only into traceability.design_contract_elements; canonical references require validated
+id_map and accepted ACs. Use schema-authorized notes/hints for scope/state details.
+Do not write prototype observations as canonical test results or bypass lifecycle gates.
 
 ## Source Priority
 

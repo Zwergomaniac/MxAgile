@@ -29,6 +29,20 @@ included below.
 Simple local UI actions need only the existing interaction state and effect. Do not
 introduce `scenarios[]`, BPMN, or a parallel behavior graph.
 
+## Functional Flow Coverage
+
+Link user_action steps to existing `screens[].actions[]` using additive `action_ref`.
+Resolve the action's actor/scope/state and effect_refs; verify screen_ref, actor_role,
+req_refs, decision_refs and every transition.to plus success/error terminal target.
+A narrative-only legacy flow remains readable but is not structured proof coverage.
+Missing steps, lost navigation, orphan effects or metadata-only steps are static gaps.
+Keep FLOW/FLOWSTEP identity and semantics across layout changes; use Preservation's
+same functional_delta, not a second flow ledger. Static comparison is mandatory and
+browser-independent. Runtime follow-up belongs to the capability-aware Handoff debt.
+Derive consumer obligations from action × actor × scope × state × expected effect,
+including declared failure paths and explicit negative observers; never invent denied
+roles from an omitted actor. No separate BPMN engine or scenario metadata system.
+
 ---
 
 # MxMocketeer Business Flows

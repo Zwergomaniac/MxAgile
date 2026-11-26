@@ -70,14 +70,17 @@ Expected: Readiness report only; no modifications to HTML or Design Contract unl
 
 ## Verification Checklist
 After each iteration verify:
-- [ ] HTML opens locally without errors
+- [ ] Static HTML/Contract references and handlers are consistent; local opening is optional when execution exists
 - [ ] `#mocketeer-spec` is valid JSON
 - [ ] mockup.revision increments monotonically; previous_revision matches predecessor
 - [ ] All unaffected IDs from the previous version still exist
 - [ ] No confirmed decisions disappear without explicit request
 - [ ] change_scope lists only affected IDs
 - [ ] No secrets or real personal data present
-- [ ] Visible flows still function (search, create dialog, role switch)
+- [ ] Every visible control/flow is statically classified; optional execution observations are separate
+- [ ] All previous actions/flows/steps are preserved or have scoped confirmed change/removal/replacement authority
+- [ ] Without execution, runtime is NOT_OBSERVABLE with concrete consumer debt, not PASS
+- [ ] Mockup runtime observations never become consumer runtime/role/domain-effect PASS
 - [ ] Requirements, decisions, roles, and screens remain traceable
 
 ## Abort Criterion

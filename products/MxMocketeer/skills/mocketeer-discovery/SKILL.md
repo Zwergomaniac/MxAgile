@@ -57,6 +57,22 @@ unavailable, request access and stop the affected work; never replace the model 
 simplified host-specific semantics. Microsoft Copilot, Claude and Concord use the same
 contract; their access mechanism does not change it.
 
+## Capability and Functional Discovery
+
+Microsoft 365 Copilot is the primary host. Source/knowledge retrieval is required;
+local execution, browser, Playwright, shell, server, Node/Python and filesystem
+execution are not. Record only capabilities actually available in this session;
+a host name is not capability evidence. Source analysis is STATIC_CONTRACT_VERIFICATION.
+Unavailable execution becomes NOT_OBSERVABLE plus explicit consumer verification debt,
+not PASS and not an intrinsic blocker. Missing required source or business authority
+still blocks the affected scope.
+
+For each business-relevant visible control, discover action_id, actor/scope/state,
+preconditions, permission, validation, effect, persistence/save mode, history/undo,
+success/failure, negative behavior and navigation. Reuse existing interactions/effects
+and flows. Record unknown intent as OPEN; HTML/JS can expose a gap but never supply
+business authority. Discovery owns WHAT/WHY, not a runtime success claim.
+
 ## Discovery Workflow
 
 1. Use the complete discovery assessment and Design Contract guidance included below.

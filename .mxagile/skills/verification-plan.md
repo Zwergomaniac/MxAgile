@@ -88,6 +88,22 @@ For each proof point in the test contract:
    from semantic validation (XPath constraints, security expression, navigation reachability).
    Do not include BUILD merely to add coverage — it must serve a semantic purpose.
 
+### Mocketeer Handoff Debt Consumption
+
+For Test Contracts derived from accepted structured actions, preserve the proof point's
+source action/role/state/effect/flow refs and scope/persistence/history/undo/feedback
+notes. Materialize one layer_assignment per PP using those same intent bindings; keep
+the action × role × scope × state × expected effect in test_generation_hint. HTML/JS
+provides locator/implementation evidence only, never replacement business authority.
+
+STATIC_ONLY and NOT_OBSERVABLE upstream do not waive consumer MODEL/RUNTIME/FRONTEND
+obligations. A mockup browser PASS also does not satisfy these layers. Assess actual
+consumer infrastructure NOW; unavailable required layers use INFRASTRUCTURE_UNAVAILABLE
+and remain unmet verification debt, not PASS or silently omitted obligations. Required
+role/data-scope/behavior proofs run against actual Mendix roles, states and domain effects.
+Materialize the authoritative VPL only at Verifying entry; an upstream product plan or
+optional reference-checker candidate cannot activate it or bypass acceptance gates.
+
 ## Step 3 — Assign Campaign Type
 
 For each proof point, set `campaign_type`:

@@ -57,6 +57,21 @@ support or publish a simplified variant; configure access or stop affected work.
 Missing assets block only tasks that actually need them. This is an instruction
 contract, not a technical guarantee that a host follows every load instruction.
 
+## Primary M365 Capability Boundary
+
+M365 is the primary product host, not a fallback for a shell/browser agent. Retrieving
+skills and supplied HTML/Contract source does not require filesystem execution. Do not
+configure Python, Node, Playwright, a local HTTP server or browser automation as product
+prerequisites. Apply Preservation and Static Functional Consistency from source.
+
+No mockup execution capability → NOT_OBSERVABLE with concrete consumer verification
+debt, never PASS. With passed static/completeness/preservation checks, STATIC_ONLY may
+be HANDOFF_READY. A browser-capable harness should add actual revision/hash-bound
+mockup observations; it must not infer consumer runtime/role/domain-effect PASS.
+The optional repository reference checker is a maintainer/harness aid, not an M365
+bootstrap requirement. Live host acceptance and resource retrieval remain separate
+from repository static and protocol tests.
+
 ## Session Bootstrap and Task Execution
 
 On first Mocketeer work in a new session, read all seven SKILL.md once and establish
