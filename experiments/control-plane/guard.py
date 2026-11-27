@@ -78,6 +78,8 @@ class ProjectFacts:
     migration_state: dict[str, Any] = field(default_factory=dict)
     last_update: dict[str, Any] = field(default_factory=dict)
     head_transition: dict[str, Any] = field(default_factory=dict)
+    canonical_repair: dict[str, Any] = field(default_factory=dict)
+    doctor_report: dict[str, Any] = field(default_factory=dict)
     core_provenance: dict[str, Any] = field(default_factory=dict)
     projection_status: dict[str, Any] = field(default_factory=dict)
     auxiliary_interruption: dict[str, Any] = field(default_factory=dict)
@@ -274,6 +276,12 @@ def load_project_facts(project_root: str | Path) -> ProjectFacts:
             facts.head_transition = status(root)
         except (OSError, ValueError, subprocess.SubprocessError):
             facts.head_transition = {'state': 'INVALID'}
+    if os.path.lexists(root / '.mxagile/state/runs/doctor-repair/active.json'):
+        try:
+            from doctor_repair import status
+            facts.canonical_repair = status(root)
+        except (OSError, ValueError):
+            facts.canonical_repair = {'state': 'REPAIR_INCOMPLETE', 'authorization_open': False}
     _run_doctor(facts)
     return facts
 
@@ -288,6 +296,7 @@ def _run_doctor(facts: ProjectFacts) -> None:
     except Exception as exc:  # the Doctor is advisory input; its failure must not crash the evaluator
         facts.load_issues.append(f"DOCTOR_UNAVAILABLE:{type(exc).__name__}")
         return
+    facts.doctor_report = report
     facts.doctor_compatibility = report.get("compatibility")
     facts.doctor_diagnostics = [item for item in report.get('diagnostics', []) if item.get('blocking')]
     facts.doctor_blocking = sorted(
@@ -345,6 +354,12 @@ def _lifecycle_integrity(facts: ProjectFacts) -> tuple[list[dict[str, str]], lis
             findings.append(_finding(code, 'Framework recovery requires a confirmed new host session; an acknowledged-update loop requires framework inspection, not another restart.', 'unavailable', '.mxagile/state/runs/framework-update-recovery.json', 'inspect' if code != 'FRAMEWORK_SESSION_RESTART_REQUIRED' else 'restart'))
     if facts.head_transition and facts.head_transition.get('state') not in {'COMPLETED', 'ABORTED'}:
         findings.append(_finding('HEAD_TRANSITION_INCOMPLETE', 'A bound HEAD transition is incomplete; inspect its receipt and use its exact resume/abort route.', 'fail', '.mxagile/state/runs/head-transition.json', 'resume'))
+    if facts.canonical_repair:
+        from doctor_repair import TERMINAL
+        if facts.canonical_repair.get('state') not in TERMINAL or facts.canonical_repair.get('authorization_open'):
+            findings.append(_finding('CANONICAL_REPAIR_INCOMPLETE', 'Only the exact bound canonical repair runner may finish this transition.', 'fail', '.mxagile/state/runs/doctor-repair/active.json', 'inspect'))
+        if facts.canonical_repair.get('audit_status') == 'UNAVAILABLE':
+            findings.append(_finding('CANONICAL_REPAIR_AUDIT_UNAVAILABLE', 'Canonical repair audit failed; Doctor and repair outcomes remain separate.', 'fail', '.mxagile/state/runs/doctor-repair/active.json', 'inspect'))
     migration = facts.migration_state
     migration_status = migration.get("status", "none") if migration else "none"
     canonicalization = migration.get("artifact_canonicalization", "none") if migration else "none"
@@ -571,14 +586,18 @@ def _recovery_plan(facts: ProjectFacts, findings: list[dict[str, str]]) -> dict[
     by_code = {f['code']: f for f in findings}
     primary = None
     blocker = None
-    for code in ('RESTART_RECOVERY_LOOP', 'PROJECTION_RECOVERY_REQUIRED', 'UPDATE_NOT_READY', 'FRAMEWORK_SESSION_RESTART_REQUIRED', 'MIGRATION_IN_PROGRESS', 'MIGRATION_PARTIAL', 'CONTRACT_IDENTITY_NOT_OBSERVABLE', 'CONTRACT_MIGRATION_REQUIRED', 'HUMAN_RESOLUTION_RECOVERY_REQUIRED', 'CONTRACT_MIGRATION_NEEDS_HUMAN', 'CONTRACT_MIGRATION_PENDING', 'DOCTOR_BLOCKED', 'UPDATE_IDENTITY_NOT_OBSERVABLE'):
+    for code in ('RESTART_RECOVERY_LOOP', 'PROJECTION_RECOVERY_REQUIRED', 'UPDATE_NOT_READY', 'FRAMEWORK_SESSION_RESTART_REQUIRED', 'MIGRATION_IN_PROGRESS', 'MIGRATION_PARTIAL', 'CONTRACT_IDENTITY_NOT_OBSERVABLE', 'CONTRACT_MIGRATION_REQUIRED', 'HUMAN_RESOLUTION_RECOVERY_REQUIRED', 'CONTRACT_MIGRATION_NEEDS_HUMAN', 'CONTRACT_MIGRATION_PENDING', 'CANONICAL_REPAIR_INCOMPLETE', 'CANONICAL_REPAIR_AUDIT_UNAVAILABLE', 'DOCTOR_BLOCKED', 'UPDATE_IDENTITY_NOT_OBSERVABLE'):
         if code in by_code:
             blocker = code
             primary = by_code[code].get('recovery') or 'inspect'
             break
     decisions = [item for item in facts.doctor_diagnostics if item.get('repairability') == 'DECISION_REQUIRED']
-    if blocker == 'DOCTOR_BLOCKED' and decisions:
-        primary = 'human_resolution'
+    if blocker == 'DOCTOR_BLOCKED':
+        from doctor_repair import proposal_available
+        if proposal_available(facts):
+            primary = 'propose_bounded_repair'
+        elif decisions:
+            primary = 'human_resolution'
     if primary is None:
         prerequisite = next((f for f in findings if f['code'] != 'MUTATION_PHASE_BLOCKED' and f.get('recovery') != 'resync'), None)
         if prerequisite:

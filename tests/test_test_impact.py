@@ -44,15 +44,23 @@ class ImpactTests(unittest.TestCase):
     def test_control_plane_experiment_selects_guard_and_baseline_upgrade_suites(self):
         plan = impact.select(["experiments/control-plane/guard.py", "experiments/control-plane/control-plane-verdict.schema.json"])
         self.assertEqual(plan["unmapped"], [])
-        self.assertEqual(plan["suites"], ["test-control-plane-upgrade-from-baseline.ps1", "test_control_plane_guard.py",
+        self.assertEqual(plan["suites"], ["test-control-plane-upgrade-from-baseline.ps1", "test-core-installer.ps1", "test_control_plane_guard.py",
                                           "test_control_plane_phase1b.py", "test_control_plane_phase1c.py",
-                                          "test_control_plane_phase1d.py", "test_control_plane_phase2.py"])
+                                          "test_control_plane_phase1d.py", "test_control_plane_phase2.py", "test_doctor_bounded_repair.py"])
 
     def test_control_plane_hook_registration_selects_registration_and_upgrade_suites(self):
         plan = impact.select(["scripts/Register-MxAgileControlPlaneHook.ps1"])
         self.assertEqual(plan["unmapped"], [])
-        self.assertEqual(plan["suites"], ["test-control-plane-hook-registration.ps1", "test-control-plane-upgrade-from-baseline.ps1",
-                                          "test_control_plane_phase1d.py"])
+        self.assertEqual(plan["suites"], ["test-control-plane-hook-registration.ps1", "test-control-plane-upgrade-from-baseline.ps1", "test-core-installer.ps1",
+                                          "test_control_plane_phase1d.py", "test_doctor_bounded_repair.py"])
+
+    def test_bounded_repair_paths_select_runtime_and_install_consumers(self):
+        plan = impact.select(['experiments/control-plane/doctor_repair.py', 'tests/test_doctor_bounded_repair.py', 'tests/test-doctor-bounded-repair.ps1'])
+        self.assertEqual(plan['unmapped'], [])
+        self.assertIn('test_doctor_bounded_repair.py', plan['suites'])
+        self.assertIn('test-core-installer.ps1', plan['suites'])
+        self.assertNotIn('test-doctor-bounded-repair.ps1', plan['suites'])  # Full wrapper must not rerun the same Python matrix in Impact.
+        self.assertGreaterEqual(plan['tier'], 2)
 
     def test_run_event_writer_selects_contract_persistence_board_and_upgrade_suites(self):
         plan = impact.select(["scripts/run_events.py", "scripts/run-event.schema.json"])

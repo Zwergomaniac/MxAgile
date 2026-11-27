@@ -36,7 +36,7 @@ class DoctorControlPlaneHealthTests(unittest.TestCase):
     def install(self) -> None:
         target = self.root / ".mxagile/tools/control-plane"
         target.mkdir(parents=True)
-        for name in ("guard.py", "enforcement.py", "child_contract.py", "control-plane-verdict.schema.json"):
+        for name in ("guard.py", "enforcement.py", "doctor_repair.py", "child_contract.py", "control-plane-verdict.schema.json"):
             shutil.copy2(ROOT / "experiments/control-plane" / name, target / name)
         for name in ("run_events.py", "run-event.schema.json"):
             shutil.copy2(ROOT / "scripts" / name, target / name)

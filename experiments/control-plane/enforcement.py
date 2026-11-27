@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guard  # noqa: E402
+import doctor_repair  # noqa: E402
 
 try:
     import run_events
@@ -48,15 +49,16 @@ INTEGRATION_MUTATION = "INTEGRATION_MUTATION"
 PUBLICATION = "PUBLICATION"
 VERIFICATION = "VERIFICATION"
 TOOLING_SERVICE = "TOOLING_SERVICE"
+CANONICAL_REPAIR = "CANONICAL_REPAIR"
 
 DELIVERY_CRITICAL = {IMPLEMENTATION_WRITE, HIGH_RISK_MUTATION, INTEGRATION_MUTATION}
 # Only structurally read-only calls bypass current-state authorization.
 ENFORCED = {IMPLEMENTATION_WRITE, DELIVERY_WRITE, CHILD_SPAWN, HIGH_RISK_MUTATION, INTEGRATION_MUTATION,
             AUXILIARY_WRITE, EVIDENCE_WRITE, LIFECYCLE_WRITE, FRAMEWORK_WRITE, FRAMEWORK_RUNTIME_WRITE, DERIVED_PROJECTION_WRITE,
-            EXTERNAL_SIDE_EFFECT, CONTROLLED_MUTATION, HUMAN_RESOLUTION_WRITE, UPDATE_RECOVERY, UPDATE_DISCOVERY, CONTEXT_INVALIDATING, VERIFICATION, TOOLING_SERVICE}
+            EXTERNAL_SIDE_EFFECT, CONTROLLED_MUTATION, HUMAN_RESOLUTION_WRITE, UPDATE_RECOVERY, UPDATE_DISCOVERY, CONTEXT_INVALIDATING, VERIFICATION, TOOLING_SERVICE, CANONICAL_REPAIR}
 _SEVERITY = [READ, TOOLING_SERVICE, VERIFICATION, AUXILIARY_WRITE, EVIDENCE_WRITE, FRAMEWORK_RUNTIME_WRITE, DERIVED_PROJECTION_WRITE, DELIVERY_WRITE, LIFECYCLE_WRITE,
              CONTROLLED_MUTATION, HUMAN_RESOLUTION_WRITE, UPDATE_DISCOVERY, UPDATE_RECOVERY, CONTEXT_INVALIDATING, EXTERNAL_SIDE_EFFECT, FRAMEWORK_WRITE,
-             INTEGRATION_MUTATION, HIGH_RISK_MUTATION, PUBLICATION, IMPLEMENTATION_WRITE]
+             INTEGRATION_MUTATION, HIGH_RISK_MUTATION, PUBLICATION, IMPLEMENTATION_WRITE, CANONICAL_REPAIR]
 MENDIX_MCP_SERVERS = ("mendix-studio-pro", "concord")
 READ_VERB = re.compile(
     r"(?:^|_)(get|list|read|search|find|glob|describe|inspect|query|show|status|probe|check|validate|diff|discover|"
@@ -147,6 +149,9 @@ def classify_path(root: Path, raw: str) -> str:
         relative = (path if path.is_absolute() else root / path).resolve().relative_to(root.resolve()).as_posix()
     except (OSError, ValueError):
         return EXTERNAL_SIDE_EFFECT
+    repair_path = relative.casefold() if os.name == 'nt' else relative
+    if repair_path == doctor_repair.STORE or repair_path.startswith(doctor_repair.STORE + '/'):
+        return CANONICAL_REPAIR
     for prefixes, op_class in PATH_CLASSES:
         if any(relative == prefix or relative.startswith(prefix) for prefix in prefixes):
             return op_class
@@ -346,6 +351,15 @@ def _classify_segment(root: Path, segment: str) -> str:
             return HIGH_RISK_MUTATION
         return GIT_CLASSES.get(subcommand, HIGH_RISK_MUTATION)
     scripts = [a.replace('\\', '/').rsplit('/', 1)[-1] for a in args if a.endswith('.py')]
+    if head in {'python', 'python3', 'py'} and 'doctor_repair.py' in scripts:
+        index = next(i for i, a in enumerate(args) if a.replace('\\', '/').rsplit('/', 1)[-1] == 'doctor_repair.py')
+        if (all(a == '-B' for a in args[:index]) and len(args[index + 1:]) == 3
+                and args[index + 1:index + 3] == ['status', '--project-root']
+                and Path(args[index]).is_absolute()
+                and Path(args[index]).resolve() == root / '.mxagile/tools/control-plane/doctor_repair.py'
+                and Path(args[index + 3]).is_absolute() and Path(args[index + 3]).resolve() == root):
+            return READ
+        return CANONICAL_REPAIR
     if head in {'python', 'python3', 'py'} and 'dependency_health.py' in scripts:
         return UPDATE_DISCOVERY
     if head in {'pwsh', 'powershell'} and len(args) >= 3 and [a.lower() for a in args[:2]] == ['-noprofile', '-file']:
@@ -601,9 +615,14 @@ def _controlled_update(facts, payload):
 
 
 def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> str | None:
-    update = _controlled_update(facts, payload)
-    if update:
-        return update
+    repair_active = bool(facts.canonical_repair and (
+        facts.canonical_repair.get('state') not in doctor_repair.TERMINAL
+        or facts.canonical_repair.get('authorization_open')
+        or facts.canonical_repair.get('audit_status') == 'UNAVAILABLE'))
+    if not repair_active:
+        update = _controlled_update(facts, payload)
+        if update:
+            return update
     if payload.get('tool_name') != 'Bash' or facts.update_transaction_present:
         return None
     command = str((payload.get('tool_input') or {}).get('command') or '')
@@ -617,13 +636,22 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> 
         return None
     program = args.pop(0).lower().replace('\\', '/').rsplit('/', 1)[-1].removesuffix('.exe')
     tools = facts.root / '.mxagile' / 'tools'
+    if repair_active:
+        runner_args = args[1:] if args[:1] == ['-B'] else args
+        if (program not in {'python', 'python3', 'py'} or not runner_args
+                or not Path(runner_args[0]).is_absolute()
+                or Path(runner_args[0]).resolve() != tools / 'control-plane/doctor_repair.py'):
+            return None
     action = None
     resolution_request = None
     auxiliary_request = None
-    repair_last_write_request = None
     if program in {'python', 'python3', 'py'}:
         if args[:1] == ['-B']:
             args = args[1:]
+        if args and Path(args[0]).is_absolute() and Path(args[0]).resolve() == tools / 'control-plane/doctor_repair.py':
+            from framework_update_recovery import verify_recovery_tools
+            verify_recovery_tools(facts.root, facts.core_provenance)
+            return doctor_repair.controlled_call(facts.root, args[1:])
         if args and Path(args[0]).is_absolute() and Path(args[0]).resolve() == tools / 'control-plane/head_transition.py':
             try:
                 from framework_update_recovery import verify_recovery_tools
@@ -663,18 +691,9 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> 
         elif len(args) < 2 or not Path(args[0]).is_absolute() or Path(args[0]).resolve() != tools / 'project_compatibility.py':
             return None
         elif args[1] == 'repair-last-write':
-            selectors = args[2:]
-            if selectors.count('--apply') != 1:
-                return None
-            selectors = [a for a in selectors if a != '--apply']
-            if len(selectors) % 2 != 0:
-                return None
-            pairs = dict(zip(selectors[::2], selectors[1::2]))
-            if not {'--project-root', '--format', '--plan-hash', '--run-id'} <= set(pairs) or set(pairs) - {'--project-root', '--format', '--plan-hash', '--run-id', '--target-path', '--candidate-file'} or pairs.get('--format') != 'json':
-                return None
-            repair_last_write_request = pairs
-            root_arg = pairs['--project-root']
-            action = 'bounded_write_repair'
+            # Legacy single-file apply is no longer an enforcement exception. Its
+            # read-only preview remains available; use the attested repair runner.
+            return None
         elif args[1] == 'auxiliary':
             selectors = args[2:]
             if selectors.count('--human-confirmed') != 1 or selectors.count('--apply') != 1:
@@ -750,17 +769,6 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> 
                                        plan_hash=auxiliary_request['--plan-hash'], human_reference=auxiliary_request['--human-reference'],
                                        human_confirmed=True, run_id=auxiliary_request['--run-id'])
         action = 'auxiliary_evidence_write' if plan['operation_class'] == EVIDENCE_WRITE else 'auxiliary_write'
-    if repair_last_write_request:
-        from project_compatibility import last_canonical_write_repair_plan, ResolutionFailure
-        cand_file = repair_last_write_request.get('--candidate-file')
-        cand_bytes = Path(cand_file).read_bytes() if cand_file else None
-        plan = last_canonical_write_repair_plan(facts.root, target_path=repair_last_write_request.get('--target-path'), candidate_bytes=cand_bytes)
-        active_run = os.environ.get('MXAGILE_RUN_ID', '')
-        if (not re.fullmatch(r'RUN-[A-Za-z0-9-]{4,80}', active_run)
-                or active_run != repair_last_write_request['--run-id'] or plan['journal_run_id'] != active_run):
-            return None
-        if plan['plan_hash'] != repair_last_write_request['--plan-hash']:
-            raise ResolutionFailure('STALE_BOUNDED_REPAIR_PLAN')
     return action
 
 
@@ -828,9 +836,19 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
     result: dict[str, Any] = {"operation_class": op_class, "detail": detail}
     if payload.get('agent_type') == 'mxagile-diagnostic-agent' and op_class != READ:
         result.update({'decision': 'deny', 'reason': 'DIAGNOSTIC_CHILD_MUTATION_FORBIDDEN', 'recovery': 'inspect'})
+    elif op_class == PUBLICATION and (repair_state := doctor_repair.status(root)) and (repair_state.get('state') not in doctor_repair.TERMINAL or repair_state.get('authorization_open') or repair_state.get('audit_status') == 'UNAVAILABLE'):
+        result.update({'decision': 'deny', 'reason': 'CANONICAL_REPAIR_PUBLICATION_BLOCKED', 'recovery': 'inspect'})
     elif op_class == PUBLICATION:
-        # Remote publication is never authorized by delivery state; the developer decides in the host.
-        result.update({"decision": "ask", "reason": "PUBLICATION_REQUIRES_DEVELOPER_APPROVAL", "recovery": "human_resolution"})
+        # A human publication prompt is not a bypass for a blocked Doctor.
+        try:
+            facts = guard.load_project_facts(root)
+            blocked = facts.doctor_compatibility == 'BLOCKED' or any(issue.startswith('DOCTOR_UNAVAILABLE') for issue in facts.load_issues)
+        except Exception:
+            blocked = True
+        if blocked:
+            result.update({'decision': 'deny', 'reason': 'DOCTOR_BLOCKED_PUBLICATION', 'recovery': 'doctor'})
+        else:
+            result.update({"decision": "ask", "reason": "PUBLICATION_REQUIRES_DEVELOPER_APPROVAL", "recovery": "human_resolution"})
     elif str(payload.get("tool_name") or "") == "TaskStop":
         if detail.startswith("TASKSTOP_OWNED:"):
             result.update({"decision": "allow", "reason": f"OWNED_RESOURCE_STOP_ALLOWED ({detail})", "controlled_recovery": "stop_owned_resource"})
@@ -851,8 +869,11 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                                 'auxiliary_evidence_write': EVIDENCE_WRITE, 'update_discovery': UPDATE_DISCOVERY, 'dependency_health': UPDATE_DISCOVERY,
                                 'update_preflight': UPDATE_DISCOVERY, 'update_recovery': UPDATE_RECOVERY,
                                 'update_restart_acknowledgement': UPDATE_RECOVERY,
-                                'bounded_write_repair': CONTROLLED_MUTATION}.get(recovery, CONTROLLED_MUTATION)
+                                'bounded_write_repair': CONTROLLED_MUTATION,
+                                'doctor_bounded_repair': CANONICAL_REPAIR}.get(recovery, CONTROLLED_MUTATION)
                     result.update({'operation_class': op_class, 'decision': 'allow', 'reason': 'INTEGRITY_BOUND_CORE_RECOVERY', 'controlled_recovery': recovery})
+                elif op_class == CANONICAL_REPAIR:
+                    result.update({'decision': 'deny', 'reason': 'BOUND_CANONICAL_REPAIR_REQUIRED', 'recovery': 'inspect'})
                 elif op_class in {UPDATE_RECOVERY, UPDATE_DISCOVERY}:
                     result.update({'decision': 'deny', 'reason': 'BOUND_UPDATE_RECOVERY_REQUIRED', 'recovery': 'inspect'})
                 elif op_class == AUXILIARY_WRITE:
@@ -871,6 +892,11 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                             from project_compatibility import record_last_canonical_write
                             record_last_canonical_write(root, preval_outcome["target_path"], op_class, run_id,
                                                         preval_outcome["candidate_fingerprint"])
+                            if requested_run_id:
+                                target = root / preval_outcome["target_path"]
+                                if target.is_file():
+                                    doctor_repair.record_write(root, preval_outcome["target_path"], run_id,
+                                                              preval_outcome["candidate_fingerprint"], payload.get('tool_use_id'))
                         result.update({"decision": "allow", "reason": "delivery authorized", "verdict": verdict})
                     else:
                         reason, recovery = _blocking(verdict)
@@ -898,7 +924,7 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                 recovery_action = 'inspect'
             elif code and (code.startswith('UPDATE_') or code.startswith('STALE_UPDATE_')):
                 recovery_action = 'inspect'
-            result.update({'decision': 'deny', 'reason': code if code in resolution_codes else f'GUARD_UNAVAILABLE: {type(exc).__name__}',
+            result.update({'decision': 'deny', 'reason': code if code in resolution_codes or isinstance(exc, doctor_repair.RepairError) else f'GUARD_UNAVAILABLE: {type(exc).__name__}',
                            'recovery': recovery_action})
     if (result['decision'] == 'allow' and not result.get('controlled_recovery')
             and payload.get('tool_name') == 'Bash' and 'head_transition.py' in detail.lower()):
@@ -928,14 +954,46 @@ def hook_output(result: dict[str, Any]) -> dict[str, Any] | None:
     }}
 
 
+def observe_canonical_write(root: Path, payload: dict[str, Any]) -> None:
+    if payload.get('hook_event_name') != 'PostToolUse' or payload.get('tool_name') not in {'Write', 'Edit', 'MultiEdit'}:
+        raise doctor_repair.RepairError('REPAIR_HOST_WRITE_NOT_ATTESTED')
+    response = payload.get('tool_response') or {}
+    if payload.get('is_error') or (isinstance(response, dict) and response.get('is_error')):
+        raise doctor_repair.RepairError('REPAIR_HOST_WRITE_NOT_ATTESTED')
+    raw = str((payload.get('tool_input') or {}).get('file_path') or '')
+    if not raw:
+        return
+    path = Path(raw)
+    relative = (path if path.is_absolute() else root / path).resolve().relative_to(root).as_posix()
+    from project_compatibility import is_canonical_write_target
+    if not is_canonical_write_target(relative):
+        return
+    run_id = os.environ.get('MXAGILE_RUN_ID', '')
+    if not run_id:
+        print('MxAgile canonical write ownership: NOT_OBSERVABLE (host Run missing)', file=sys.stderr)
+        return
+    journal = doctor_repair._json(root, doctor_repair.JOURNAL_PATH)
+    if not isinstance(journal, dict) or relative not in journal.get('writes', {}):
+        return  # New/unsupported snapshots do not grant recovery authority.
+    doctor_repair.attest_write(root, relative, run_id, payload.get('tool_use_id'))
+
+
 def main() -> int:
     raw = sys.stdin.read(1_000_000)
     try:
         payload = json.loads(raw or "{}")
         # Claude sets CLAUDE_PROJECT_DIR for hooks; the tool-call cwd may be a subdirectory.
-        root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or ".")
+        root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or ".").resolve()
+        if sys.argv[1:] == ['--post-tool-use']:
+            observe_canonical_write(root, payload)
+            return 0
+        if sys.argv[1:]:
+            raise ValueError('Unknown enforcement operation')
         output = hook_output(decide(root, payload))
     except Exception as exc:
+        if sys.argv[1:] == ['--post-tool-use']:
+            print(f'MxAgile canonical write attestation unavailable: {getattr(exc, "code", type(exc).__name__)}', file=sys.stderr)
+            return 2
         output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                          "permissionDecisionReason": f"MxAgile control plane: GUARD_UNAVAILABLE: {type(exc).__name__}"}}
     if output:

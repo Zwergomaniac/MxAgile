@@ -123,7 +123,6 @@ canonical validation scan.
 ```powershell
 python .mxagile/tools/project_compatibility.py validate-write --project-root . --target-path planning/decisions/DEC-058.yml --candidate-file .concord/scratch/decision-candidate.yaml
 python .mxagile/tools/project_compatibility.py repair-last-write --project-root . --dry-run
-python .mxagile/tools/project_compatibility.py repair-last-write --project-root . --apply --plan-hash <approved-hash> --run-id <current-run>
 python .mxagile/tools/project_compatibility.py delivery-preflight --project-root .
 ```
 
@@ -135,20 +134,132 @@ Dynamic program side effects without an exposed target remain a host observabili
 not evidence of successful prevalidation. A host must preserve the validated bytes and atomic
 replacement semantics; a PreToolUse response alone does not attest the host's write algorithm.
 
-The last-write journal binds the authorized Run, exact target, before snapshot and exact
-candidate fingerprint. Bounded repair requires that the actual invalid bytes match that
-candidate, all blocking diagnostics concern that target, and no incomplete update/migration
-requires a different recovery. An unrelated later edit cannot become the authorized mutation.
-Old journals without candidate identity fail closed. A candidate repair must preserve the
-Before snapshot's protected phase/gate/status/identity values, using the existing repair
-contract. Missing or corrupt Before data denies nonidentical repair; exact Before bytes
-may still be restored when their fingerprint matches, without inventing semantic values.
-The dedicated integrity-bound repair
-command verifies plan/source fingerprints, applies an atomic replacement or exact rollback,
-and rechecks Doctor. The journal Run, supplied Run and host-provided `MXAGILE_RUN_ID` must
-match; without a current host Run, mutation is `BOUNDED_REPAIR_RUN_NOT_OBSERVABLE`, not
-allowed on the strength of a caller's Run label. General Edit remains blocked; recovery never
-grants delivery authority.
+### Doctor-blocked bounded canonical repair
+
+`DOCTOR_BLOCKED_BOUNDED_REPAIR_UNAVAILABLE` describes a missing recovery channel, not an
+incorrect Doctor block. Doctor remains authority. The canonical installed runner is
+`.mxagile\tools\control-plane\doctor_repair.py`; the older `repair-last-write --apply` is
+not a host-enforcement exception anymore. Its dry-run and diagnostic APIs remain read-only
+compatibility aids. This hardens the existing before-snapshot/candidate-fingerprint contract
+for multiple artifacts; it does not borrow or duplicate `HEAD_STALE` transition recovery.
+
+When current host own-write evidence exists, the blocked guard surfaces
+`propose_bounded_repair` as recovery advice instead of a blanket `human_resolution`.
+This advice permits no normal mutation; proposal validation and bounded authorization are
+still mandatory. Without attested ownership, human resolution remains the fail-closed default.
+
+The host recorder captures each authorized existing canonical file before Write/Edit/MultiEdit:
+Run, Mission/Wave, exact worktree root and Git directory, branch, HEAD, index hash, Before
+bytes/hash, HEAD bytes/hash, initially clean flag and exact candidate fingerprint. Repeated
+own writes retain the initial Mission snapshot, capture the most recent valid Before snapshot
+for this write's inverse diff, and require the preceding exact candidate. Earlier valid own
+work is preserved; recovery does not rewind the whole Mission.
+A denied candidate, absent snapshot, unavailable host Run, invalid Before state, foreign later
+edit, symlink/reparse point or hardlinked target cannot establish ownership. Newly created
+artifacts cannot be deleted through this recovery route. The agent cannot write the journal.
+The registered native PostToolUse hook must additionally attest successful execution with
+its exact host `tool_use_id`, matching candidate bytes, unchanged identity and Mission binding.
+PreToolUse alone leaves PENDING_HOST_WRITE, never automatic repair authority. Failed calls,
+missing PostToolUse/Run evidence or an unmatched tool ID remain unowned for recovery.
+Existing journals predating this recorder do not attest a multi-file change set; missing
+ownership remains human resolution rather than an invented retrospective journal.
+
+A structured proposal contains `repair_id`, `doctor_finding_id`, `blocking_diagnostic_code`,
+`recovery_class`, `affected_paths`, `affected_entities`, `expected_before_state`,
+`observed_invalid_state`, `intended_after_state`, `authority`, `repair_operations`,
+`forbidden_operations`, `validation_steps`, `rollback_plan`, `evidence_refs`, `expires_at`,
+`operation_lifetime`, identity/binding and Doctor-before evidence. `proposal_hash` binds the
+entire object. Validation regenerates the exact proposal from protected snapshots and current
+Doctor's compatibility, complete diagnostic list and source fingerprint. Unverifiable
+Dependency Advisor transport metadata is not canonical repair authority; blocking dependency
+Diagnostics remain fully included. No free-text approval, agent-provided replacement, filename guess, timestamp or
+text similarity establishes authority. Each selected path must have its own current blocking
+Doctor diagnostic and exact agent candidate. Extra unaffected paths fail closed.
+
+| Recovery class | Current authorization boundary |
+|---|---|
+| RESTORE_LAST_KNOWN_VALID_STATE | Deterministic only with exact host own-write evidence; the runner emits the equivalent REVERT_AGENT_OWN_CHANGE class |
+| REVERT_AGENT_OWN_CHANGE | Bound Mission authority, no extra user question; exact valid Before bytes and exact own inverse hunks only |
+| CORRECT_INVALID_ENUM_OR_STATUS | Only as exact own-change reversal above; a different valid status is a human/normal reconciliation decision |
+| COMPLETE_REQUIRED_COMPANION_ARTIFACT | No generic automatic executor; requires a separately implemented deterministic companion contract and concrete Human authorization |
+| REMOVE_CONFIRMED_TRANSIENT_CORRUPTION | Only if already proven by the exact own-change reversal; no canonical delete permission |
+| REPAIR_REFERENCE_TO_EXISTING_AUTHORITY | No guessed target; only exact Before reversal or a separately authorized canonical decision |
+| HUMAN_DECISION_REQUIRED | Always blocked; this runner never accepts a human-confirmed flag as invented decision authority |
+
+No new blanket semantic-repair engine is introduced. Human resolution is required for multiple
+valid repairs, business status/Replacement/Supersede decisions, deletion, lost foreign changes,
+unclear authority and history rewrite. An explicit human decision must use its existing
+concrete source-resolution/normal reconciliation contract, not relabel an automatic proposal.
+History rewrite, commit, push and branch changes are never repair operations, even if requested.
+
+The only operation is `REVERT_OWN_HUNKS`: the recorded candidate-to-Before diff, with exact
+line ranges, hunk hashes, entity IDs and complete Before/After fingerprints. A physical atomic
+file replacement realizes this exact inverse diff; it is not Git file restore. Foreign Before
+hunks are preserved byte-for-byte and `file_restore_safe` is false for mixed initial ownership.
+Any foreign edit after the candidate revokes automatic repair rather than risking a fuzzy merge.
+A full-file inverse is safe only when the initial file was clean and all changes are proven own.
+No agent-selected FILE_RESTORE, arbitrary scripts, Git restore/path restore or alternative shell
+route is authorized. At most 64 files and 256 KiB per snapshot; larger scopes fail closed.
+
+Transition:
+`DOCTOR_BLOCKED → REPAIR_PROPOSED → REPAIR_VALIDATED → REPAIR_AUTHORIZED → REPAIR_EXECUTING
+→ REPAIR_APPLIED → DOCTOR_RECHECK_REQUIRED → REPAIR_VERIFIED`.
+Authorization lasts at most 15 minutes and one execution. It closes automatically on success,
+failure, stale preconditions or postcheck. The exclusive local transition lock prevents a second
+repair. Direct product/planning/implementation writes, generic Write/Edit and Git operations
+remain blocked; pending/incomplete repair also blocks delivery after the artifact blocker clears.
+
+Immediately before execution and each atomic replacement, verify worktree/Git directory, HEAD,
+branch, exact index hash, target hashes and absence of merge/rebase/cherry-pick/sequencer/index
+lock. Before execution also recheck Mission/Wave, current Doctor findings, source fingerprint,
+canonical schema contract, Core provenance and current repair-policy fingerprints,
+ownership journal hash and expiry. Core tool integrity is checked again after repair. Update/migration/projection or HEAD
+recovery blockers are not bypassed. Changed preconditions close authorization with
+`REPAIR_PRECONDITION_CHANGED`; invalid scope is `REPAIR_SCOPE_VIOLATION`. Interrupted writes
+remain `REPAIR_INCOMPLETE`, never automatically adopt partial state.
+
+The same Compatibility Doctor used by the guard runs automatically after all replacements:
+- Selected blocker gone, no blockers: repair PASS; normal control-plane checks run again.
+- Selected blocker gone, unrelated preexisting blocker remains: repair PASS, project DOCTOR_BLOCKED.
+- Selected blocker remains: REPAIR_DID_NOT_CLEAR_BLOCKER / FAILED.
+- New blocker: ADDITIONAL_BLOCKER_FOUND / REGRESSION, fail closed.
+Rollback restores invalid bytes only where the exact repair After hash still matches. Concurrent
+foreign bytes are never overwritten; conflicts remain REPAIR_INCOMPLETE for human resolution.
+A repair PASS never implies full Doctor PASS, gate PASS, acceptance, delivery or publication.
+After successful scoped recheck, consumed journal entries are retired so later normally
+authorized Writes are not rejected against the old invalid candidate. The per-repair receipt
+retains the scoped original ownership evidence; unrelated journal entries remain untouched.
+
+Phase A removes only the agent's invalid write, for example eight `ambiguous` status hunks back
+to their proven original `accepted` values. Phase B runs only after Doctor/control-plane recovery:
+explicit SUPERSEDED with unknown successor can reconcile to `draft` and LINEAGE_UNRESOLVED
+Open Item under normal intake/impact policy. No successor is invented. The runner never combines
+Phase B with blocked-state Phase A or promotes Mission/Wave lifecycle state.
+
+Recovery records use the existing ignored `.mxagile/state/runs/` store, specifically
+`doctor-repair/`: own-write journal, active proposal/state, per-repair retained transition
+receipt, strictly structured local evidence and exclusive lock. All are NOT_FOR_COMMIT and
+must be absent from the index. Core sync preserves this runtime state. Generic scratch writes
+remain denied during DOCTOR_BLOCKED. The evidence operation allows only bounded classification
+and `git:`, `doctor:`, `policy:`, `schema:` references; no arbitrary product payload or path.
+The runner alone materializes proposal/evidence without a canonical project mutation.
+
+Receipts record Before/After hashes, actual artifacts/hunks, authority, authorizing Run/actor,
+Doctor before/after, transitions/times, result, rollback/failure and audit status. The existing
+run-event writer is reused. Audit failure is explicitly UNAVAILABLE, never silently swallowed:
+failed pre-authorization audit does not permit execution; post-authorization audit failure keeps
+the actual repair/Doctor outcome but blocks normal delivery with CANONICAL_REPAIR_AUDIT_UNAVAILABLE.
+
+Example installed route (use absolute Windows paths and the host-provided current Run):
+```powershell
+python -B "<root>\.mxagile\tools\control-plane\doctor_repair.py" propose --project-root "<root>" --run-id RUN-current
+python -B "<root>\.mxagile\tools\control-plane\doctor_repair.py" authorize --project-root "<root>" --run-id RUN-current --repair-id REPAIR-<id> --proposal-hash <hash>
+python -B "<root>\.mxagile\tools\control-plane\doctor_repair.py" execute --project-root "<root>" --run-id RUN-current --repair-id REPAIR-<id> --proposal-hash <hash>
+```
+The host hook recognizes only the integrity-checked installed runner and exact argument grammar;
+execution independently revalidates Core tool/schema integrity and all proposal preconditions.
+Copilot/other hosts without mandatory hook/Run evidence must report enforcement UNAVAILABLE,
+not treat this policy as a functioning universal host sandbox.
 
 ## Delivery phase prerequisites
 

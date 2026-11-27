@@ -747,7 +747,7 @@ class DisposableSelfUpdateTests(Phase1BFixture):
                              'scripts/update-transaction.ps1', 'scripts/setup-agent-system.ps1', 'scripts/project_compatibility.py',
                              'scripts/apply-project-agent-instructions.ps1', 'scripts/generate-mxagile-platform-skills.ps1',
                              'experiments/control-plane/child_contract.py', 'experiments/control-plane/guard.py',
-                             'experiments/control-plane/head_transition.py',
+                             'experiments/control-plane/head_transition.py', 'experiments/control-plane/doctor_repair.py',
                              'experiments/control-plane/enforcement.py', 'experiments/control-plane/control-plane-verdict.schema.json'):
                 shutil.copyfile(repo / relative, candidate / relative)
             _git(candidate, 'init', '-q')

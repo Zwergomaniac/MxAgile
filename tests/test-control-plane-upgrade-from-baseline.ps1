@@ -172,7 +172,7 @@ try {
     Expand-Archive -LiteralPath $faultZip -DestinationPath $faultDist
     Copy-Item -Path (Join-Path $RepoRoot 'scripts/*') -Destination (Join-Path $faultDist 'scripts') -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $RepoRoot '.mxagile/schemas/update-transaction.schema.json') -Destination (Join-Path $faultDist '.mxagile/schemas/update-transaction.schema.json') -Force
-    foreach ($changedControlFile in @('guard.py','enforcement.py','head_transition.py','control-plane-verdict.schema.json')) { Copy-Item -LiteralPath (Join-Path $RepoRoot "experiments/control-plane/$changedControlFile") -Destination (Join-Path $faultDist "experiments/control-plane/$changedControlFile") -Force }
+    foreach ($changedControlFile in @('guard.py','enforcement.py','head_transition.py','doctor_repair.py','control-plane-verdict.schema.json')) { Copy-Item -LiteralPath (Join-Path $RepoRoot "experiments/control-plane/$changedControlFile") -Destination (Join-Path $faultDist "experiments/control-plane/$changedControlFile") -Force }
     $faultGenerator=Join-Path $faultDist 'scripts/generate-mxagile-platform-skills.ps1'
     $faultText=Get-Content -LiteralPath $faultGenerator -Raw -Encoding utf8
     $faultText=$faultText.Replace('# --- Main ---', '# --- Main ---' + "`n" + 'if (-not $PreflightOnly) { throw "fixture projection apply failure" }')

@@ -61,6 +61,9 @@ if (-not $hooksProperty) {
 $registrations = @(
     [pscustomobject]@{ Name = 'PreToolUse'; Marker = $Marker; Operation = ''; Group = [pscustomobject]@{
         matcher = $Matcher; hooks = @([pscustomobject]@{ type = 'command'; command = $Command; timeout = 60 }) } },
+    [pscustomobject]@{ Name = 'PostToolUse'; Marker = $Marker; Operation = ''; Group = [pscustomobject]@{
+        matcher = 'Write|Edit|MultiEdit'; hooks = @([pscustomobject]@{ type = 'command'; timeout = 60;
+            command = 'python -B "$CLAUDE_PROJECT_DIR/.mxagile/tools/control-plane/enforcement.py" --post-tool-use || exit 2' }) } },
     [pscustomobject]@{ Name = 'SessionStart'; Marker = '.mxagile/tools/framework_update_recovery.py'; Operation = 'session-start'; Group = [pscustomobject]@{
         hooks = @([pscustomobject]@{ type = 'command'; timeout = 15;
             command = 'python -B "$CLAUDE_PROJECT_DIR/.mxagile/tools/framework_update_recovery.py" session-start --project-root "$CLAUDE_PROJECT_DIR"' }) } }
