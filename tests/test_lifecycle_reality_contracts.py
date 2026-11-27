@@ -226,6 +226,19 @@ class MainOwnedReconciliationTests(FixtureTests):
         self.assertEqual(len(observed["reconciled"]), 1)
         self.assertEqual(project_compatibility.reconcile_page_revision_bindings(self.root)["state"], "BOUND")
 
+    def test_current_id_only_page_can_bind_active_revision(self):
+        source = self.source(mockup="source-demo")
+        self.revision(mockup_id="source-demo", artifact_path=source.relative_to(self.root).as_posix(),
+                      artifact_hash=project_compatibility.digest(source.read_bytes()))
+        self.page("PAGE-EDIT", mockup_id="source-demo", target_revision="REV-002")
+        path = self.root / "planning/ui-inventory/PAGE-EDIT.yaml"
+        page = yaml.safe_load(path.read_text(encoding="utf-8"))
+        del page['mockup_name']
+        self.write("planning/ui-inventory/PAGE-EDIT.yaml", page)
+        result = project_compatibility.reconcile_page_revision_bindings(self.root)
+        self.assertEqual(result['state'], 'BOUND', result)
+        self.assertEqual(result['bound_pages'], ['PAGE-EDIT'])
+
     def test_archived_source_revision_is_independent_of_snapshot_counter(self):
         self.decision()
         source = self.source(revision=38, mockup="upstream-design", previous=37)

@@ -19,7 +19,7 @@
         "mockup_id": {
             "type": "string",
             "minLength": 1,
-                    "description": "Optional upstream Design Contract mockup identity. This is not the SPA bundle directory identity; the active target remains bound by target_mockup or mockup_name/target_revision."
+            "description": "Canonical upstream Design Contract mockup identity. Together with target_revision it resolves against the actual revision manifest. A separately declared SPA bundle namespace is not inferred from this ID."
         },
         "source_mockup": {
             "type": "string",
@@ -37,12 +37,12 @@
         },
         "mockup_name": {
             "type": "string",
-                    "description": "Canonical SPA bundle identity. Must match the directory name under planning/target-mockups/<mockup-name>/ and input-resources/ui-ux/<mockup-name>/. Required whenever target_revision is present. It is not interchangeable with mockup_id, which identifies an upstream Design Contract."
+            "description": "Optional explicit SPA bundle namespace or accepted legacy revision alias. Name-only bindings require an unambiguous compatible manifest. Mixed mockup_id/mockup_name metadata must agree with the declared identity and namespace; target_revision does not require this field when mockup_id is present."
         },
         "target_revision": {
             "type": "string",
             "pattern": "^REV-[0-9]{3,}$",
-            "description": "Optional: the accepted revision ID of the target mockup bundle. Set when a SPA bundle revision was accepted. Links to planning/target-mockups/<mockup-name>/_history/<target_revision>/revision.yaml. Absent for single-file legacy targets or when no revision has been accepted yet."
+            "description": "Optional canonical target revision ID. Resolves with mockup_id (preferred) or an accepted legacy mockup_name against planning/revisions/REV-NNN.yaml or the canonical bundle archive manifest. Binding alone is not revision activation or acceptance evidence."
         },
         "revision_binding": {
             "type": "object",
@@ -466,7 +466,7 @@
     "allOf": [
         {
             "if": { "required": ["target_revision"] },
-            "then": { "required": ["mockup_name"] }
+            "then": { "anyOf": [{ "required": ["mockup_id"] }, { "required": ["mockup_name"] }] }
         }
     ]
 }

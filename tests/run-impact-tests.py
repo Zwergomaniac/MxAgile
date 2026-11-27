@@ -14,6 +14,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = (
+    (("tests/test-reference-revision-bindings.ps1",), 1, ("test_lifecycle_reality_contracts.py",)),
+    (("scripts/execution_identity.py", "scripts/bounded_authorization.py", "tests/test_execution_identity.py", "tests/test-execution-identity.ps1"),
+     2, ("test-execution-identity.ps1", "test_doctor_bounded_repair.py", "test_invalid_reference_repair.py", "test-core-installer.ps1")),
     (("scripts/create_revision.py", ".mxagile/policies/spa-mockup-bundle.md", "tests/test-spa-bundle-revision.ps1"),
      1, ("test-revision-lifecycle.ps1", "test-spa-bundle-revision.ps1", "test_lifecycle_reality_contracts.py")),
     (("scripts/install-core.ps1", "mxagile-setup.ps1", "mxagile-setup-company-layer.ps1", "tests/test-hardening-rf005-ps-preflight.ps1"),
@@ -213,9 +216,9 @@ RULES = (
      ("test_project_status.py", "test-negative-schema.ps1", "test-injection-contract.ps1",
       "test-role-access-semantics.ps1", "test_mendix_merge_preflight.py")),
     (("experiments/control-plane/doctor_repair.py", "experiments/control-plane/enforcement.py", "experiments/control-plane/guard.py",
-      "tests/test_doctor_bounded_repair.py", "tests/test-doctor-bounded-repair.ps1", "scripts/install-core.ps1",
+      "tests/test_doctor_bounded_repair.py", "tests/test_invalid_reference_repair.py", "tests/test-doctor-bounded-repair.ps1", "scripts/install-core.ps1",
       "scripts/Register-MxAgileControlPlaneHook.ps1", ".mxagile/policies/project-compatibility.md"), 2,
-     ("test_doctor_bounded_repair.py", "test-core-installer.ps1")),
+     ("test_doctor_bounded_repair.py", "test_invalid_reference_repair.py", "test-core-installer.ps1")),
     (("experiments/control-plane/*", "tests/test_control_plane_guard.py", "tests/test_control_plane_phase1b.py",
     "tests/test_control_plane_phase1c.py", "tests/test_control_plane_phase1d.py", "tests/test_control_plane_phase2.py"), 2,
      ("test_control_plane_guard.py", "test_control_plane_phase1b.py", "test_control_plane_phase1c.py",

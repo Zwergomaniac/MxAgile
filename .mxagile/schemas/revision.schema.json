@@ -3,7 +3,8 @@
   "title": "MxAgile SPA Mockup Bundle Revision",
   "description": "Immutable manifest for one accepted revision of a SPA mockup bundle. Located at planning/target-mockups/<mockup-name>/_history/REV-NNN/revision.yaml. Created only when a working-target bundle change is explicitly accepted through the Autonomous Refinement acceptance process, backed by a planning/decisions/DEC-NNN entry. See policies/spa-mockup-bundle.md and policies/mockup-lifecycle.md.",
   "type": "object",
-  "required": ["revision_id", "mockup_name", "created_at", "entry_point", "bundle_hash", "lifecycle_trigger", "change_classification", "impact_scope", "lifecycle_status", "refinement_status"],
+  "required": ["revision_id", "created_at", "entry_point", "bundle_hash", "lifecycle_trigger", "change_classification", "impact_scope", "lifecycle_status", "refinement_status"],
+  "anyOf": [{ "required": ["mockup_id"] }, { "required": ["mockup_name"] }],
   "additionalProperties": false,
   "allOf": [
     {
@@ -20,6 +21,7 @@
     }
   ],
   "properties": {
+    "mockup_id": { "type": "string", "minLength": 1, "description": "Stable declared Mockup identity used with revision_id for current Page binding. A bundle namespace is not an inferred replacement for this ID." },
     "revision_id": {
       "type": "string",
       "pattern": "^REV-[0-9]{3,}$",

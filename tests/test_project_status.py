@@ -559,7 +559,7 @@ class ProjectStatusTests(unittest.TestCase):
         "mockup_id": "DC-MOCKUP-001",
         "target_revision": "REV-001",
       }
-      self.assertIn("required", project_compatibility.schema_errors(relative, legacy))
+      self.assertEqual(project_compatibility.schema_errors(relative, legacy), [])
       canonical = {**legacy, "mockup_name": "bundle"}
       self.assertEqual(project_compatibility.schema_errors(relative, canonical), [])
 
@@ -921,7 +921,7 @@ class ProjectStatusTests(unittest.TestCase):
                       if item["category"] == "REFERENCE_MISSING"}
       self.assertIn(("navigation[].leads_to_page", "REFERENCE_MISSING"), missing_refs)
       self.assertIn(("entries[].screen_id", "REFERENCE_MISSING"), missing_refs)
-      self.assertIn(("mockup_name/target_revision", "REFERENCE_MISSING"), missing_refs)
+      self.assertIn(("target_revision", "REFERENCE_MISSING"), missing_refs)
       self.assertIn(("source_mockup", "REFERENCE_MISSING"), missing_refs)
 
     def test_page_logical_identity_is_independent_of_filename(self) -> None:

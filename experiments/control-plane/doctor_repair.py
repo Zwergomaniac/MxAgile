@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import copy
+import contextvars
 import difflib
 import hashlib
 import json
@@ -122,9 +123,58 @@ def _git_operation(root, observed=None):
             fail('REPAIR_GIT_OPERATION_IN_PROGRESS')
 
 
-def _run(run_id):
-    if not re.fullmatch(r'RUN-[A-Za-z0-9-]{4,80}', run_id or '') or os.environ.get('MXAGILE_RUN_ID') != run_id:
+_EXECUTION_IDENTITY = contextvars.ContextVar('doctor_repair_execution_identity', default=None)
+
+
+@contextmanager
+def execution_scope(root, run_id, proof):
+    """Trusted host adapter scope; no serialized role or CLI flag can enter it."""
+    from execution_identity import resolve_identity
+    if proof is not None:
+        verified = resolve_identity(proof.request, lambda request: proof)
+        if (verified is None or proof.request.project_root != str(Path(root).resolve())
+                or proof.request.run_id != run_id):
+            fail('REPAIR_EXECUTION_IDENTITY_NOT_ATTESTED')
+    token = _EXECUTION_IDENTITY.set(proof)
+    try:
+        yield
+    finally:
+        _EXECUTION_IDENTITY.reset(token)
+
+
+def _run(run_id, root=None):
+    if not re.fullmatch(r'RUN-[A-Za-z0-9-]{4,80}', run_id or ''):
         fail('REPAIR_RUN_NOT_ATTESTED')
+    environment_run = os.environ.get('MXAGILE_RUN_ID')
+    proof = _EXECUTION_IDENTITY.get()
+    if environment_run:
+        if environment_run != run_id:
+            fail('REPAIR_RUN_NOT_ATTESTED')
+    elif proof is not None:
+        if proof.request.run_id != run_id or (root is not None and proof.request.project_root != str(Path(root).resolve())):
+            fail('REPAIR_RUN_NOT_ATTESTED')
+    elif root is not None:
+        journal = _json(root, JOURNAL_PATH)
+        if not journal or journal.get('run_id') != run_id or journal.get('identity') != identity(root):
+            fail('REPAIR_RUN_NOT_ATTESTED')
+        # A protected originating-operation binding permits inspection, never Main authority.
+    else:
+        fail('REPAIR_RUN_NOT_ATTESTED')
+
+
+def _actor(record, *, authorizing=False):
+    from execution_identity import summary
+    proof = _EXECUTION_IDENTITY.get()
+    if proof is not None and proof.execution_role != 'MAIN':
+        fail('REPAIR_SUBAGENT_DENIED')
+    observed = summary(proof)
+    if not authorizing and record.get('authorizing_actor', {}).get('kind') == 'HOST_HUMAN_APPROVAL':
+        return observed
+    if proof is None:
+        fail('REPAIR_EXECUTION_IDENTITY_NOT_ATTESTED')
+    if any(entry.get('execution_identity') != observed for entry in record['ownership_evidence'].values()):
+        fail('REPAIR_OWNERSHIP_NOT_PROVEN')
+    return observed
 
 
 def _json(root, relative):
@@ -136,15 +186,22 @@ def _save(root, relative, value):
     atomic_replace(safe_path(root, relative), (json.dumps(value, sort_keys=True, indent=2) + '\n').encode())
 
 
-def _scope(root, relative):
+def _scope(root, relative, *, allow_absent=False):
     from project_compatibility import is_canonical_write_target
     if (not isinstance(relative, str) or relative != relative.replace('\\', '/')
             or not is_canonical_write_target(relative)):
         fail('REPAIR_SCOPE_VIOLATION')
     path = safe_path(root, relative)
+    if allow_absent and not path.exists():
+        return path
     if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > MAX_BYTES:
         fail('REPAIR_SCOPE_VIOLATION')
     return path
+
+
+def _current_sha(root, relative):
+    path = _scope(root, relative, allow_absent=True)
+    return sha(path.read_bytes()) if path.is_file() else 'ABSENT'
 
 
 def _runtime_fingerprints(root):
@@ -205,7 +262,13 @@ def _hunks(before, after):
             for tag, i, j, k, l in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if tag != 'equal']
 
 
-def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=None):
+def technical_run(root, session_id):
+    if not isinstance(session_id, str) or not session_id or len(session_id) > 256 or any(char.isspace() for char in session_id):
+        fail('REPAIR_RUN_NOT_ATTESTED')
+    return 'RUN-' + sha((str(Path(root).resolve()) + '\0' + session_id).encode())[:40]
+
+
+def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=None, *, host_session_id=None):
     """Host-only before-call capture; no CLI route and no agent-writable journal.
 
     A pending write is causal only if its exact candidate subsequently exists. Missing
@@ -216,10 +279,16 @@ def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=Non
     relative = relative.replace('\\', '/')
     if not re.fullmatch(r'(?:sha256:)?[a-f0-9]{64}', authorized_fingerprint or ''):
         return
-    _run(run_id)
-    path = _scope(root, relative)
-    before = path.read_bytes()
-    if not prevalidate_canonical_write(root, relative, before)['valid']:
+    if not os.environ.get('MXAGILE_RUN_ID') and _EXECUTION_IDENTITY.get() is None and host_session_id:
+        if run_id != technical_run(root, host_session_id) or not tool_use_id:
+            fail('REPAIR_RUN_NOT_ATTESTED')
+    else:
+        _run(run_id, root)
+    path = _scope(root, relative, allow_absent=True)
+    existed = path.is_file()
+    before = path.read_bytes() if existed else b''
+    before_hash = sha(before) if existed else 'ABSENT'
+    if existed and not prevalidate_canonical_write(root, relative, before)['valid']:
         return  # No known-valid rollback authority exists for this before snapshot.
     with _lock(root):
         current_identity, binding = identity(root), _binding(root)
@@ -230,25 +299,34 @@ def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=Non
         if not journal or journal.get('run_id') != run_id or journal.get('identity') != current_identity or journal.get('binding') != binding:
             journal = {'schema_version': 1, 'run_id': run_id, 'identity': current_identity, 'binding': binding, 'writes': {}}
         prior = journal['writes'].get(relative)
-        if prior and (prior.get('ownership_state') != 'ATTESTED_HOST_WRITE' or prior['authorized_sha256'] != sha(before)):
+        if prior and (prior.get('ownership_state') != 'ATTESTED_HOST_WRITE' or prior['authorized_sha256'] != before_hash):
             # Foreign edits cannot be relabelled as agent-owned by a later capture.
             fail('REPAIR_OWNERSHIP_NOT_PROVEN')
         if prior:
             entry = prior
             # Revert only this write, retaining earlier valid own work in the same Mission.
-            entry.update(before_content_b64=encode(before), before_sha256=sha(before), captured_at=timestamp())
+            entry.update(before_content_b64=encode(before), before_sha256=before_hash, before_existed=existed, captured_at=timestamp())
         else:
             try:
                 head_raw = git(root, 'show', 'HEAD:' + relative, raw=True)
             except subprocess.CalledProcessError:
                 head_raw = None
+            if not existed and head_raw is not None:
+                return  # A foreign deletion of a tracked artifact is not an own-created-file snapshot.
             clean = head_raw is not None and subprocess.run(
                 ['git', '-C', str(root), 'diff', '--quiet', '--no-ext-diff', '--no-textconv', 'HEAD', '--', relative],
                 capture_output=True, env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'}).returncode == 0
-            entry = {'before_content_b64': encode(before), 'before_sha256': sha(before),
-                     'mission_before_content_b64': encode(before), 'mission_before_sha256': sha(before),
+            entry = {'before_content_b64': encode(before), 'before_sha256': before_hash, 'before_existed': existed,
+                     'mission_before_content_b64': encode(before), 'mission_before_sha256': before_hash,
                      'head_sha256': sha(head_raw) if head_raw is not None else 'ABSENT',
                      'initial_file_clean': clean, 'captured_at': timestamp()}
+        from execution_identity import summary
+        proof = _EXECUTION_IDENTITY.get()
+        if proof is not None and proof.request.tool_use_id != tool_use_id:
+            proof = None
+        entry['write_id'] = 'WRITE-' + uuid.uuid4().hex
+        entry['execution_identity'] = summary(proof)
+        entry['host_session_id'] = host_session_id or (proof.request.session_id if proof else None)
         entry['authorized_sha256'] = authorized_fingerprint.removeprefix('sha256:')
         entry['tool_use_id'] = tool_use_id
         entry['ownership_state'] = 'PENDING_HOST_WRITE'
@@ -261,7 +339,7 @@ def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=Non
 def attest_write(root, relative, run_id, tool_use_id):
     """Host PostToolUse only: bind successful execution to the prior exact tool call."""
     root = Path(root).resolve()
-    _run(run_id)
+    _run(run_id, root)
     if not isinstance(tool_use_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{4,160}', tool_use_id):
         fail('REPAIR_HOST_WRITE_NOT_ATTESTED')
     with _lock(root):
@@ -304,8 +382,9 @@ def status(root):
 def proposal_available(facts):
     """Read-only recovery advice, never an authorization or substitute for validation."""
     try:
-        run_id = os.environ.get('MXAGILE_RUN_ID', '')
-        _run(run_id)
+        root = facts.root
+        run_id = os.environ.get('MXAGILE_RUN_ID') or (_json(root, JOURNAL_PATH) or {}).get('run_id', '')
+        _run(run_id, root)
         if facts.doctor_compatibility != 'BLOCKED':
             return False
         active = status(facts.root)
@@ -320,7 +399,8 @@ def proposal_available(facts):
             entry = journal.get('writes', {}).get(relative)
             if entry and entry.get('ownership_state') == 'ATTESTED_HOST_WRITE' and sha(_scope(facts.root, relative).read_bytes()) == entry['authorized_sha256']:
                 before = decode(entry['before_content_b64'])
-                if sha(before) == entry['before_sha256'] and sha(before) != entry['authorized_sha256']:
+                before_hash = sha(before) if entry.get('before_existed', True) else 'ABSENT'
+                if before_hash == entry['before_sha256'] and before_hash != entry['authorized_sha256']:
                     return True
         return False
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
@@ -328,7 +408,7 @@ def proposal_available(facts):
 
 
 def _context(root, run_id):
-    _run(run_id)
+    _run(run_id, root)
     _git_operation(root)
     facts = guard.load_project_facts(root)
     # Doctor itself is expected to block. No update/migration/HEAD recovery is borrowed.
@@ -350,6 +430,7 @@ def _context(root, run_id):
 
 def _build(root, run_id, paths, repair_id, expires_at):
     from project_compatibility import prevalidate_canonical_write, load_yaml, contract_snapshot
+    from yaml import YAMLError
     journal, report = _context(root, run_id)
     blocking = _blocking(report)
     if not paths:
@@ -366,18 +447,27 @@ def _build(root, run_id, paths, repair_id, expires_at):
         if entry.get('ownership_state') != 'ATTESTED_HOST_WRITE':
             fail('REPAIR_HOST_WRITE_NOT_ATTESTED')
         before, invalid = decode(entry['before_content_b64']), path.read_bytes()
-        if sha(before) != entry['before_sha256'] or sha(invalid) != entry['authorized_sha256'] or before == invalid:
+        existed = entry.get('before_existed', True)
+        before_hash = sha(before) if existed else 'ABSENT'
+        if before_hash != entry['before_sha256'] or sha(invalid) != entry['authorized_sha256'] or (existed and before == invalid):
             fail('REPAIR_OWNERSHIP_NOT_PROVEN')
-        if not prevalidate_canonical_write(root, relative, before)['valid'] or prevalidate_canonical_write(root, relative, invalid)['valid']:
+        if ((existed and not prevalidate_canonical_write(root, relative, before)['valid'])
+                or (not existed and (before or entry['head_sha256'] != 'ABSENT'))
+                or prevalidate_canonical_write(root, relative, invalid)['valid']):
             fail('REPAIR_DETERMINISTIC_AUTHORITY_UNAVAILABLE')
-        entity = load_yaml(before.decode('utf-8-sig'))
-        entity_id = entity.get('ID') or entity.get('id') or Path(relative).stem
+        try:
+            entity = load_yaml((before if existed else invalid).decode('utf-8-sig'))
+        except (UnicodeError, ValueError, YAMLError):
+            entity = {}
+        entity = entity if isinstance(entity, dict) else {}
+        entity_id = entity.get('ID') or entity.get('id') or entity.get('page_id') or Path(relative).stem
         if not isinstance(entity_id, str) or entity_id in ids:
             fail('REPAIR_SCOPE_VIOLATION')
         ids.append(entity_id)
         diagnostics.extend(d['diagnostic_id'] for d in affected)
-        operations.append({'path': relative, 'entity_id': entity_id, 'operation': 'REVERT_OWN_HUNKS',
-                           'before_sha256': sha(invalid), 'after_sha256': sha(before),
+        operations.append({'path': relative, 'entity_id': entity_id,
+                           'operation': 'REVERT_OWN_HUNKS' if existed else 'REVERT_OWN_CREATED_FILE',
+                           'before_sha256': sha(invalid), 'after_sha256': before_hash,
                            'after_content_b64': encode(before), 'invalid_content_b64': encode(invalid),
                            'hunks': _hunks(invalid, before), 'file_restore_safe': entry['initial_file_clean'],
                            'head_sha256': entry['head_sha256']})
@@ -385,7 +475,8 @@ def _build(root, run_id, paths, repair_id, expires_at):
         'schema_version': 1, 'repair_id': repair_id, 'doctor_finding_id': sorted(diagnostics),
         'blocking_diagnostic_code': sorted({blocking[d]['category'] for d in diagnostics}),
         'recovery_class': 'REVERT_AGENT_OWN_CHANGE', 'affected_paths': [op['path'] for op in operations],
-        'affected_entities': ids, 'identity': journal['identity'], 'binding': journal['binding'], 'run_id': run_id,
+        'affected_entities': ids, 'affected_entity_ids': ids, 'classification': 'NOT_FOR_COMMIT',
+        'identity': journal['identity'], 'binding': journal['binding'], 'run_id': run_id,
         'expected_before_state': {op['path']: op['after_sha256'] for op in operations},
         'observed_invalid_state': {op['path']: op['before_sha256'] for op in operations},
         'intended_after_state': {op['path']: op['after_sha256'] for op in operations},
@@ -396,7 +487,14 @@ def _build(root, run_id, paths, repair_id, expires_at):
         'validation_steps': ['identity/index/contract/mission', 'own candidate hashes', 'schema prevalidation', 'current Doctor', 'automatic Doctor recheck'],
         'rollback_plan': {'operation': 'RESTORE_INVALID_BYTES_IF_UNCHANGED', 'scope': [op['path'] for op in operations]},
         'evidence_refs': [JOURNAL_PATH, 'doctor:source_fingerprint:' + report['source_fingerprint'], 'git:HEAD:' + journal['identity']['head']],
-        'expires_at': expires_at, 'operation_lifetime': 'single execution',
+        'originating_write_id': [journal['writes'][path].get('write_id') for path in paths],
+        'execution_identity': {path: journal['writes'][path].get('execution_identity', {'execution_role': 'UNKNOWN'}) for path in paths},
+        'authority_source': JOURNAL_PATH, 'allowed_paths': [op['path'] for op in operations], 'forbidden_paths': ['ALL_OTHER_PROJECT_PATHS'],
+        'before_fingerprint': {op['path']: op['after_sha256'] for op in operations},
+        'invalid_after_fingerprint': {op['path']: op['before_sha256'] for op in operations},
+        'expected_repaired_fingerprint': {op['path']: op['after_sha256'] for op in operations},
+        'repair_operation': 'EXACT_OWN_LAST_WRITE_INVERSE', 'postcheck': 'CANONICAL_DOCTOR_RECHECK', 'one_shot': True,
+        'expires_at': expires_at, 'expiry': expires_at, 'operation_lifetime': 'single execution',
         'doctor_before': {key: copy.deepcopy(report[key]) for key in ('compatibility', 'diagnostics', 'source_fingerprint')},
     }
     proposal['proposal_hash'] = sha(json.dumps(proposal, sort_keys=True).encode())
@@ -405,7 +503,7 @@ def _build(root, run_id, paths, repair_id, expires_at):
 
 def validate_proposal(root, run_id, proposal):
     root = Path(root).resolve()
-    _run(run_id)
+    _run(run_id, root)
     if proposal.get('recovery_class') not in CLASSES or not re.fullmatch(r'REPAIR-[a-f0-9]{32}', proposal.get('repair_id', '')):
         fail('REPAIR_SCOPE_VIOLATION')
     if proposal['recovery_class'] == 'HUMAN_DECISION_REQUIRED':
@@ -451,7 +549,7 @@ def _transition(root, record, state):
 
 def propose(root, run_id, *, affected_paths=None):
     root = Path(root).resolve()
-    _run(run_id)
+    _run(run_id, root)
     with _lock(root):
         active = status(root)
         if active and (active['state'] not in TERMINAL or active.get('audit_status') == 'UNAVAILABLE'):
@@ -460,6 +558,8 @@ def propose(root, run_id, *, affected_paths=None):
         journal = _json(root, JOURNAL_PATH)
         record = {'schema_version': 1, 'proposal': proposal, 'authorization_open': False, 'audit_status': 'RECORDED', 'transitions': [],
                   'ownership_evidence': {path: copy.deepcopy(journal['writes'][path]) for path in proposal['affected_paths']}}
+        capability = _capability(root, proposal)
+        record['capability_hash'] = capability['proposal_hash']
         _transition(root, record, 'REPAIR_PROPOSED')
         if record['audit_status'] == 'UNAVAILABLE':
             fail('REPAIR_AUDIT_UNAVAILABLE')
@@ -467,7 +567,7 @@ def propose(root, run_id, *, affected_paths=None):
 
 
 def _selected(root, run_id, repair_id, proposal_hash):
-    _run(run_id)
+    _run(run_id, root)
     record = status(root)
     proposal = record.get('proposal', {})
     if proposal.get('run_id') != run_id or proposal.get('repair_id') != repair_id or proposal.get('proposal_hash') != proposal_hash:
@@ -476,28 +576,86 @@ def _selected(root, run_id, repair_id, proposal_hash):
 
 
 def _revoke(root, record, exc):
+    import bounded_authorization as authorization
+    try:
+        authorization.revoke(root, record['proposal']['repair_id'], record['capability_hash'])
+    except Exception:
+        record['audit_status'] = 'UNAVAILABLE'
     record.update(authorization_open=False, failure_code=getattr(exc, 'code', type(exc).__name__),
                   repair_result='FAILED', project_state='DOCTOR_BLOCKED')
     state = 'REPAIR_SCOPE_VIOLATION' if getattr(exc, 'code', None) == 'REPAIR_SCOPE_VIOLATION' else 'REPAIR_PRECONDITION_CHANGED'
     _transition(root, record, state)
 
 
-def authorize(root, run_id, repair_id, proposal_hash):
+def _capability(root, proposal):
+    import bounded_authorization as authorization
+    snapshot = authorization.snapshot(root, proposal['allowed_paths'])
+    value = {key: snapshot[key] for key in ('repository', 'worktree', 'branch', 'HEAD', 'context_epoch')}
+    value.update(proposal_id=proposal['repair_id'], operation_type='DOCTOR_REPAIR',
+        allowed_paths=proposal['allowed_paths'], expected_path_hashes=snapshot['files'],
+        desired_staged_set=[], forbidden_paths=proposal['forbidden_paths'], command_class='CANONICAL_REPAIR',
+        commit_message='', authority=proposal['authority'], guard_blocker=proposal['blocking_diagnostic_code'],
+        validation_results=proposal['validation_steps'], postconditions=proposal['postcheck'],
+        expiry=proposal['expiry'], one_shot=True, doctor_proposal_hash=proposal['proposal_hash'], run_id=proposal['run_id'])
+    return authorization.propose(root, value)
+
+
+def _capability_validator(root, proposal):
+    def validate(value):
+        if value.get('doctor_proposal_hash') != proposal['proposal_hash'] or value.get('operation_type') != 'DOCTOR_REPAIR':
+            fail('REPAIR_SCOPE_VIOLATION')
+        validate_proposal(root, proposal['run_id'], proposal)
+    return validate
+
+
+def authorize(root, run_id, repair_id, proposal_hash, *, human_approval=None):
     root = Path(root).resolve()
     with _lock(root):
         record = _selected(root, run_id, repair_id, proposal_hash)
+        if record['state'] == 'REPAIR_AUTHORIZED' and record['authorization_open'] and human_approval is None:
+            _actor(record)
+            import bounded_authorization as authorization
+            try:
+                if record.get('audit_status') != 'RECORDED':
+                    fail('REPAIR_AUDIT_UNAVAILABLE')
+                with authorization.locked(root):
+                    capability = authorization.load(root, repair_id)
+                    if (capability['state'] != 'AUTHORIZED'
+                            or capability['proposal_hash'] != record['capability_hash']):
+                        fail('REPAIR_AUTHORIZATION_UNAVAILABLE')
+                    authorization.validate(root, capability, _capability_validator(root, record['proposal']))
+            except Exception as exc:
+                _revoke(root, record, exc)
+                raise
+            return {**record, 'authorization_status': 'ALREADY_AUTHORIZED'}
         if record['state'] != 'REPAIR_PROPOSED' or record.get('audit_status') == 'UNAVAILABLE':
             fail('REPAIR_AUTHORIZATION_UNAVAILABLE')
+        proof = _EXECUTION_IDENTITY.get()
+        if proof is not None and proof.execution_role != 'MAIN':
+            fail('REPAIR_SUBAGENT_DENIED')
+        actor = _actor(record, authorizing=True) if human_approval is None else None
+        import bounded_authorization as authorization
+        validator = _capability_validator(root, record['proposal'])
+        if human_approval is not None:
+            if (type(human_approval) is not authorization.HostApproval or human_approval.proposal_id != repair_id
+                    or human_approval.proposal_hash != proposal_hash):
+                fail('HUMAN_AUTHORIZATION_NOT_MATERIALIZED')
+            approval = authorization.HostApproval(repair_id, record['capability_hash'], human_approval.source, human_approval.event_id)
         try:
-            validate_proposal(root, run_id, record['proposal'])
+            if human_approval is not None:
+                granted = authorization.grant_human(root, repair_id, approval, validator)
+            else:
+                granted = authorization.grant_own_repair(root, repair_id,
+                    {'kind': 'BOUND_MISSION_OWN_WRITE_AUTHORITY', 'run_id': run_id,
+                     'mission_id': record['proposal']['binding']['mission_id'], 'execution_identity': actor}, validator,
+                    execution_identity=proof)
         except Exception as exc:
             _revoke(root, record, exc)
             raise
         _transition(root, record, 'REPAIR_VALIDATED')
         if record['audit_status'] == 'UNAVAILABLE':
             fail('REPAIR_AUDIT_UNAVAILABLE')
-        record['authorizing_actor'] = {'kind': 'BOUND_MISSION_OWN_WRITE_AUTHORITY', 'run_id': run_id,
-                                       'mission_id': record['proposal']['binding']['mission_id'], 'at': timestamp()}
+        record['authorizing_actor'] = granted['audit'][-1]['actor']
         record['authorization_open'] = True
         _transition(root, record, 'REPAIR_AUTHORIZED')
         if record['audit_status'] == 'UNAVAILABLE':
@@ -507,12 +665,13 @@ def authorize(root, run_id, repair_id, proposal_hash):
         return record
 
 
+
 def _rollback(root, record, written):
     failures = []
     for op in reversed(written):
         try:
-            path = _scope(root, op['path'])
-            if sha(path.read_bytes()) != op['after_sha256']:
+            path = _scope(root, op['path'], allow_absent=True)
+            if _current_sha(root, op['path']) != op['after_sha256']:
                 failures.append(op['path'])
                 continue
             atomic_replace(path, decode(op['invalid_content_b64']))
@@ -527,10 +686,11 @@ def execute(root, run_id, repair_id, proposal_hash):
     with _lock(root):
         record = _selected(root, run_id, repair_id, proposal_hash)
         proposal = record['proposal']
+        _actor(record)
         if record['state'] == 'REPAIR_VERIFIED':
             if (identity(root) != proposal['identity'] or _binding(root) != proposal['binding']
                     or _runtime_fingerprints(root) != proposal['authority']['runtime_fingerprints']
-                    or any(sha(_scope(root, op['path']).read_bytes()) != op['after_sha256'] for op in proposal['repair_operations'])):
+                    or any(_current_sha(root, op['path']) != op['after_sha256'] for op in proposal['repair_operations'])):
                 fail('REPAIR_PRECONDITION_CHANGED')
             current = doctor(root)
             project_state = 'REPAIR_AUDIT_FAILURE' if record['audit_status'] == 'UNAVAILABLE' else ('DOCTOR_BLOCKED' if _blocking(current) else 'NORMAL_CONTROL_PLANE_STATE')
@@ -538,11 +698,13 @@ def execute(root, run_id, repair_id, proposal_hash):
                     'current_doctor': current, 'project_state': project_state}
         if record['state'] != 'REPAIR_AUTHORIZED' or not record['authorization_open']:
             fail('REPAIR_NOT_AUTHORIZED')
+        import bounded_authorization as authorization
         try:
-            validate_proposal(root, run_id, proposal)
+            lease = authorization.consume(root, repair_id, record['capability_hash'], _capability_validator(root, proposal))
         except Exception as exc:
             _revoke(root, record, exc)
             fail('REPAIR_PRECONDITION_CHANGED')
+        record['authorization_lease'] = lease['lease_id']
         written = []
         try:
             _transition(root, record, 'REPAIR_EXECUTING')
@@ -555,7 +717,10 @@ def execute(root, run_id, repair_id, proposal_hash):
                 path = _scope(root, op['path'])
                 if sha(path.read_bytes()) != op['before_sha256']:
                     fail('REPAIR_PRECONDITION_CHANGED')
-                atomic_replace(path, decode(op['after_content_b64']))
+                if op['operation'] == 'REVERT_OWN_CREATED_FILE':
+                    path.unlink()
+                else:
+                    atomic_replace(path, decode(op['after_content_b64']))
                 written.append(op)
             record['changed_artifacts'] = [{k: op[k] for k in ('path', 'entity_id', 'before_sha256', 'after_sha256', 'hunks')} for op in written]
             _transition(root, record, 'REPAIR_APPLIED')
@@ -570,7 +735,7 @@ def execute(root, run_id, repair_id, proposal_hash):
             if (identity(root) != proposal['identity'] or _binding(root) != proposal['binding']
                     or _runtime_fingerprints(root) != proposal['authority']['runtime_fingerprints']
                     or contract_snapshot(root) != proposal['authority']['contract_snapshot']
-                    or any(sha(_scope(root, op['path']).read_bytes()) != op['after_sha256'] for op in written)):
+                    or any(_current_sha(root, op['path']) != op['after_sha256'] for op in written)):
                 fail('REPAIR_PRECONDITION_CHANGED')
             record['doctor_after'] = after
             previous, remaining = _blocking(proposal['doctor_before']), _blocking(after)
@@ -608,6 +773,11 @@ def execute(root, run_id, repair_id, proposal_hash):
             return record
         finally:
             record['authorization_open'] = False
+            try:
+                authorization.finish(root, repair_id, lease['lease_id'], record.get('repair_result'),
+                    complete=record.get('repair_result') == 'PASS' and record.get('audit_status') == 'RECORDED')
+            except Exception as exc:
+                record.update(audit_status='UNAVAILABLE', failure_code=getattr(exc, 'code', type(exc).__name__))
             _save(root, STATE_PATH, record)
             _receipt(root, record)
 
@@ -625,7 +795,7 @@ def validate_evidence(evidence):
 def record_evidence(root, run_id, repair_id, evidence):
     root = Path(root).resolve()
     validate_evidence(evidence)
-    _run(run_id)
+    _run(run_id, root)
     with _lock(root):
         record = status(root)
         if record.get('proposal', {}).get('repair_id') != repair_id or record['proposal']['run_id'] != run_id:
@@ -634,6 +804,64 @@ def record_evidence(root, run_id, repair_id, evidence):
                  'evidence': evidence, 'recorded_at': timestamp()}
         _save(root, STORE + '/evidence-' + repair_id + '.json', value)
         return value
+
+
+def last_write_proposal(root, *, run_id=None, target_path=None):
+    root = Path(root).resolve()
+    journal = _json(root, JOURNAL_PATH)
+    if not journal or not journal.get('writes'):
+        fail('REPAIR_OWNERSHIP_NOT_PROVEN')
+    selected = target_path or max(journal['writes'], key=lambda path: journal['writes'][path].get('executed_at', ''))
+    if selected not in journal['writes']:
+        fail('REPAIR_SCOPE_VIOLATION')
+    run_id = run_id or journal['run_id']
+    _run(run_id, root)
+    active = status(root)
+    if active and active['state'] not in TERMINAL:
+        proposal = active['proposal']
+        if proposal['run_id'] != run_id or proposal['affected_paths'] != [selected]:
+            fail('REPAIR_SCOPE_VIOLATION')
+        validate_proposal(root, run_id, proposal)
+        return proposal
+    return propose(root, run_id, affected_paths=[selected])
+
+
+def compatibility_call(root, args):
+    if not args or args[0] != 'repair-last-write':
+        fail('REPAIR_SCOPE_VIOLATION')
+    selectors = args[1:]
+    apply = '--apply' in selectors
+    dry_run = '--dry-run' in selectors
+    if selectors.count('--apply') > 1 or selectors.count('--dry-run') > 1 or (apply and dry_run):
+        fail('REPAIR_SCOPE_VIOLATION')
+    selectors = [item for item in selectors if item not in {'--apply', '--dry-run'}]
+    if len(selectors) % 2:
+        fail('REPAIR_SCOPE_VIOLATION')
+    pairs = dict(zip(selectors[::2], selectors[1::2]))
+    allowed = {'--project-root', '--format', '--run-id', '--plan-hash', '--target-path'}
+    if (len(pairs) * 2 != len(selectors) or not {'--project-root'} <= set(pairs) or not set(pairs) <= allowed
+            or pairs.get('--format', 'json') not in {'json', 'human'}
+            or not Path(pairs['--project-root']).is_absolute() or Path(pairs['--project-root']).resolve() != root):
+        fail('REPAIR_SCOPE_VIOLATION')
+    if not apply:
+        if '--plan-hash' in pairs:
+            fail('REPAIR_SCOPE_VIOLATION')
+        journal = _json(root, JOURNAL_PATH)
+        if not journal or not journal.get('writes'):
+            fail('REPAIR_OWNERSHIP_NOT_PROVEN')
+        _context(root, pairs.get('--run-id') or journal['run_id'])
+    else:
+        if not {'--run-id', '--plan-hash'} <= set(pairs):
+            fail('REPAIR_SCOPE_VIOLATION')
+        record = status(root)
+        proposal = record.get('proposal', {})
+        _selected(root, pairs['--run-id'], proposal.get('repair_id'), pairs['--plan-hash'].removeprefix('sha256:'))
+        if len(proposal['affected_paths']) != 1 or (pairs.get('--target-path') and proposal['affected_paths'] != [pairs['--target-path']]):
+            fail('REPAIR_SCOPE_VIOLATION')
+        _actor(record, authorizing=record['state'] == 'REPAIR_PROPOSED')
+        if record['state'] != 'REPAIR_VERIFIED':
+            validate_proposal(root, pairs['--run-id'], proposal)
+    return 'doctor_bounded_repair'
 
 
 def controlled_call(root, args):
@@ -646,7 +874,7 @@ def controlled_call(root, args):
              'execute': {'--repair-id', '--proposal-hash'}, 'evidence': {'--repair-id', '--evidence-json'}}[args[0]]
     if len(pairs) * 2 != len(args) - 1 or set(pairs) != required | extra or not Path(pairs['--project-root']).is_absolute() or Path(pairs['--project-root']).resolve() != root:
         fail('REPAIR_SCOPE_VIOLATION')
-    _run(pairs['--run-id'])
+    _run(pairs['--run-id'], root)
     if args[0] == 'propose':
         _context(root, pairs['--run-id'])
     else:
@@ -655,12 +883,14 @@ def controlled_call(root, args):
             fail('REPAIR_SCOPE_VIOLATION')
         if args[0] != 'evidence':
             _selected(root, pairs['--run-id'], pairs['--repair-id'], pairs['--proposal-hash'])
+            _actor(record, authorizing=args[0] == 'authorize' and record['state'] == 'REPAIR_PROPOSED')
             if args[0] == 'execute' and record['state'] == 'REPAIR_VERIFIED':
                 proposal = record['proposal']
-                if identity(root) != proposal['identity'] or any(sha(_scope(root, op['path']).read_bytes()) != op['after_sha256'] for op in proposal['repair_operations']):
+                if identity(root) != proposal['identity'] or any(_current_sha(root, op['path']) != op['after_sha256'] for op in proposal['repair_operations']):
                     fail('REPAIR_PRECONDITION_CHANGED')
             else:
-                if record['state'] != ('REPAIR_PROPOSED' if args[0] == 'authorize' else 'REPAIR_AUTHORIZED'):
+                permitted = {'REPAIR_PROPOSED', 'REPAIR_AUTHORIZED'} if args[0] == 'authorize' else {'REPAIR_AUTHORIZED'}
+                if record['state'] not in permitted:
                     fail('REPAIR_NOT_AUTHORIZED')
                 validate_proposal(root, pairs['--run-id'], record['proposal'])
         else:
@@ -694,7 +924,8 @@ def main(argv=None):
             result = record_evidence(root, args.run_id, args.repair_id, json.loads(args.evidence_json))
         else:
             result = globals()[args.operation](root, args.run_id, args.repair_id, args.proposal_hash)
-        print(json.dumps(result, sort_keys=True))
+        from project_compatibility import public_recovery_view
+        print(json.dumps(public_recovery_view(result), sort_keys=True))
         return 0 if result.get('repair_result', 'PASS') == 'PASS' and result.get('audit_status') != 'UNAVAILABLE' else 2
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(json.dumps({'result': 'BLOCKED', 'code': getattr(exc, 'code', type(exc).__name__)}))

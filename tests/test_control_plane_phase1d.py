@@ -96,17 +96,30 @@ class PublicationGateTests(Phase1BFixture):
     def test_push_is_never_authorized_by_an_implementing_wave(self):
         self.set_wave("implementing")
         self.assertEqual(self.hook("Write", {"file_path": "javascriptsource/orders/overview.js"})["decision"], "allow")
+        from execution_identity import ExecutionIdentity
+        evidence = enforcement.HostBoundaryEvidence(attest_execution_identity=lambda request:
+            ExecutionIdentity(request, 'MAIN', 'HOST-publication-fixture', 'EXEC-main'))
         for command in ("git push", "git push --force origin main", "git status && git push"):
             with self.subTest(command=command):
-                result = self.hook("Bash", {"command": command})
+                unknown = self.hook("Bash", {"command": command})
+                self.assertEqual(unknown['decision'], 'deny')
+                self.assertEqual(unknown['reason'], 'EXECUTION_IDENTITY_NOT_ATTESTED')
+                result = enforcement.decide(self.root, {'tool_name': 'Bash', 'tool_input': {'command': command},
+                    'session_id': 'SESSION-publication', 'tool_use_id': 'TOOL-publication'}, evidence=evidence)
                 self.assertEqual((result["operation_class"], result["decision"]), ("PUBLICATION", "ask"))
                 self.assertEqual(enforcement.hook_output(result)["hookSpecificOutput"]["permissionDecision"], "ask")
         merge = self.hook("Bash", {"command": "git merge feature"})
         self.assertEqual(merge["decision"], "deny")
         self.assertIn('BOUND_HEAD_TRANSITION_REQUIRED', merge['reason'])
-        event_types = [event["event_type"] for event in enforcement.run_events.read_events(self.root)["events"]]
+        events = enforcement.run_events.read_events(self.root)["events"]
+        event_types = [event["event_type"] for event in events]
         self.assertIn("delivery_authorized", event_types)
         self.assertEqual(event_types.count("publication_requested"), 3)
+        publications = [event for event in events if event['event_type'] == 'publication_requested']
+        self.assertTrue(all(event['payload']['execution_identity']['execution_role'] == 'MAIN' for event in publications))
+        unknowns = [event for event in events if 'EXECUTION_IDENTITY_NOT_ATTESTED' in event['payload'].get('reason_codes', [])]
+        self.assertEqual(len(unknowns), 3)
+        self.assertTrue(all(event['payload']['execution_identity']['execution_role'] == 'UNKNOWN' for event in unknowns))
 
 
     def test_unverified_head_runner_cannot_fall_back_to_generic_delivery_permission(self):

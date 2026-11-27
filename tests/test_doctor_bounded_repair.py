@@ -36,6 +36,14 @@ class BoundedRepairTests(GuardFixture):
         self.env = mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': RUN})
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.actor_scope = repair.execution_scope(self.root, RUN, self.proof('tool-REQ-003'))
+        self.actor_scope.__enter__()
+        self.addCleanup(self.actor_scope.__exit__, None, None, None)
+
+    def proof(self, tool_id):
+        from execution_identity import ExecutionIdentity, IdentityRequest
+        request = IdentityRequest(str(self.root), RUN, 'synthetic-main', tool_id, 'Write', '0' * 64)
+        return ExecutionIdentity(request, 'MAIN', 'synthetic-runtime', 'synthetic-main-execution')
 
     def corrupt(self, paths=None):
         paths = list(paths or [next(iter(self.original))])
@@ -43,7 +51,8 @@ class BoundedRepairTests(GuardFixture):
         for relative in paths:
             before = (self.root / relative).read_bytes()
             invalid = before.replace(b'status: accepted', b'status: ambiguous')
-            repair.record_write(self.root, relative, RUN, repair.sha(invalid), 'tool-' + Path(relative).stem)
+            with repair.execution_scope(self.root, RUN, self.proof('tool-' + Path(relative).stem)):
+                repair.record_write(self.root, relative, RUN, repair.sha(invalid), 'tool-' + Path(relative).stem)
         for relative in paths:
             path = self.root / relative
             path.write_bytes(path.read_bytes().replace(b'status: accepted', b'status: ambiguous'))
@@ -62,8 +71,53 @@ class BoundedRepairTests(GuardFixture):
         self.authorize(proposal)
         return repair.execute(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'])
 
+    def test_reauthorization_requires_still_live_shared_capability(self):
+        import bounded_authorization as authorization
+        self.corrupt()
+        proposal = self.plan()
+        granted = self.authorize(proposal)
+        repeated = self.authorize(proposal)
+        self.assertEqual(repeated['authorization_status'], 'ALREADY_AUTHORIZED')
+        authorization.revoke(self.root, proposal['repair_id'], granted['capability_hash'])
+        with self.assertRaises(ValueError):
+            self.authorize(proposal)
+        self.assertFalse(repair.status(self.root)['authorization_open'])
+
+    def test_unknown_requires_exact_typed_human_approval(self):
+        from bounded_authorization import HostApproval
+        self.corrupt()
+        proposal = self.plan()
+        with repair.execution_scope(self.root, RUN, None):
+            with self.assertRaisesRegex(repair.RepairError, 'REPAIR_EXECUTION_IDENTITY_NOT_ATTESTED'):
+                self.authorize(proposal)
+            with self.assertRaisesRegex(repair.RepairError, 'HUMAN_AUTHORIZATION_NOT_MATERIALIZED'):
+                repair.authorize(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'],
+                    human_approval={'source': 'agent-claimed-human', 'event_id': 'fake'})
+            repair.authorize(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'],
+                human_approval=HostApproval(proposal['repair_id'], proposal['proposal_hash'], 'synthetic-host', 'human-fixture'))
+            result = repair.execute(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'])
+        self.assertEqual(result['repair_result'], 'PASS', result)
+
+    def test_child_cannot_borrow_human_repair_authority(self):
+        from bounded_authorization import HostApproval
+        from execution_identity import ExecutionIdentity
+        self.corrupt()
+        proposal = self.plan()
+        main = self.proof('tool-child-fixture')
+        child = ExecutionIdentity(main.request, 'SUBAGENT', 'synthetic-runtime', 'synthetic-child',
+                                  parent_session_id='synthetic-main', delegation_id='fixture-delegation')
+        with repair.execution_scope(self.root, RUN, child):
+            with self.assertRaisesRegex(repair.RepairError, 'REPAIR_SUBAGENT_DENIED'):
+                repair.authorize(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'],
+                    human_approval=HostApproval(proposal['repair_id'], proposal['proposal_hash'], 'synthetic-host', 'human-fixture'))
+        self.assertFalse(repair.status(self.root)['authorization_open'])
+
     def hook(self, name, data):
-        return enforcement.decide(self.root, {'tool_name': name, 'tool_input': data})
+        from execution_identity import ExecutionIdentity
+        evidence = enforcement.HostBoundaryEvidence(attest_execution_identity=lambda request:
+            ExecutionIdentity(request, 'MAIN', 'synthetic-runtime', 'synthetic-main-execution'))
+        return enforcement.decide(self.root, {'session_id': 'synthetic-main', 'tool_use_id': 'tool-hook',
+            'tool_name': name, 'tool_input': data}, evidence=evidence)
 
     def test_r1_cap_eight_own_status_hunks_restore_without_reconciliation(self):
         self.corrupt(list(self.original))
@@ -294,9 +348,9 @@ class BoundedRepairTests(GuardFixture):
         self.write('.mxagile/state/core-provenance.json', json.dumps(core))
         reconcile_contract(self.root, apply_safe=True)
         self.resync()
-        self.corrupt(list(self.original))
+        self.corrupt()
         runner = tools / 'control-plane/doctor_repair.py'
-        native_post = {'hook_event_name': 'PostToolUse', 'cwd': str(self.root), 'tool_name': 'Write',
+        native_post = {'hook_event_name': 'PostToolUse', 'session_id': 'synthetic-main', 'cwd': str(self.root), 'tool_name': 'Write',
                        'tool_use_id': 'tool-REQ-003', 'tool_input': {'file_path': str(self.root / 'requirements/REQ-003.yml')},
                        'tool_response': {'is_error': False}}
         observed = subprocess.run(['python', '-B', str(tools / 'control-plane/enforcement.py'), '--post-tool-use'],
@@ -318,8 +372,26 @@ class BoundedRepairTests(GuardFixture):
         self.assertEqual(self.hook('Bash', {'command': f'python -B "{runner}" status --project-root "{self.root}"'})['decision'], 'allow')
         for suffix in (' && git push', ' ; git restore -- requirements/REQ-003.yml'):
             self.assertEqual(self.hook('Bash', {'command': f'python -B "{runner}" propose --project-root "{self.root}" --run-id {RUN}' + suffix})['decision'], 'deny')
-        call('authorize', proposal)
-        result = call('execute', proposal)
+        automatic = subprocess.run(['python', '-B', str(runner), 'authorize', '--project-root', str(self.root),
+            '--run-id', RUN, '--repair-id', proposal['repair_id'], '--proposal-hash', proposal['proposal_hash']],
+            capture_output=True, text=True, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, timeout=180)
+        self.assertNotEqual(automatic.returncode, 0, 'Standalone CLI must not infer MAIN from environment claims')
+        self.assertEqual(json.loads(automatic.stdout)['code'], 'REPAIR_EXECUTION_IDENTITY_NOT_ATTESTED')
+        # Synthetic trusted-host approval; subprocess execution is not native identity acceptance.
+        from bounded_authorization import HostApproval
+        repair.authorize(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'],
+            human_approval=HostApproval(proposal['repair_id'], proposal['proposal_hash'], 'synthetic-host', 'fixture-human-event'))
+        self.assertTrue(all(op['after_content_b64'] == '[REDACTED]' for op in proposal['repair_operations']))
+        alias = ['python', '-B', str(tools / 'project_compatibility.py'), 'repair-last-write', '--apply',
+                 '--project-root', str(self.root), '--run-id', RUN, '--plan-hash', proposal['proposal_hash'], '--format', 'json']
+        for shell in ('Bash', 'powershell', 'functions.powershell', 'run_in_terminal'):
+            allowed = self.hook(shell, {'command': subprocess.list2cmdline(alias)})
+            self.assertEqual(allowed['decision'], 'allow', allowed)
+        executed = subprocess.run(alias, capture_output=True, text=True,
+                                  env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, timeout=180)
+        self.assertEqual(executed.returncode, 0, (executed.stdout, executed.stderr))
+        result = json.loads(executed.stdout)
+        self.assertEqual(result['result'], 'APPLIED')
         self.assertEqual(result['repair_result'], 'PASS')
         self.assertEqual(call('execute', proposal)['execution_status'], 'PRECONDITION_ALREADY_SATISFIED')
         (runner).write_bytes(runner.read_bytes() + b'\n# modified recovery tool\n')
@@ -377,14 +449,15 @@ class BoundedRepairTests(GuardFixture):
         relative = next(iter(self.original))
         path = self.root / relative
         invalid = path.read_bytes().replace(b'accepted', b'ambiguous')
-        repair.record_write(self.root, relative, RUN, repair.sha(invalid), 'tool-own-write')
+        with repair.execution_scope(self.root, RUN, self.proof('tool-own-write')):
+            repair.record_write(self.root, relative, RUN, repair.sha(invalid), 'tool-own-write')
         path.write_bytes(invalid)
         with self.assertRaisesRegex(repair.RepairError, 'HOST_WRITE_NOT_ATTESTED'):
             self.plan()
         with self.assertRaisesRegex(repair.RepairError, 'HOST_WRITE_NOT_ATTESTED'):
             repair.attest_write(self.root, relative, RUN, 'tool-other-write')
         enforcement.observe_canonical_write(self.root, {
-            'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'tool_use_id': 'tool-own-write',
+            'hook_event_name': 'PostToolUse', 'session_id': 'synthetic-main', 'tool_name': 'Write', 'tool_use_id': 'tool-own-write',
             'tool_input': {'file_path': str(path)}, 'tool_response': {'is_error': False}})
         self.assertEqual(self.execute()['repair_result'], 'PASS')
 
@@ -399,7 +472,8 @@ class BoundedRepairTests(GuardFixture):
         relative = next(iter(self.original))
         path = self.root / relative
         earlier = path.read_bytes().replace(b'Anonymized requirement', b'Earlier valid own title')
-        repair.record_write(self.root, relative, RUN, repair.sha(earlier), 'tool-prior-valid-write')
+        with repair.execution_scope(self.root, RUN, self.proof('tool-prior-valid-write')):
+            repair.record_write(self.root, relative, RUN, repair.sha(earlier), 'tool-prior-valid-write')
         path.write_bytes(earlier)
         repair.attest_write(self.root, relative, RUN, 'tool-prior-valid-write')
         self.corrupt([relative])

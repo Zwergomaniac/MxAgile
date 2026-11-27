@@ -71,7 +71,11 @@ Before running any acceptance campaign, verify the active target for all affecte
 
 1. For each PAGE-NNN in the wave scope:
    - Read `planning/ui-inventory/<PageName>.yaml`
-   - If `mockup_name` set: read `revision.yaml` from `planning/target-mockups/<mockup_name>/_history/<target_revision>/`
+   - If `target_revision` set: resolve `mockup_id` + `target_revision` through the canonical
+     compatibility resolver and current ACTIVE_TARGET ledger. `mockup_name` is optional and
+     may denote a distinct bundle namespace; do not invent it from the source ID. For legacy
+     name-only bindings, require deterministic archive/manifest evidence before migration.
+     Missing or ambiguous bindings block verification; do not fall back to a legacy mockup.
    - Confirm `lifecycle_status: REFINED_TARGET` AND `active_target: true`
    - If `lifecycle_status: SUPERSEDED_TARGET`: STOP — page YAML references an outdated target.
      Update `target_revision` to the current `REFINED_TARGET` revision first.

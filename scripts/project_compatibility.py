@@ -41,6 +41,7 @@ CONTRACTS = (
     ('planning/test-contracts/TC-*.yaml', 'test-contract', 'verification'),
     ('planning/verification-plans/*.yaml', 'verification-plan', 'verification'),
     ('planning/ui-inventory/*.yaml', 'page', 'references'),
+    ('planning/scenarios/*.yaml', 'verification-scenario', 'verification'),
     ('planning/evidence/manifests/*-evidence-manifest.yaml', 'evidence-manifest', 'verification'),
     ('planning/parity/*.yaml', 'parity-verification', 'verification'),
     ('planning/target-mockups/*/_history/REV-*/revision.yaml', 'revision', 'references'),
@@ -571,8 +572,7 @@ def _active_revision_diagnostics(root: Path, parsed_documents: dict, add: Any) -
         namespace = normalized(value.get('mockup_name')) or normalized(value.get('mockup_id'))
         bound = any(
             normalized(page.get('target_revision')) in identities
-            and (not namespace or not (page.get('mockup_name') or page.get('mockup_id'))
-                 or namespace == (normalized(page.get('mockup_name')) or normalized(page.get('mockup_id'))))
+            and (reference := page_revision_reference(root, page)) and reference['valid'] and reference['path'] == relative
             and page_identity_binding(root, page, {'mockup_id': namespace,
                 'source_mockup_id': normalized(value.get('mockup_id')) or namespace})['state'] == 'PROVEN'
             for page in pages
@@ -718,7 +718,7 @@ def compatibility_report(
     def add(category: str, source: str | None, area: str, message: str, *,
             blocking: bool = False, repairability: str = 'UNSUPPORTED', repair: str | None = None,
             line: int | None = None, column: int | None = None, authority: str | None = None,
-            severity: str = 'WARNING') -> None:
+            severity: str = 'WARNING', **details) -> None:
         identity = json.dumps([category, source, area, line, column, repair, authority], sort_keys=True)
         entry = {
             'diagnostic_id': 'DX-' + hashlib.sha256(identity.encode()).hexdigest()[:16],
@@ -729,6 +729,7 @@ def compatibility_report(
             'proposed_repair_type': repair, 'authority': authority,
             'blocking': blocking,
             'diagnostic_group': diagnostic_group(category, blocking),
+            **diagnostic_detail(category, source, authority, message, repairability, **details),
         }
         if not any(item['diagnostic_id'] == entry['diagnostic_id'] for item in diagnostics):
             diagnostics.append(entry)
@@ -834,8 +835,9 @@ def compatibility_report(
     page_names: dict[str, list[str]] = {}
     page_inventory_present = any(contract_for(relative)[0] == 'page' for relative in documents)
     for relative, value in documents.items():
+        revision = page_revision_reference(root, value) if contract_for(relative)[0] == 'page' else None
         if (contract_for(relative)[0] == 'page' and isinstance(value.get('page_id'), str)
-                and not schema_errors(relative, value)):
+                and not schema_errors(relative, value) and (not revision or revision['valid'])):
             page_identities.setdefault(value['page_id'], []).append(relative)
             if isinstance(value.get('page_name'), str) and value['page_name']:
                 page_names.setdefault(value['page_name'], []).append(relative)
@@ -921,6 +923,15 @@ def compatibility_report(
     reference_fields = ('req', 'requirement_ids', 'affected_requirements', 'decision_ids', 'depends_on', 'test_contract_ids')
     for relative, value in documents.items():
         area = contract_for(relative)[1]
+        if contract_for(relative)[0] == 'verification-scenario' and not schema_errors(relative, value):
+            screen = value.get('screen_id')
+            matches = page_identities.get(screen, [])
+            if len(matches) != 1:
+                add('REFERENCE_AMBIGUOUS' if matches else 'REFERENCE_MISSING', relative, area,
+                    'Scenario screen_id requires one schema-valid, revision-compatible canonical Page target.',
+                    blocking=True, repairability='AGENT_REPAIRABLE', authority='screen_id', field_path='screen_id',
+                    observed_value=screen, expected_contract={'rule': 'one valid canonical Page with matching page_id'},
+                    authority_source='.mxagile/policies/verification-scenario.md', resolution_target='planning/ui-inventory/')
         if contract_for(relative)[0] == 'page':
             for legacy, current in (('page', 'page_id'), ('source', 'source_mockup')):
                 if legacy in value and current in value and value[legacy] != value[current]:
@@ -970,18 +981,12 @@ def compatibility_report(
                 elif len(targets) != 1:
                     add('REFERENCE_AMBIGUOUS', relative, area, 'Navigation target resolves to multiple Pages.',
                         blocking=True, repairability='DECISION_REQUIRED', authority='navigation[].leads_to_page')
-            revision_id = value.get('target_revision')
-            mockup_name = value.get('mockup_name')
-            if isinstance(revision_id, str):
-                revisions = [item for path, item in documents.items()
-                             if contract_for(path)[0] == 'revision' and item.get('revision_id') == revision_id
-                             and (not isinstance(mockup_name, str) or item.get('mockup_name') == mockup_name)]
-                if not revisions:
-                    add('REFERENCE_MISSING', relative, area, 'Page target revision has no canonical revision manifest.',
-                        blocking=True, repairability='AGENT_REPAIRABLE', authority='mockup_name/target_revision')
-                elif len(revisions) > 1:
-                    add('REFERENCE_AMBIGUOUS', relative, area, 'Page target revision resolves to multiple manifests.',
-                        blocking=True, repairability='DECISION_REQUIRED', authority='mockup_name/target_revision')
+            revision = page_revision_reference(root, value)
+            if revision and not revision['valid']:
+                detail = {key: revision[key] for key in ('diagnostic_code', 'field_path', 'observed_value',
+                          'expected_contract', 'authority_source', 'resolution_target')}
+                add(revision['category'], relative, area, revision['message'], blocking=True,
+                    repairability='AGENT_REPAIRABLE', authority=revision['field_path'], **detail)
         for field in ('spec', 'test_contract', 'test_contract_id'):
             ref = value.get(field)
             if isinstance(ref, str):
@@ -1066,11 +1071,43 @@ def compatibility_report(
                     authority=review_authority or provenance or 'planning/lifecycle/process-state.yaml')
             if not value.get('workpackage_id'):
                 add('UNASSIGNED', relative, area, 'No explicit optional workpackage assignment is recorded.', severity='INFO')
-        for field in ('evidence_refs', 'source_artifacts'):
-            for reference in value.get(field, []) if isinstance(value.get(field), list) else []:
-                if isinstance(reference, str) and reference.startswith(('planning/', 'requirements/')) and not safe_file(root, reference):
-                    add('REFERENCE_MISSING', relative, area, 'A canonical source/evidence path is missing or unsafe.', blocking=True,
-                        repairability='AGENT_REPAIRABLE', authority=field)
+        for field, reference in canonical_reference_paths(value):
+            if safe_file(root, reference) is None:
+                add('REFERENCE_MISSING', relative, area, 'A canonical source/evidence path is missing or unsafe.', blocking=True,
+                    repairability='AGENT_REPAIRABLE', authority=field, field_path=field, observed_value=reference,
+                    expected_contract={'rule': 'canonical reference resolves to an existing safe project-local file'},
+                    authority_source='.mxagile/policies/project-compatibility.md', resolution_target=reference)
+
+    invalid_pages = {}
+    for relative, value in documents.items():
+        if contract_for(relative)[0] != 'page':
+            continue
+        primary = [d['diagnostic_id'] for d in diagnostics if d['blocking'] and d['source_path'] == relative]
+        if primary:
+            for key in ('page_id', 'page_name'):
+                if isinstance(value.get(key), str):
+                    invalid_pages.setdefault(value[key], []).extend(primary)
+
+    def screen_references(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in {'page_id', 'screen_id', 'screen_ids', 'affected_screens', 'derivedFrom', 'leads_to_page'}:
+                    yield from ([item] if isinstance(item, str) else [ref for ref in item if isinstance(ref, str)] if isinstance(item, list) else [])
+                yield from screen_references(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from screen_references(item)
+
+    for diagnostic in diagnostics:
+        if diagnostic['category'] != 'REFERENCE_MISSING' or not any(token in (diagnostic['authority'] or '').lower() for token in ('page', 'screen')):
+            continue
+        source = diagnostic['source_path']
+        if not source or contract_for(source)[0] == 'page':
+            continue
+        causes = sorted({cause for ref in screen_references(documents.get(source, {})) for cause in invalid_pages.get(ref, [])})
+        if causes:
+            diagnostic.update(diagnostic_class='CASCADING', caused_by=causes,
+                blocking_reason=diagnostic['message'] + ' Cascading from invalid Page target; resolve the linked primary Page diagnostic first.')
 
     for pattern, artifact, area in CONTRACTS:
         parent = root / str(PurePosixPath(pattern).parent)
@@ -1461,6 +1498,8 @@ def apply_repair(root: Path, expected_hash: str, candidate_dir: Path | None = No
 
 
 CONTRACT_MIGRATION_VERSION = 'core-contract-reconciliation/1'
+
+
 
 
 def contract_migration_validator(schema: dict):
@@ -2160,6 +2199,150 @@ def is_canonical_write_target(relative: str) -> bool:
     return canonical_write_contract(relative) is not None
 
 
+def canonical_reference_paths(value: Any, location: str = ''):
+    """Yield declared artifact paths, never interpret diagnostic/git reference tokens as files."""
+    if isinstance(value, dict):
+        for field, item in value.items():
+            pointer = f'{location}/{field}' if location else str(field)
+            if field in {'existing_evidence', 'evidence_refs', 'source_artifacts',
+                         'requirement_refs', 'decision_refs', 'screen_refs', 'flow_refs'} and isinstance(item, list):
+                for index, reference in enumerate(item):
+                    path = reference if isinstance(reference, str) else reference.get('path') if isinstance(reference, dict) else None
+                    if isinstance(path, str) and (field == 'existing_evidence' or path.replace('\\', '/').startswith(
+                            ('planning/', 'requirements/', 'specs/', 'input-resources/', '.concord/'))):
+                        yield f'{pointer}/{index}', path
+            yield from canonical_reference_paths(item, pointer)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from canonical_reference_paths(item, f'{location}/{index}')
+
+
+def page_revision_reference(root: Path, page: dict) -> dict[str, Any] | None:
+    """Resolve declared revision identity across both stores; never invent an ID from a bundle name."""
+    revision_id = page.get('target_revision')
+    if not isinstance(revision_id, str):
+        return None
+    candidates, failures = [], []
+    paths = sorted(set((root / 'planning/revisions').glob('REV-*.yaml')) | set(
+        (root / 'planning/target-mockups').glob('*/_history/REV-*/revision.yaml')))
+    for path in paths:
+        relative = path.relative_to(root).as_posix()
+        safe = safe_file(root, relative)
+        if safe is None:
+            continue
+        try:
+            manifest = load_yaml(safe.read_bytes())
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        container_id = path.parent.name if path.name == 'revision.yaml' else path.stem
+        if not isinstance(manifest, dict) or manifest.get('revision_id') != revision_id or container_id != revision_id:
+            continue
+        canonical_id, namespace = manifest.get('mockup_id'), manifest.get('mockup_name')
+        id_authority, id_key = relative, 'mockup_id'
+        namespace_authority, namespace_key = relative, 'mockup_name'
+        if not namespace and path.name == 'revision.yaml':
+            namespace = path.parents[2].name
+            namespace_authority = path.parents[2].relative_to(root).as_posix() + '/'
+            namespace_key = 'directory'
+        if not canonical_id and path.name == 'revision.yaml':
+            entry = manifest.get('entry_point')
+            entry_path = safe_file(root, (path.parent.relative_to(root) / entry).as_posix()) if isinstance(entry, str) else None
+            if entry_path:
+                sources = inspect_mocketeer_sources(root, [entry_path])
+                if len(sources) == 1:
+                    canonical_id = sources[0].get('mockup_id')
+                    if canonical_id:
+                        id_authority, id_key = sources[0]['path'], 'mockup.id'
+        page_id, page_name = page.get('mockup_id'), page.get('mockup_name')
+        field = None
+        if page_id and canonical_id and page_id != canonical_id:
+            field, expected = 'mockup_id', canonical_id
+        elif page_name and page_name != (namespace or canonical_id):
+            field, expected = 'mockup_name', namespace or canonical_id
+        elif page_id and not canonical_id and not (page_name and page_name == namespace):
+            field, expected = 'mockup_id', 'explicit manifest/source mockup_id'
+        elif not page_id and not page_name:
+            field, expected = 'mockup_id', canonical_id or 'explicit revision identity'
+        if field:
+            authority, manifest_key = (namespace_authority, namespace_key) if field == 'mockup_name' and namespace else (id_authority, id_key)
+            failures.append({'category': 'REFERENCE_MISSING', 'diagnostic_code': 'PAGE_REVISION_IDENTITY_CONFLICT',
+                'field_path': field, 'observed_value': page.get(field),
+                'expected_contract': {'manifest_key': manifest_key, 'expected_value': expected,
+                    'rule': 'mockup_id is revision identity; mockup_name is only an explicit legacy alias/bundle namespace'},
+                'authority_source': authority, 'resolution_target': authority + '#' + manifest_key,
+                'message': f'Page {field} cannot bind {revision_id}: it disagrees with the declared revision identity/namespace in {relative}.'})
+            continue
+        candidates.append({'path': relative, 'manifest': manifest, 'mockup_id': canonical_id,
+            'representation': 'CURRENT' if page_id and canonical_id else 'LEGACY_ACCEPTED',
+            'migration': {'set': {'mockup_id': canonical_id}, 'preserve': ['mockup_name']} if not page_id and canonical_id else None})
+    if len(candidates) == 1:
+        return {'valid': True, **candidates[0]}
+    if not candidates and failures:
+        return {'valid': False, **failures[0]}
+    return {'valid': False, 'category': 'REFERENCE_AMBIGUOUS' if candidates else 'REFERENCE_MISSING',
+        'diagnostic_code': 'PAGE_TARGET_REVISION_AMBIGUOUS' if candidates else 'PAGE_TARGET_REVISION_MISSING',
+        'field_path': 'target_revision', 'observed_value': revision_id,
+        'expected_contract': {'manifest_key': 'revision_id', 'rule': 'exactly one compatible canonical revision manifest'},
+        'authority_source': 'planning/revisions/', 'resolution_target': f'planning/revisions/{revision_id}.yaml',
+        'message': f'Page target_revision {revision_id} has {len(candidates)} compatible canonical revision manifests.'}
+
+
+def diagnostic_detail(category: str, source: str | None, authority: str | None, message: str,
+                      repairability: str = 'UNSUPPORTED', **details) -> dict[str, Any]:
+    contract = canonical_write_contract(source) if source else None
+    schema = f'.mxagile/schemas/{contract[0]}.schema.json' if contract else '.mxagile/policies/project-compatibility.md'
+    return {'diagnostic_code': category, 'artifact_path': source, 'field_path': authority or '$',
+        'observed_value': None, 'expected_contract': schema, 'authority_source': schema,
+        'blocking_reason': message, 'recovery_class': repairability,
+        'repairable': repairability in {'AGENT_REPAIRABLE', 'SAFE_DETERMINISTIC'}, 'resolution_target': source,
+        'diagnostic_class': 'PRIMARY', 'caused_by': [], **details}
+
+
+def public_recovery_view(value: Any) -> Any:
+    """Render metadata only; authoritative snapshots and credentials stay in protected local state."""
+    secret_keys = {'password', 'passwd', 'secret', 'client_secret', 'token', 'access_token',
+                   'refresh_token', 'api_key', 'apikey', 'private_key', 'authorization',
+                   'clientsecret', 'accesstoken', 'refreshtoken', 'privatekey', 'connection_string', 'connectionstring'}
+
+    def sensitive(field):
+        return any(part.lower().replace('-', '_') in secret_keys for part in re.split(r'[/\.\[\]]', str(field)))
+
+    def render(item):
+        if isinstance(item, dict):
+            secret_observation = sensitive(item.get('field_path', ''))
+            return {key: '[REDACTED]' if sensitive(key) or str(key).endswith('_b64')
+                    or (secret_observation and key in {'observed_value', 'message', 'blocking_reason', 'expected_contract'})
+                    else render(child) for key, child in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [render(child) for child in item]
+        if isinstance(item, str):
+            item = re.sub(r'(https?://)[^/\s]+@', r'\1[REDACTED]@', item, flags=re.I)
+            item = re.sub(r'([?&](?:token|access_token|api_key|password|client_secret|secret)=)[^&#\s\"\']+',
+                          r'\1[REDACTED]', item, flags=re.I)
+            item = re.sub(r'\bBearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer [REDACTED]', item, flags=re.I)
+            item = re.sub(r'(\b(?:password|passwd|client[_-]?secret|access[_-]?token|api[_-]?key)\s*[=:]\s*)(?:\"[^\"]*\"|\'[^\']*\'|[^\s;,]+)',
+                          r'\1[REDACTED]', item, flags=re.I)
+            return re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----',
+                          '[REDACTED]', item, flags=re.S)
+        return item
+
+    return render(value)
+
+
+def format_doctor_diagnostic(item: dict[str, Any]) -> str:
+    item = public_recovery_view(item)
+    location = item.get('source_path') or item.get('affected_board_area') or 'project'
+    if item.get('line') is not None:
+        location += f":{item['line']}:{item.get('column')}"
+    lines = [f"{item['severity']} {item['category']} {location} [{item['repairability']}]"]
+    if item.get('blocking'):
+        for field in ('diagnostic_id', 'diagnostic_code', 'severity', 'artifact_path', 'field_path',
+                      'observed_value', 'expected_contract', 'authority_source', 'blocking_reason',
+                      'recovery_class', 'repairable', 'resolution_target', 'diagnostic_class', 'caused_by'):
+            lines.append(f"  {field}: {json.dumps(item.get(field), ensure_ascii=True, sort_keys=True)}")
+    return '\n'.join(lines)
+
+
 def project_candidate_bytes(root: Path, tool_name: str, tool_input: dict) -> tuple[str, bytes | None, str | None] | None:
     """Compute candidate bytes in memory before a Write/Edit/MultiEdit on a canonical artifact.
 
@@ -2223,7 +2406,7 @@ def prevalidate_canonical_write(root: Path, relative: str, candidate_bytes: byte
     artifact_type, area = contract
     diagnostics: list[dict[str, str]] = []
 
-    def fail_diag(category: str, message: str, authority: str | None = None) -> None:
+    def fail_diag(category: str, message: str, authority: str | None = None, **details) -> None:
         diagnostics.append({
             'category': category,
             'source_path': normalized,
@@ -2231,6 +2414,7 @@ def prevalidate_canonical_write(root: Path, relative: str, candidate_bytes: byte
             'affected_board_area': area,
             'message': message,
             'authority': authority or f'.mxagile/schemas/{artifact_type}.schema.json',
+            **diagnostic_detail(category, normalized, authority, message, 'AGENT_REPAIRABLE', **details),
         })
 
     if not isinstance(candidate_bytes, (bytes, bytearray)) or not candidate_bytes.strip():
@@ -2341,6 +2525,18 @@ def prevalidate_canonical_write(root: Path, relative: str, candidate_bytes: byte
             fail_diag('ID_MISMATCH', f'Routing decision_id ({document.get("decision_id")!r}) does not match filename ({stem!r}).', 'decision_id')
 
     # 3. Cross-contract reference & invariant validation against existing project artifacts
+    for field, reference in canonical_reference_paths(document):
+        if safe_file(root, reference) is None:
+            fail_diag('REFERENCE_MISSING', 'Canonical source/evidence path is missing or unsafe. Materialize evidence before referencing it.', field,
+                field_path=field, observed_value=reference,
+                expected_contract={'rule': 'canonical reference resolves to an existing safe project-local file'},
+                authority_source='.mxagile/policies/project-compatibility.md', resolution_target=reference)
+    if artifact_type == 'page':
+        revision = page_revision_reference(root, document)
+        if revision and not revision['valid']:
+            detail = {key: revision[key] for key in ('diagnostic_code', 'field_path', 'observed_value',
+                      'expected_contract', 'authority_source', 'resolution_target')}
+            fail_diag(revision['category'], revision['message'], revision['field_path'], **detail)
     if artifact_type == 'page' and isinstance(document.get('revision_binding'), dict) and not diagnostics:
         binding = document['revision_binding']
         if (binding['page_id'] != document.get('page_id') or binding['page_name'] != document.get('page_name')
@@ -2638,13 +2834,30 @@ def last_canonical_write_journal(root: Path) -> dict | None:
         return None
 
 
+def _doctor_repair_runtime():
+    directory = Path(__file__).resolve().parent / 'control-plane'
+    if not directory.is_dir():
+        directory = Path(__file__).resolve().parents[1] / 'experiments/control-plane'
+    sys.path.insert(0, str(directory))
+    import doctor_repair
+    return doctor_repair
+
+
 def last_canonical_write_repair_plan(
     root: Path,
     *,
     target_path: str | None = None,
     candidate_bytes: bytes | None = None,
 ) -> dict[str, Any]:
-    """Build a tightly bound recovery plan for the last invalid canonical write when Doctor is BLOCKED (A2)."""
+    """Prefer the attested runner; legacy snapshots remain inspection-only, never apply authority."""
+    repair = _doctor_repair_runtime()
+    if repair._json(root.resolve(), repair.JOURNAL_PATH):
+        if candidate_bytes is not None:
+            raise ResolutionFailure('BOUNDED_REPAIR_SCOPE_MISMATCH')
+        proposal = repair.last_write_proposal(root, target_path=target_path)
+        return {'contract': 'ATTESTED_DOCTOR_REPAIR', 'plan_hash': proposal['proposal_hash'],
+                'repair_id': proposal['repair_id'], 'journal_run_id': proposal['run_id'],
+                'target_path': proposal['affected_paths'][0], 'proposal': public_recovery_view(proposal)}
     import base64
     from build_project_status import build_status
     from projection_io import safe_path
@@ -2745,53 +2958,25 @@ def apply_last_canonical_write_repair(
     target_path: str | None = None,
     candidate_bytes: bytes | None = None,
 ) -> dict[str, Any]:
-    """Atomically execute the bounded last-write rollback or prevalidated repair (A2)."""
-    import base64
-    from build_project_status import build_status
-    from projection_io import safe_path
-    if not isinstance(run_id, str) or not re.fullmatch(r'RUN-[A-Za-z0-9-]{4,80}', run_id):
-        raise ResolutionFailure('RESOLUTION_RUN_REQUIRED')
-    active_run = os.environ.get('MXAGILE_RUN_ID', '')
-    if not active_run:
-        raise ResolutionFailure('BOUNDED_REPAIR_RUN_NOT_OBSERVABLE')
-    if active_run != run_id:
-        raise ResolutionFailure('BOUNDED_REPAIR_RUN_MISMATCH')
+    """Compatibility facade for the same attested one-shot Doctor repair engine."""
     root = root.resolve()
-    plan = last_canonical_write_repair_plan(root, target_path=target_path, candidate_bytes=candidate_bytes)
-    if plan['journal_run_id'] != run_id:
-        raise ResolutionFailure('BOUNDED_REPAIR_RUN_MISMATCH')
-    if plan['plan_hash'] != plan_hash:
-        raise ResolutionFailure('STALE_BOUNDED_REPAIR_PLAN')
-    journal = last_canonical_write_journal(root)
-    target = safe_path(root, plan['target_path'])
-    original_invalid = target.read_bytes()
-    if digest(original_invalid) != plan['current_invalid_fingerprint']:
-        raise ResolutionFailure('STALE_BOUNDED_REPAIR_PLAN')
+    if candidate_bytes is not None:
+        raise ResolutionFailure('BOUNDED_REPAIR_SCOPE_MISMATCH')
+    repair = _doctor_repair_runtime()
+    args = ['repair-last-write', '--apply', '--project-root', str(root), '--run-id', run_id, '--plan-hash', plan_hash]
+    if target_path is not None:
+        args += ['--target-path', target_path]
     try:
-        if plan['action'] == 'replace' and candidate_bytes is not None:
-            atomic_replace(target, candidate_bytes)
-        elif plan['action'] == 'rollback' and journal and isinstance(journal.get('before_content_b64'), str):
-            restored = base64.b64decode(journal['before_content_b64'].encode('ascii'))
-            atomic_replace(target, restored)
-        elif plan['action'] == 'rollback_delete':
-            target.unlink()
-        else:
-            raise ResolutionFailure('BOUNDED_REPAIR_UNAVAILABLE')
-        after = build_status(root)['compatibility']
-        remaining_blocking = [item for item in after['diagnostics'] if item.get('blocking')]
-        if remaining_blocking:
-            raise ResolutionFailure('BOUNDED_REPAIR_POSTCHECK_FAILED')
-        _, events = _auxiliary_runtime()
-        try:
-            events.append_event(root, 'recovery_required', run_id=run_id, actor='bounded_write_repair', host='mxagile',
-                                payload={'operation_class': 'CONTROLLED_MUTATION', 'target_path': plan['target_path'],
-                                         'action': plan['action'], 'plan_hash': plan['plan_hash']})
-        except Exception:
-            pass
-        return {'result': 'APPLIED', 'plan': plan, 'compatibility': after['compatibility'], 'blocking_diagnostic_count': 0}
-    except Exception:
-        atomic_replace(target, original_invalid)
-        raise
+        repair.compatibility_call(root, args)
+        record = repair.status(root)
+        proposal = record['proposal']
+        if record['state'] == 'REPAIR_PROPOSED':
+            repair.authorize(root, run_id, proposal['repair_id'], proposal['proposal_hash'])
+        result = repair.execute(root, run_id, proposal['repair_id'], proposal['proposal_hash'])
+    except repair.RepairError as exc:
+        raise ResolutionFailure(exc.code) from None
+    return {**result, 'result': 'APPLIED' if result.get('repair_result') == 'PASS' and result.get('audit_status') == 'RECORDED' else 'BLOCKED'}
+
 
 
 def inspect_mocketeer_sources(root: Path, source_paths: list[Path] | None = None) -> list[dict[str, Any]]:
@@ -3194,6 +3379,15 @@ def reconcile_page_revision_bindings(root: Path, revision_id: str | None = None,
         pid = page['page_id']
         page_namespace = page.get('mockup_name')
         namespaces = {page_namespace} if isinstance(page_namespace, str) and page_namespace.strip() else set()
+        page_identity = page.get('mockup_id')
+        if isinstance(page_identity, str) and page_identity.strip():
+            if page_identity != target.get('source_mockup_id', target['mockup_id']):
+                result['unrelated_pages'].append(pid)
+            elif namespaces and _canonical_path_key(target['mockup_id']) not in {_canonical_path_key(name) for name in namespaces}:
+                result['ambiguous_pages'].append(pid)
+            else:
+                pages.setdefault(pid, []).append(page)
+            continue
         if len(namespaces) != 1:
             artifact_path = doc.get('artifact_path')
             related_path = isinstance(artifact_path, str) and artifact_path in (page.get('target_mockup'), page.get('source_mockup'))
@@ -3617,6 +3811,8 @@ def main() -> int:
     parser.add_argument('--target-path')
     parser.add_argument('--candidate-file', type=Path)
     parser.add_argument('--require-capability', default='')
+    parser.add_argument('--category', default='', help='read-only Doctor category filter')
+    parser.add_argument('--blocking-only', action='store_true', help='read-only Doctor blocker filter')
     for flag in ('diagnostic-id', 'migration-id', 'source-path', 'field', 'source-fingerprint', 'value', 'human-reference', 'run-id'):
         parser.add_argument('--' + flag)
     parser.add_argument('--human-confirmed', action='store_true')
@@ -3641,8 +3837,13 @@ def main() -> int:
     if args.command in ('contract-snapshot', 'migrate', 'resync-preflight') and (args.apply or args.plan_hash or args.candidate_dir or args.board_smoke or args.require_board_smoke):
         parser.error('Contract recovery does not accept arbitrary repair or smoke arguments.')
     resolution_request = {key: getattr(args, key) for key in ('diagnostic_id', 'migration_id', 'source_path', 'field', 'source_fingerprint', 'value', 'human_reference', 'human_confirmed', 'run_id')}
-    if args.command not in ('resolve', 'auxiliary', 'repair-last-write') and any(resolution_request.values()):
+    if args.command == 'doctor':
+        if any(value for key, value in resolution_request.items() if key != 'diagnostic_id'):
+            parser.error('Doctor accepts diagnostic selection, not Human resolution arguments.')
+    elif args.command not in ('resolve', 'auxiliary', 'repair-last-write') and any(resolution_request.values()):
         parser.error('Human resolution selectors require resolve.')
+    if args.command != 'doctor' and (args.category or args.blocking_only):
+        parser.error('Diagnostic filters require the read-only Doctor operation.')
     if args.command != 'auxiliary' and args.auxiliary_request:
         parser.error('--auxiliary-request requires auxiliary.')
     if args.command == 'auxiliary' and (not args.auxiliary_request or not (args.dry_run or args.apply)
@@ -3658,7 +3859,7 @@ def main() -> int:
             if not args.target_path or not args.candidate_file:
                 parser.error('validate-write requires --target-path and --candidate-file.')
             result = prevalidate_canonical_write(root, args.target_path, args.candidate_file.read_bytes())
-            print(json.dumps(result, sort_keys=True, indent=2))
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return 0 if result['valid'] else 2
         if args.command == 'repair-last-write':
             candidate_raw = args.candidate_file.read_bytes() if args.candidate_file else None
@@ -3669,18 +3870,18 @@ def main() -> int:
                                                            target_path=args.target_path, candidate_bytes=candidate_raw)
             else:
                 result = {'read_only': True, 'plan': last_canonical_write_repair_plan(root, target_path=args.target_path, candidate_bytes=candidate_raw)}
-            print(json.dumps(result, sort_keys=True, indent=2))
-            return 0
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
+            return 0 if result.get('result') != 'BLOCKED' else 2
         if args.command == 'delivery-preflight':
             result = delivery_preflight(root, require_capability=args.require_capability)
-            print(json.dumps(result, sort_keys=True, indent=2))
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return 0 if result['state'] != 'DELIVERY_PREFLIGHT_BLOCKED' else 2
         if args.command == 'auxiliary':
             request = decode_auxiliary_request(args.auxiliary_request)
             result = {'read_only': True, 'plan': auxiliary_write_plan(root, request)} if args.dry_run else apply_auxiliary_write(
                 root, request, plan_hash=args.plan_hash, human_reference=args.human_reference,
                 human_confirmed=args.human_confirmed, run_id=args.run_id)
-            print(json.dumps(result, sort_keys=True, indent=2))
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return 0
         if args.command == 'resolve':
             if args.dry_run:
@@ -3689,18 +3890,18 @@ def main() -> int:
                           'pending_recovery': [item for item in (state.get('contract_migration') or {}).get('resolution_receipts', []) if item['result'] == 'PENDING']}
             else:
                 result = resolve_human_resolution(root, **resolution_request)
-            print(json.dumps(result, sort_keys=True, indent=2))
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return 0
         if args.command == 'contract-snapshot':
             print(json.dumps(contract_snapshot(root), sort_keys=True))
             return 0
         if args.command == 'migrate':
             result = reconcile_contract(root, apply_safe=args.apply_safe, repair_sources=not args.record_only, contract_only=args.contract_only)
-            print(json.dumps(result, sort_keys=True, indent=2))
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return {'COMPATIBLE': 0, 'PARTIAL': 1, 'BLOCKED': 2}[result['doctor']['compatibility']]
         if args.command == 'resync-preflight':
             result = resync_preflight(root, args.mission_id, args.wave, args.phase)
-            print(json.dumps(result, sort_keys=True, indent=2))
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return 0 if result['state'] == 'READY_FOR_RESYNC' else 2
         report = build_status(root)['compatibility']
         if args.command == 'repair':
@@ -3710,7 +3911,7 @@ def main() -> int:
                 result = apply_repair(root, args.plan_hash, args.candidate_dir)
             else:
                 result = repair_plan(root, report, args.candidate_dir)
-            print(json.dumps(result, sort_keys=True, indent=2))
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return 0
     except ResolutionFailure as exc:
         print(json.dumps({'error': exc.code, 'action': 'Refresh the migration diagnosis before retrying.'}), file=sys.stderr)
@@ -3718,9 +3919,18 @@ def main() -> int:
     except RepairFailure as exc:
         print(json.dumps({'error': exc.code, 'action': 'Review Doctor before any retry.'}), file=sys.stderr)
         return 3
-    except (OSError, ValueError, yaml.YAMLError):
-        print(json.dumps({'error': 'COMPATIBILITY_OPERATION_FAILED', 'action': 'Rerun Doctor and review the scoped repair plan.'}), file=sys.stderr)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(json.dumps({'error': getattr(exc, 'code', 'COMPATIBILITY_OPERATION_FAILED'),
+                          'action': 'Rerun Doctor and review the scoped repair plan.'}), file=sys.stderr)
         return 3
+    if args.diagnostic_id or args.category or args.blocking_only:
+        selected = [item for item in report['diagnostics']
+                    if (not args.diagnostic_id or item['diagnostic_id'] == args.diagnostic_id)
+                    and (not args.category or item['category'] == args.category)
+                    and (not args.blocking_only or item.get('blocking'))]
+        report = {**report, 'diagnostics': selected, 'diagnostic_selection': {
+            'unfiltered_count': len(report['diagnostics']), 'matched_count': len(selected),
+            'diagnostic_id': args.diagnostic_id, 'category': args.category, 'blocking_only': args.blocking_only}}
     smoke = run_board_smoke(root) if run_smoke else None
     summary = diagnostic_summary(report['diagnostics'])
     control_plane = control_plane_health(root)
@@ -3730,7 +3940,7 @@ def main() -> int:
         printable['control_plane'] = control_plane
         if smoke is not None:
             printable['board_smoke'] = smoke
-        print(json.dumps(printable, sort_keys=True, indent=2))
+        print(json.dumps(public_recovery_view(printable), sort_keys=True, indent=2))
     else:
         print(f"PROJECT_COMPATIBILITY_CHECKED: {report['compatibility']} (read-only)")
         print("DIAGNOSTIC SUMMARY (counts, not additional failures):")
@@ -3741,10 +3951,7 @@ def main() -> int:
             for key, count in summary['unsupported_by_category'].items():
                 print(f"    {key}: {count}")
         for item in report['diagnostics']:
-            location = item['source_path'] or item['affected_board_area']
-            if item['line'] is not None:
-                location += f":{item['line']}:{item['column']}"
-            print(f"{item['severity']} {item['category']} {location} [{item['repairability']}]")
+            print(format_doctor_diagnostic(item))
         for dependency in report.get('dependency_health', []):
             print('DEPENDENCY_HEALTH: ' + dependency.get('summary',
                 f"{dependency['id']}: health={dependency['health_status']}; details=NOT_OBSERVABLE"))

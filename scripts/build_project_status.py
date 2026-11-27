@@ -2323,6 +2323,8 @@ def _build_status(
     contract_state, contracts, contract_paths = read_collection(root, "planning/test-contracts", "TC-*.yaml", "ID", hashes, gaps, parsed_documents)
     plan_state, plans, plan_paths = read_collection(root, "planning/verification-plans", "*.yaml", "ID", hashes, gaps, parsed_documents)
     page_state, pages, page_paths = read_collection(root, "planning/ui-inventory", "*.yaml", "page_id", hashes, gaps, parsed_documents)
+    if (root / 'planning/scenarios').exists():
+        read_collection(root, 'planning/scenarios', '*.yaml', 'scenario_id', hashes, gaps, parsed_documents)
     page_records = [(page, path) for page, path in zip(pages, page_paths)
                     if not is_standalone_interaction_artifact(path)]
     pages = [page for page, _ in page_records]

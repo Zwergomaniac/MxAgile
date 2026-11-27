@@ -483,9 +483,12 @@ BEVOR Aenderungen vorgenommen werden.
 
 Lies aus `planning/ui-inventory/{PageName}.yaml`:
 
-**SPA-Bundle (bevorzugt):** Falls `mockup_name` gesetzt:
-1. Prüfe `target_revision` — wenn gesetzt (z.B. `REV-003`), ist der akzeptierte Revision-Pfad:
-   `planning/target-mockups/<mockup_name>/_history/<target_revision>/`
+**Revision-gebundenes Target (bevorzugt):** Falls `target_revision` gesetzt:
+1. Resolve `mockup_id` + `target_revision` über den kanonischen Compatibility-Resolver und
+   das aktuelle ACTIVE_TARGET-Ledger. `mockup_name` ist optional und kann einen separaten
+   Bundle-Namespace bezeichnen; nicht aus der Source-ID erfinden. Legacy name-only Bindings
+   verlangen deterministische Archive-/Manifest-Evidence vor Migration. Fehlende oder
+   mehrdeutige Bindings blockieren Verification; kein stiller Single-File-Fallback.
 2. Verifiziere `lifecycle_status` der Revision aus `revision.yaml`:
    - `REFINED_TARGET` mit `active_target: true` → valides aktives Target ✓
    - `SUPERSEDED_TARGET` → STALE REFERENCE — Target wurde ersetzt; ermittle die aktuelle `REFINED_TARGET`-Revision

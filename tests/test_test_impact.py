@@ -46,13 +46,13 @@ class ImpactTests(unittest.TestCase):
         self.assertEqual(plan["unmapped"], [])
         self.assertEqual(plan["suites"], ["test-control-plane-upgrade-from-baseline.ps1", "test-core-installer.ps1", "test_control_plane_guard.py",
                                           "test_control_plane_phase1b.py", "test_control_plane_phase1c.py",
-                                          "test_control_plane_phase1d.py", "test_control_plane_phase2.py", "test_doctor_bounded_repair.py"])
+                                          "test_control_plane_phase1d.py", "test_control_plane_phase2.py", "test_doctor_bounded_repair.py", "test_invalid_reference_repair.py"])
 
     def test_control_plane_hook_registration_selects_registration_and_upgrade_suites(self):
         plan = impact.select(["scripts/Register-MxAgileControlPlaneHook.ps1"])
         self.assertEqual(plan["unmapped"], [])
         self.assertEqual(plan["suites"], ["test-control-plane-hook-registration.ps1", "test-control-plane-upgrade-from-baseline.ps1", "test-core-installer.ps1",
-                                          "test_control_plane_phase1d.py", "test_doctor_bounded_repair.py"])
+                                          "test_control_plane_phase1d.py", "test_doctor_bounded_repair.py", "test_invalid_reference_repair.py"])
 
     def test_bounded_repair_paths_select_runtime_and_install_consumers(self):
         plan = impact.select(['experiments/control-plane/doctor_repair.py', 'tests/test_doctor_bounded_repair.py', 'tests/test-doctor-bounded-repair.ps1'])

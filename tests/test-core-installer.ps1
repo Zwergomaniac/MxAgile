@@ -146,8 +146,12 @@ function Test-GenericInstallation {
         Remove-Item -LiteralPath $foreignProjection
         Write-Host 'Projection pre-mutation guarantee PASSED.'
 
-        & pwsh -NoProfile -File $installerPath -ProjectRoot $projectRoot -IsUpdate:True
+        $updateOutput = @(& pwsh -NoProfile -File $installerPath -ProjectRoot $projectRoot -IsUpdate:True 2>&1)
         Assert-Condition ($LASTEXITCODE -eq 0) "Core update must reproduce the Fresh Install Mocketeer payload."
+        $updateText = $updateOutput -join "`n"
+        foreach ($line in $updateOutput) { Write-Host "$line" }
+        Assert-Condition ($updateText -match '\[NOT_APPLICABLE\] mxcli init --all-tools: UPDATE and mxcli integration already initialized') 'Attested idempotent update must report init as not applicable, not incomplete test coverage.'
+        Assert-Condition ($updateText -notmatch '(?m)^\s*\[SKIP\]' -and $updateText -notmatch 'Running mxcli init --all-tools') 'Completed idempotent update must not skip a required step or run init again.'
         foreach ($path in $mocketeerHashes.Keys) {
             Assert-Condition ((Get-FileHash -LiteralPath $path).Hash -eq $mocketeerHashes[$path]) "Fresh Install and Core update must reproduce identical Mocketeer bytes: $path"
         }

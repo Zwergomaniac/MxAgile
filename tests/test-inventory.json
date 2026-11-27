@@ -1,5 +1,35 @@
 [
   {
+    "File": "test-reference-revision-bindings.ps1",
+    "Tier": 1,
+    "FastGate": false,
+    "NetworkRequired": false,
+    "RealMxcliRequired": false,
+    "CreatesSubprocesses": false,
+    "FilesystemFixture": true,
+    "UsesGit": false,
+    "UsesSharedCache": false,
+    "UsesFixedTempPath": false,
+    "ModifiesGlobalState": false,
+    "ParallelSafe": false,
+    "Reason": "Coupled canonical Reference/ACTIVE_TARGET and legacy lifecycle reconciliation regression; no consumer mutation or native delegation acceptance."
+  },
+  {
+    "File": "test-execution-identity.ps1",
+    "Tier": 1,
+    "FastGate": true,
+    "NetworkRequired": false,
+    "RealMxcliRequired": false,
+    "CreatesSubprocesses": true,
+    "FilesystemFixture": true,
+    "UsesGit": false,
+    "UsesSharedCache": false,
+    "UsesFixedTempPath": false,
+    "ModifiesGlobalState": false,
+    "ParallelSafe": true,
+    "Reason": "Synthetic request-bound Main/Child/UNKNOWN identity, spoofing, shared-worktree and handback regression; native acceptance remains separate."
+  },
+  {
     "File": "test_lifecycle_reality_contracts.py", "Tier": 1, "FastGate": false,
     "NetworkRequired": false, "RealMxcliRequired": false, "CreatesSubprocesses": false,
     "FilesystemFixture": true, "UsesGit": false, "UsesSharedCache": false,

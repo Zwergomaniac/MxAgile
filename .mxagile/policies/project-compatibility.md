@@ -138,10 +138,11 @@ replacement semantics; a PreToolUse response alone does not attest the host's wr
 
 `DOCTOR_BLOCKED_BOUNDED_REPAIR_UNAVAILABLE` describes a missing recovery channel, not an
 incorrect Doctor block. Doctor remains authority. The canonical installed runner is
-`.mxagile\tools\control-plane\doctor_repair.py`; the older `repair-last-write --apply` is
-not a host-enforcement exception anymore. Its dry-run and diagnostic APIs remain read-only
-compatibility aids. This hardens the existing before-snapshot/candidate-fingerprint contract
-for multiple artifacts; it does not borrow or duplicate `HEAD_STALE` transition recovery.
+`.mxagile\tools\control-plane\doctor_repair.py`. `repair-last-write --apply` is a strict
+compatibility facade to this same attestable runner, never a legacy direct-write bypass.
+Unattested legacy snapshots remain inspection-only; a candidate file cannot extend repair
+scope. This hardens the existing before-snapshot/candidate-fingerprint contract for multiple
+artifacts; it does not borrow or duplicate `HEAD_STALE` transition recovery.
 
 When current host own-write evidence exists, the blocked guard surfaces
 `propose_bounded_repair` as recovery advice instead of a blanket `human_resolution`.
@@ -155,8 +156,10 @@ own writes retain the initial Mission snapshot, capture the most recent valid Be
 for this write's inverse diff, and require the preceding exact candidate. Earlier valid own
 work is preserved; recovery does not rewind the whole Mission.
 A denied candidate, absent snapshot, unavailable host Run, invalid Before state, foreign later
-edit, symlink/reparse point or hardlinked target cannot establish ownership. Newly created
-artifacts cannot be deleted through this recovery route. The agent cannot write the journal.
+edit, symlink/reparse point or hardlinked target cannot establish ownership. A new artifact
+may be reverted only when its Before was genuinely ABSENT, it was not HEAD-tracked, and its
+invalid creation bytes have exact host attestation. `REVERT_OWN_CREATED_FILE` removes only
+that own creation; it is not general canonical delete authority. The agent cannot write the journal.
 The registered native PostToolUse hook must additionally attest successful execution with
 its exact host `tool_use_id`, matching candidate bytes, unchanged identity and Mission binding.
 PreToolUse alone leaves PENDING_HOST_WRITE, never automatic repair authority. Failed calls,
@@ -175,6 +178,16 @@ Dependency Advisor transport metadata is not canonical repair authority; blockin
 Diagnostics remain fully included. No free-text approval, agent-provided replacement, filename guess, timestamp or
 text similarity establishes authority. Each selected path must have its own current blocking
 Doctor diagnostic and exact agent candidate. Extra unaffected paths fail closed.
+
+Public CLI inspection redacts snapshot payloads, credential fields, sensitive observations,
+URL credentials/tokens and private keys without changing the protected proposal or its hash.
+Doctor supports read-only `--diagnostic-id`, `--category` and `--blocking-only` selectors;
+filtering never clears the global compatibility block. Blocking text diagnostics include
+field, observed value, expected contract, authority, recovery and primary/cascading links.
+Only exact canonical interpreter/script/selector grammar is classified as a Doctor read;
+smoke/mutation flags, shadow scripts and injected interpreter execution are not read bypasses.
+The same pinned Doctor repair route is available through Bash, PowerShell and terminal
+adapters; new adapters do not inherit other update, commit or auxiliary recovery authority.
 
 | Recovery class | Current authorization boundary |
 |---|---|
@@ -373,12 +386,14 @@ plan can resume using recorded after-fingerprints; failures remain FAILED and co
 source edits are not overwritten. Equal-contract, unchanged-source COMPLETE retries are
 idempotent. `COMPLETE` proves this contract reconciliation, not delivery or evidence acceptance.
 
-`mockup_id` is upstream Design Contract identity; `mockup_name` identifies the SPA
-bundle directory. They are not aliases. Page Contract v2 requires `mockup_name`
-when `target_revision` is present; no bundle identity is inferred from `mockup_id`.
-The legacy template's unbound revision example was removed. Current producer
-instructions, canonical ACTIVE_TARGET and full revision/path validation remain
-authoritative; missing identity and reference drift are never guessed or repaired.
+`mockup_id` is upstream Design Contract identity; an explicitly declared `mockup_name`
+can identify a distinct SPA bundle namespace. Current Pages bind `mockup_id` plus
+`target_revision` against a compatible canonical ledger or archive manifest, without
+requiring an absent manifest `mockup_name`. Unambiguous legacy name-only bindings remain
+accepted; migration adds an observed canonical ID and preserves the legacy name. Mixed
+metadata must agree with the declared ID/namespace; contradictions fail before persistence.
+No bundle identity is invented from an ID, and binding does not prove ACTIVE_TARGET authority,
+Page identity evidence or delivery acceptance.
 
 ### Projection and Version Rules
 

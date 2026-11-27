@@ -135,7 +135,8 @@ class BlockedRealityTests(unittest.TestCase):
                 self.assertEqual(self.decide('Bash', {'command': command})['decision'], 'deny')
 
     def test_mxcli_help_syntax_and_doctor_are_reads_not_word_matches(self):
-        for command in ('mxcli help exec', 'mxcli syntax create-page', 'mxcli --version', 'mxcli lint', 'python project_compatibility.py doctor --format json', 'git status', 'git log -1'):
+        doctor = f'python "{self.root / ".mxagile/tools/project_compatibility.py"}" doctor --project-root "{self.root}" --format json'
+        for command in ('mxcli help exec', 'mxcli syntax create-page', 'mxcli --version', 'mxcli lint', doctor, 'git status', 'git log -1'):
             with self.subTest(command=command):
                 self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.READ)
         self.assertEqual(self.decide('Bash', {'command': 'mxcli exec changes.mdl'})['decision'], 'deny')
@@ -392,6 +393,8 @@ class AuxiliaryScopeTests(Phase1BFixture):
         self.assertFalse(target.exists())
         self.assertTrue(untouched.is_file())
         self.assertEqual(self.hook('Write', {'file_path': 'planning/tasks/TASK-001.yml'})['decision'], 'deny')
+
+
 
     def test_auxiliary_interrupt_requires_resync_without_completing_delivery(self):
         _, compatibility, request = self.request()
@@ -678,7 +681,8 @@ class EnforcementTests(Phase1BFixture):
     def test_normal_framework_command_is_not_recovery_authority(self):
         self.write(".mxagile/state/update-transaction.json", json.dumps({"state": "PARTIAL_UPDATE"}))
         self.assertEqual(self.hook("Bash", {"command": "pwsh ./mxagile-setup-company-layer.ps1 -ResumeUpdate"})["decision"], "deny")
-        self.assertEqual(self.hook('Bash', {'command': 'python project_compatibility.py doctor --format json'})['decision'], 'allow')
+        doctor = f'python "{self.root / ".mxagile/tools/project_compatibility.py"}" doctor --project-root "{self.root}" --format json'
+        self.assertEqual(self.hook('Bash', {'command': doctor})['decision'], 'allow')
         self.set_wave("implementing")
         self.assertEqual(self.hook("Write", {"file_path": "javascriptsource/a.js"})["decision"], "deny")
 
@@ -1031,7 +1035,7 @@ class CanonicalWriteRealityTests(unittest.TestCase):
         result = self.compat.prevalidate_canonical_write(self.root, self.relative, json.dumps(candidate).encode())
         self.assertFalse(result["valid"])
 
-    def test_authorized_invalid_result_can_be_rolled_back_but_not_later_changes(self):
+    def test_legacy_authorized_fingerprint_is_inspection_only_and_detects_later_changes(self):
         invalid = b"ID: DEC-058\nstatus: INVALID\n"
         self.compat.record_last_canonical_write(self.root, self.relative, "LIFECYCLE_WRITE", "RUN-fixture",
                                               self.compat.digest(invalid))
@@ -1045,12 +1049,10 @@ class CanonicalWriteRealityTests(unittest.TestCase):
             with self.assertRaises(self.compat.ResolutionFailure):
                 self.compat.last_canonical_write_repair_plan(self.root)
         self.target.write_bytes(invalid)
-        with mock.patch.dict(self.compat.os.environ, {"MXAGILE_RUN_ID": "RUN-fixture"}), \
-                mock.patch.object(build_project_status, "build_status", side_effect=[
-                {"compatibility": report}, {"compatibility": {"compatibility": "COMPATIBLE", "diagnostics": []}}]):
-            result = self.compat.apply_last_canonical_write_repair(self.root, plan_hash=plan["plan_hash"], run_id="RUN-fixture")
-        self.assertEqual(result["result"], "APPLIED")
-        self.assertEqual(self.target.read_bytes(), self.valid)
+        with mock.patch.dict(self.compat.os.environ, {"MXAGILE_RUN_ID": "RUN-fixture"}):
+            with self.assertRaises(self.compat.ResolutionFailure):
+                self.compat.apply_last_canonical_write_repair(self.root, plan_hash=plan["plan_hash"], run_id="RUN-fixture")
+        self.assertEqual(self.target.read_bytes(), invalid, 'Legacy fingerprint-only snapshots remain inspection-only')
 
     def test_bounded_candidate_repair_preserves_protected_before_values(self):
         invalid = b"ID: DEC-058\nstatus: INVALID\n"
