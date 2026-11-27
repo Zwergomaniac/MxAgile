@@ -2,6 +2,7 @@
 
 const $ = (selector) => document.querySelector(selector);
 const root = $("#view");
+$(".skip-link")?.addEventListener("click", (event) => { event.preventDefault(); $("#main-content").focus(); $("#main-content").scrollIntoView(); });
 const tabs = ["overview", "timeline", "waves", "requirements", "tasks", "verification", "pages", "findings", "decisions", "health"];
 let status = null;
 let loadInFlight = false;
@@ -60,6 +61,8 @@ function stateBadge(value, kind = "") {
   else if (["PROPOSED", "PARTIAL", "partial", "unknown", "UNKNOWN", "RESULT_UNKNOWN", "INTERRUPTED", "NEEDS_RECONCILIATION", "REASSESS_REQUIRED", "SUPERSEDED", "RETIRED", "FRAMEWORK_FOLLOWUP", "REFERENCE_RECONCILIATION_REQUIRED", "DIRTY_REFERENCE_UNRECONCILED", "NOT_RECORDED", "UNSUPPORTED", "DEGRADED", "RECONCILIATION_REQUIRED", "UNKNOWN_REQUIRES_RECONCILIATION"].includes(normalized)) tone = "warn";
   const badge = node("span", `state ${tone}`, normalized.replaceAll("_", " "));
   if (kind) badge.dataset.kind = kind;
+  const explanations = { PARTIAL: "Nur ein Teil der erforderlichen Prüfungen ist belegt. Kein vollständiger PASS.", STALE: "An einen älteren Zielstand gebunden; keine aktuelle Evidence.", NOT_VERIFIED: "Kein belastbarer Prüfabschluss vorhanden.", REPORTED_UNBOUND: "Ein Report behauptet ein Ergebnis, aber ein validiertes Evidence-Manifest fehlt.", UNKNOWN: "Die vorhandenen Quellen erlauben keine eindeutige Aussage.", NOT_RECORDED: "Kein entsprechender Nachweis erfasst; nicht gleichbedeutend mit fehlender Funktion.", SUPERSEDED: "Durch eine explizit neuere Authority ersetzt; nur historische Information.", PASS: "Nur für den ausgewiesenen Scope und die gebundene Revision gültig." };
+  if (explanations[normalized]) { badge.title = explanations[normalized]; badge.setAttribute("aria-label", `${badge.textContent}: ${explanations[normalized]}`); }
   return badge;
 }
 
@@ -187,11 +190,18 @@ function renderHeader() {
     : `${mission.id || "Mission"} · ${mission.status || obsLabel(mission)}`;
 
   const targets = status.project.active_targets.items;
+  const activeLedger = (status.project.revision_ledger?.items || []).filter((item) => item.active_target === true);
+  const productTargets = targets.filter((item) => item.authority_sources?.some((source) => source.source_type !== "ui_inventory"));
   const targetList = $("#target-list");
   clear(targetList);
-  $("#target-state").textContent = targets.length ? "ACTIVE TARGET AUTHORITY" : obsLabel(status.project.active_targets, "REFERENCE UNKNOWN");
-  if (!targets.length) targetList.append(node("div", "target-unknown", `${obsLabel(status.project.active_targets, "REFERENCE UNKNOWN")} · No canonical ACTIVE_TARGET reference available`));
-  else for (const target of targets) targetList.append(compactTargetCard(target));
+  $("#target-state").textContent = activeLedger.length > 1 ? "AUTHORITY CONFLICT" : activeLedger.length || productTargets.length ? "CURRENT PRODUCT AUTHORITY" : "PAGE REFERENCES · AUTHORITY UNKNOWN";
+  for (const revision of activeLedger) {
+    const card = node("article", "target-compact authority-summary"); card.append(node("strong", "", `${revision.revision_id} · ACTIVE_TARGET`), node("span", "muted", revision.artifact_path || revision.canonical_path)); targetList.append(card);
+  }
+  for (const target of productTargets) targetList.append(compactTargetCard(target));
+  const pageReferences = targets.filter((item) => !productTargets.includes(item));
+  if (pageReferences.length) { const details = node("details", "hub-sources"); details.append(node("summary", "", `${pageReferences.length} Page-Referenzen – nicht automatisch aktuelle Produkt-Authority`)); for (const target of pageReferences) details.append(compactTargetCard(target)); targetList.append(details); }
+  if (!targets.length && !activeLedger.length) targetList.append(node("div", "target-unknown", "Keine aktuelle Authority oder Page-Referenz erfasst."));
   for (const candidate of status.reconciliation?.external_reference_candidates || []) {
     const card = node("article", "target-card reference-candidate");
     const meta = node("div", "target-meta");
@@ -202,6 +212,45 @@ function renderHeader() {
     targetList.append(card);
   }
   renderProjectDrift();
+  void loadAuthorityDetails();
+}
+
+async function loadAuthorityDetails() {
+  const fingerprint = status.source_fingerprint;
+  let data = status.authority_metadata;
+  if (!data) {
+    try { data = await fetchJson("/api/authority"); } catch { return; }
+    if (status.source_fingerprint !== fingerprint) return;
+    status.authority_metadata = data;
+  }
+  const container = $("#target-list"); clear(container);
+  const authority = data.current_product_authority;
+  $("#target-state").textContent = authority.role || authority.state;
+  if (authority.items.length !== 1) container.append(node("p", "signal warn", "Keine eindeutige aktuelle Produkt-Authority. Historische Referenzen sind kein Ersatz."));
+  for (const target of authority.items) {
+    const card = node("article", "active-authority-card authority-summary");
+    card.append(node("strong", "", `${target.revision_id || target.mockup_name || "UNKNOWN"} · ${authority.role === "CONFLICTING_METADATA" ? "AUTHORITY CONFLICT" : "ACTIVE TARGET"}`), node("p", "mono", target.artifact_path || target.canonical_path || "Pfad nicht erfasst"));
+    const readiness = target.contract_readiness || {};
+    const facts = node("div", "authority-facts");
+    facts.append(node("p", "", `Contract Readiness: Intake ${readiness.intake_result || "UNKNOWN"} · Refinement ${readiness.refinement_status || "UNKNOWN"} · ${readiness.upstream_status || "Status nicht erfasst"}`), node("p", "", `Runtime Evidence (Ledger): ${target.runtime_evidence || "NOT_LOADED"} · Visual Evidence: ${target.visual_evidence || "NOT_LOADED"}`));
+    const coverage = data.binding_coverage;
+    facts.append(node("p", "", `Binding Coverage: ${coverage.current_revision_binding} aktuelle Revision-Bindings / ${coverage.inventory_records} Inventar-Einträge · ${coverage.legacy_page_reference} Legacy Page References · ${coverage.stale_binding} stale · ${coverage.blocked_binding} blockiert`), node("small", "muted", "Die Dimensionen überlappen: eine Legacy-Referenz kann gleichzeitig stale sein und ein blockiertes Current Binding haben. Das sind keine Runtime-/Visual-PASS-Zähler."));
+    if (target.binding_gate === "BINDING_BLOCKED_BY_CONTRACT_GAP") facts.append(node("p", "signal warn", "BINDING BLOCKED BY CONTRACT GAP · ACTIVE_TARGET ist festgelegt, aber der deklarierte Intake ist nicht vollständig. Keine aktuelle Page-Rebindung behaupten."));
+    if (readiness.partial_reason) facts.append(node("p", "muted", readiness.partial_reason));
+    card.append(facts, internalLink(`${data.binding_gaps.length} offene Binding Gaps prüfen`, "pages?binding=gap")); container.append(card);
+  }
+  const pageReferences = node("details", "hub-sources");
+  pageReferences.append(node("summary", "", "Page References zum aktuellen Artefakt – nicht automatisch Current Revision Bindings"));
+  const historical = node("details", "historical-references hub-sources");
+  historical.append(node("summary", "", "Historical / Superseded References – keine aktuelle Produkt-Authority"));
+  for (const reference of data.references) {
+    const card = compactTargetCard(reference);
+    card.append(node("span", "signal warn", reference.authority_role));
+    if (reference.identity_hash_state === "MISMATCH") card.append(node("small", "signal bad", "Revisionsmetadata erkannt, aber Artefakt-Hash weicht vom Ledger ab. Keine gültige aktuelle Binding-Evidence."));
+    (reference.authority_role === "PAGE_REFERENCE" ? pageReferences : historical).append(card);
+  }
+  if (data.references.some((reference) => reference.authority_role === "PAGE_REFERENCE")) container.append(pageReferences);
+  container.append(historical, node("p", "muted", data.semantics));
 }
 
 function renderProjectDrift() {
@@ -1067,11 +1116,14 @@ function renderView() {
   $("#tabs").hidden = isPortfolio;
   for (const button of document.querySelectorAll("[data-route]")) {
     const buttonRoute = button.dataset.route;
-    button.classList.toggle("active", buttonRoute === view || (view === "requirement" && buttonRoute === "requirements") || (["wave", "workpackage"].includes(view) && buttonRoute === "waves") || (view === "finding" && buttonRoute === "findings") || (["page", "gallery", "ui-pages"].includes(view) && buttonRoute === "pages") || (view === "decision" && buttonRoute === "decisions"));
+    const active = buttonRoute === view || (view === "requirement" && buttonRoute === "requirements") || (["wave", "workpackage"].includes(view) && buttonRoute === "waves") || (view === "finding" && buttonRoute === "findings") || (["page", "gallery", "ui-pages"].includes(view) && buttonRoute === "pages") || (view === "decision" && buttonRoute === "decisions");
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
   if (isPortfolio) renderPortfolio();
   else if (view === "overview") renderOverview();
   else if (view === "health") renderHealthView();
+  else if (view === "revisions") { root.append(sectionTitle("Revisionen & Authority", "Explizites ACTIVE_TARGET ≠ Page-Referenz ≠ letzter Prüfstand")); if (status.project.revision_ledger?.items?.length) renderRevisionLedger(root); else root.append(empty("Kein Revisionsregister erfasst. Keine Authority aus Dateinamen ableiten.")); }
   else if (view === "timeline") renderTimeline();
   else if (view === "activity") renderRunActivity();
   else if (view === "waves") renderWaves();
@@ -2001,7 +2053,19 @@ function pageSignals(preview, reports) {
   if (preview.implementation && preview.implementation.mismatch) { signals.push(["bad", "Absicht ≠ Fakt"]); score += 3; }
   if (preview.reference && preview.reference.availability !== "available") { signals.push(["bad", "Referenz fehlt"]); score += 3; }
   if (preview.html_source && preview.html_source.availability === "missing") { signals.push(["warn", "HTML-Quelle fehlt"]); score += 2; }
+  if (preview.has_defect) { signals.push(["bad", "offener Defekt"]); score += 8; }
+  if (preview.authority_conflicts?.items?.length || preview.implementation?.classification === "CONFLICTING_METADATA") { signals.push(["bad", "Contract / Identitätskonflikt"]); score += 8; }
+  if (preview.reference?.stale) { signals.push(["warn", "nicht am ACTIVE_TARGET"]); score += 4; }
+  if (preview.lifecycle === "INVENTORY_ONLY") { signals.push(["warn", "Implementation nicht zugeordnet"]); score += 4; }
+  if (preview.inventory_state === "MISSING_IN_INVENTORY") { signals.push(["warn", "ohne Inventar"]); score += 2; }
+  const dimensions = preview.evidence_status?.dimensions || {};
+  if (!dimensions.runtime) { signals.push(["muted", "Runtime-Nachweis fehlt"]); score += 1; }
+  if (!dimensions.visual) { signals.push(["muted", "Visual-Nachweis fehlt"]); score += 1; }
   return { signals, score };
+}
+
+function implementationLabel(classification) {
+  return { HTML_FIRST_DIRECT: "HTML-first · direkt", HTML_FIRST_VIA_SNIPPET: "HTML-first · über Snippet", HTML_FIRST_VIA_LAYOUT: "HTML-first · über Layout", HTML_FIRST_VIA_RENDER_BRIDGE: "HTML-first · Render-Bridge", HTML_FIRST_HYBRID: "Hybrid · HTML + Mendix", MENDIX_NATIVE: "Mendix-nativ · Modellbefund", UNKNOWN: "Implementation ungeklärt", CONFLICTING_METADATA: "Widersprüchliche Metadaten" }[classification] || classification;
 }
 
 function pageCard(preview) {
@@ -2012,9 +2076,9 @@ function pageCard(preview) {
   const link = internalLink(preview.title || preview.page_name || preview.page_id, `pages/${encodeURIComponent(preview.page_id)}`);
   link.className = "internal-link page-card-title";
   head.append(link);
-  const sourceKind = preview.html_source && preview.html_source.availability === "available" ? "HTML-Quelle vorhanden" : preview.implementation_mode === "HTML_FIRST" ? "HTML-first" : "Mendix";
+  const sourceKind = implementationLabel(preview.implementation?.classification || "UNKNOWN");
   head.append(node("span", "page-card-mode", sourceKind));
-  card.append(head, node("div", "page-card-id mono", `${preview.page_id}${preview.title && preview.page_name && preview.title !== preview.page_name ? ` · Mendix: ${preview.page_name}` : ""}`));
+  card.append(head, node("div", "page-card-id mono", `${preview.page_id}${preview.title && preview.page_name && preview.title !== preview.page_name ? ` · Mendix: ${preview.page_name}` : ""}`), node("small", "muted", `${preview.artifact_kind || "Page"} · ${preview.lifecycle || "Produktstatus ungeklärt"}`));
   const latest = reports[0];
   card.append(node("p", "page-card-parity", latest
     ? `Zuletzt geprüft ${germanDate(latest.verified_at)}${reports.length > 1 ? ` · ${reports.length} Reports` : ""}`
@@ -2048,6 +2112,7 @@ function renderParityOverview(container) {
 }
 
 async function renderPages() {
+  sessionStorage.setItem("mxagile-page-list", location.hash.slice(1) || "pages");
   const params = hashQuery();
   const parity = params.get("view") === "parity";
   root.append(sectionTitle("Pages & Parity", "Page als Einstieg: Soll, Ist, Parity und Evidenz an einer Stelle · read-only"));
@@ -2063,7 +2128,7 @@ async function renderPages() {
   container.append(node("p", "muted", "Pages werden geladen …"));
   let previews;
   try {
-    previews = await fetchJson("/api/page-previews");
+    previews = await fetchJson(params.get("load_evidence") === "1" ? "/api/page-previews?evidence=1" : "/api/page-previews");
   } catch {
     clear(container);
     container.append(node("p", "muted", "Pages nicht erreichbar."));
@@ -2072,26 +2137,89 @@ async function renderPages() {
   if (routeParts()[0] !== "pages" || routeParts()[1]) return;
   clear(container);
   const items = previews.items || [];
-  if (!items.length) return container.append(empty(previews.availability === "unavailable" ? "Kein UI-Inventar (planning/ui-inventory) vorhanden." : "Keine Pages im UI-Inventar."));
-  const cards = items.map(pageCard).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
-  const attention = cards.filter((entry) => entry.score > 0);
-  const calm = cards.filter((entry) => entry.score === 0);
-  if (attention.length) {
-    container.append(node("h3", "pages-group", `Zum Hinschauen (${attention.length})`));
-    const grid = node("div", "page-grid");
-    attention.forEach((entry) => grid.append(entry.card));
-    container.append(grid);
+  if (!items.length) return container.append(empty("Weder UI-Inventar noch exportierte Mendix-Pages verfügbar. Discovery ist nicht möglich; das bedeutet nicht, dass keine Implementation existiert."));
+  const authority = previews.current_authority || { items: [], state: "UNKNOWN" };
+  const authorityLine = node("div", "authority-summary");
+  authorityLine.append(node("strong", "", `Aktuelle Produkt-Authority: ${authority.items.map((item) => item.revision_id || item.mockup_name).join(" · ") || "nicht eindeutig erfasst"}`), node("p", "muted", "Page-Referenz und zuletzt geprüfte Revision sind getrennte Stände. Kein automatisches ‚neueste Datei gewinnt‘."));
+  container.append(authorityLine);
+  const count = (predicate) => items.filter(predicate).length;
+  const mode = (item) => item.implementation?.classification || "UNKNOWN";
+  const dims = (item) => item.evidence_status?.dimensions || {};
+  const metrics = node("div", "page-metrics");
+  const facts = [
+    ["Pages im Modell", count((item) => item.artifact_kind === "Page")], ["Snippets / Layouts", count((item) => ["Snippet", "Layout"].includes(item.artifact_kind))],
+    ["Inventar-Einträge", previews.discovery?.inventory_records ?? items.length], ["HTML-first", count((item) => mode(item).startsWith("HTML_FIRST") && mode(item) !== "HTML_FIRST_HYBRID")],
+    ["Hybrid", count((item) => mode(item) === "HTML_FIRST_HYBRID")], ["Nativ", count((item) => mode(item) === "MENDIX_NATIVE")], ["Ungeklärt", count((item) => ["UNKNOWN", "CONFLICTING_METADATA"].includes(mode(item)))],
+    ["Ohne Inventar", count((item) => item.inventory_state === "MISSING_IN_INVENTORY")], ["Nur im Inventar", count((item) => item.lifecycle === "INVENTORY_ONLY")],
+    ["Contract-Konflikt", count((item) => item.authority_conflicts?.items?.length || mode(item) === "CONFLICTING_METADATA")],
+    ["Runtime-Evidence fehlt", count((item) => dims(item).runtime === false)], ["Visual-Evidence fehlt", count((item) => dims(item).visual === false)], ["Evidence noch ungeprüft", count((item) => dims(item).runtime === null)],
+    ["Mit offenem Defekt", count((item) => item.has_defect)], ["Referenz veraltet", count((item) => item.reference?.stale)],
+  ];
+  for (const [label, value] of facts) { const metric = node("div", "page-metric"); metric.append(node("strong", "", value), node("span", "", label)); metrics.append(metric); }
+  container.append(metrics, node("p", "muted", "Zähler beziehen sich auf beobachtete Artefakte, nicht auf produktive Screens. Ohne belegten Lifecycle bleibt Produktivität ungeklärt. ‚Evidence fehlt‘ heißt: kein aktueller, gebundener PASS-Nachweis – nicht: die Funktion fehlt."));
+  const form = node("form", "page-filters");
+  form.setAttribute("aria-label", "Pages filtern");
+  form.addEventListener("submit", (event) => event.preventDefault());
+  const inputs = {};
+  const field = (key, label, options) => {
+    const wrapper = node("label", "page-filter"); wrapper.append(node("span", "", label));
+    const input = node(options ? "select" : "input"); input.name = key;
+    if (options) for (const [value, text] of options) { const option = node("option", "", text); option.value = value; input.append(option); }
+    else { input.type = "search"; input.placeholder = "Page, Screen-ID, Mendix-Artefakt, HTML / JS"; }
+    input.value = params.get(key) || (key === "scope" ? "focus" : "");
+    inputs[key] = input; wrapper.append(input); form.append(wrapper);
+    input.addEventListener(options ? "change" : "input", () => { const query = new URLSearchParams(); if (params.get("load_evidence") === "1") query.set("load_evidence", "1"); for (const [name, value] of Object.entries(inputs)) if (value.value) query.set(name, value.value); history.replaceState(null, "", `#pages?${query}`); sessionStorage.setItem("mxagile-page-list", location.hash.slice(1)); paint(); });
+  };
+  field("q", "Suche");
+  field("scope", "Inventar-Sicht", [["focus", "Registriert + HTML / Hybrid"], ["all", "Alle Modell-Artefakte"]]);
+  field("mode", "Implementation", [["", "Alle Typen"], ["html", "HTML-first"], ["hybrid", "Hybrid"], ["native", "Mendix-nativ"], ["unknown", "Ungeklärt / Konflikt"]]);
+  field("lifecycle", "Produktstatus", [["", "Alle Status"], ...["KANONISCHE_PRODUKTIVE_PAGE", "BACKUP", "SUPERSEDED", "SCAFFOLD", "UNREACHABLE", "UNKNOWN", "INVENTORY_ONLY"].map((value) => [value, value.replaceAll("_", " ")])]);
+  const revisions = [...new Set(items.flatMap((item) => [item.reference?.active_revision, item.reference?.inventory_revision]).filter(Boolean))];
+  field("revision", "Page-Revision", [["", "Alle Revisionen"], ...revisions.map((revision) => [revision, revision]), ["stale", "Nicht am ACTIVE_TARGET"], ["unknown", "Keine Revision gebunden"]]);
+  field("parity", "Parity", [["", "Alle Parity-Stände"], ...["PASS", "FAIL", "PARTIAL", "STALE", "NOT_VERIFIED", "NOT_LOADED"].map((value) => [value, value])]);
+  field("evidence", "Evidence-Bindung", [["", "Alle Nachweisstände"], ...["BOUND_CURRENT", "HISTORICAL", "REPORTED_UNBOUND", "NOT_RECORDED"].map((value) => [value, value.replaceAll("_", " ")])]);
+  for (const [key, label] of [["runtime", "Runtime geprüft"], ["visual", "Visual geprüft"], ["security", "Role / Security geprüft"]]) field(key, label, [["", "Alle"], ["yes", "Aktueller gebundener PASS"], ["no", "Nachweis fehlt"]]);
+  field("binding", "Aktuelle Page-Bindung", [["", "Alle"], ["gap", "Inventar ohne aktuelle Revisionbindung"], ["blocked", "Durch Contract-Gap blockiert"], ["current", "Explizite aktuelle Revision-Bindung"]]);
+  field("defect", "Defekt", [["", "Alle"], ["yes", "Mit offenem Defekt"]]);
+  field("inventory", "Registrierung", [["", "Alle"], ["missing", "Ohne Inventar"]]);
+  container.append(form);
+  if (items.some((item) => item.evidence_status?.state === "NOT_LOADED")) { const query = new URLSearchParams(params); query.set("load_evidence", "1"); container.append(internalLink("Gebundene Evidence-Metadaten prüfen (bedarfsgesteuert, kann länger dauern)", `pages?${query}`)); }
+  const result = node("div", "page-results"); result.setAttribute("aria-live", "polite"); container.append(result);
+  let shown = 48;
+  function paint() {
+    clear(result);
+    const values = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]));
+    const filtered = items.filter((item) => {
+      const classification = mode(item);
+      if (values.scope === "focus" && item.inventory_state === "MISSING_IN_INVENTORY" && !classification.startsWith("HTML_FIRST")) return false;
+      if (values.q && !JSON.stringify([item.page_id, item.page_name, item.title, item.implementation?.model_identity, item.implementation?.paths]).toLocaleLowerCase().includes(values.q.toLocaleLowerCase())) return false;
+      if (values.mode === "html" && (!classification.startsWith("HTML_FIRST") || classification === "HTML_FIRST_HYBRID")) return false;
+      if (values.mode === "hybrid" && classification !== "HTML_FIRST_HYBRID") return false;
+      if (values.mode === "native" && classification !== "MENDIX_NATIVE") return false;
+      if (values.mode === "unknown" && !["UNKNOWN", "CONFLICTING_METADATA"].includes(classification)) return false;
+      if (values.lifecycle && item.lifecycle !== values.lifecycle) return false;
+      if (values.revision === "stale" && !item.reference?.stale) return false;
+      if (values.revision === "unknown" && (item.reference?.active_revision || item.reference?.inventory_revision)) return false;
+      if (values.revision && !["stale", "unknown"].includes(values.revision) && ![item.reference?.active_revision, item.reference?.inventory_revision].includes(values.revision)) return false;
+      if (values.parity && item.parity_status !== values.parity) return false;
+      if (values.evidence && item.evidence_status?.state !== values.evidence) return false;
+      if (values.binding === "gap" && (item.inventory_state !== "REGISTERED" || item.current_binding === "CURRENT_REVISION_BINDING")) return false;
+      if (values.binding === "blocked" && item.current_binding !== "BINDING_BLOCKED_BY_CONTRACT_GAP") return false;
+      if (values.binding === "current" && item.current_binding !== "CURRENT_REVISION_BINDING") return false;
+      if (values.defect === "yes" && !item.has_defect) return false;
+      if (values.inventory === "missing" && item.inventory_state !== "MISSING_IN_INVENTORY") return false;
+      return ["runtime", "visual", "security"].every((key) => !values[key] || dims(item)[key] === (values[key] === "yes"));
+    });
+    result.append(node("p", "result-count", `${filtered.length} Treffer · ${items.length} beobachtete Artefakte gesamt`));
+    if (!filtered.length) { result.append(empty("Keine Treffer. Filter zurücksetzen oder auf alle Modell-Artefakte erweitern.")); return; }
+    const cards = filtered.map(pageCard).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+    const grid = node("div", "page-grid"); cards.slice(0, shown).forEach((entry) => grid.append(entry.card)); result.append(grid);
+    if (cards.length > shown) { const more = node("button", "target-open", `${cards.length - shown} weitere Artefakte anzeigen`); more.type = "button"; more.addEventListener("click", () => { shown += 48; paint(); }); result.append(more); }
   }
-  if (calm.length) {
-    const details = node("details", "pages-calm");
-    details.open = !attention.length;
-    details.append(node("summary", "", `Ohne auffällige Signale (${calm.length})`));
-    const grid = node("div", "page-grid");
-    calm.forEach((entry) => grid.append(entry.card));
-    details.append(grid);
-    container.append(details);
-  }
-  container.append(node("p", "muted", `${items.length} Pages · Signale sind Fakten aus der Projektion, keine Bewertung. Der Parity-Stand ist „berichtet“, solange keine Evidenz gebunden ist.`));
+  const reset = node("button", "target-open", "Filter zurücksetzen"); reset.type = "button"; reset.addEventListener("click", () => { for (const [key, input] of Object.entries(inputs)) input.value = key === "scope" ? "focus" : ""; history.replaceState(null, "", "#pages"); shown = 48; paint(); }); form.append(reset);
+  paint();
+  const diagnostics = node("details", "hub-sources"); diagnostics.append(node("summary", "", "Discovery-Grenzen und Datenquellen"), node("p", "muted", `Modell: ${previews.discovery?.model_state || "unbekannt"} · Quelle: mprcontents + explizite UI-Inventar- und Bridge-Referenzen. HTML im gemeinsamen Layout bedeutet nicht, dass die gesamte Page HTML-first ist.`));
+  for (const limitation of previews.discovery?.limitations || []) diagnostics.append(node("p", "muted", limitation)); container.append(diagnostics);
 }
 
 function lazyFrame(label, url) {
@@ -2130,21 +2258,16 @@ function hubTile(title, subtitle, stateText, tone) {
 function thumbGroup(group) {
   const wrapper = node("div", "thumb-group");
   const head = node("div", "thumb-head");
-  head.append(node("strong", "", group.label), node("small", "muted", `${group.total} Bild${group.total === 1 ? "" : "er"} · im Parity-Report erwähnt, nicht als Evidenz gebunden`));
+  const binding = group.bound ? "an Manifest gebunden – Prüfergebnis separat beachten" : "nur im Report erwähnt · KEINE gebundene Evidence";
+  head.append(node("strong", "", group.label), node("small", "muted", `${group.total} Bilder · ${binding}`), node("small", group.stale ? "signal warn" : "muted", `${group.revision || "Revision unbekannt"} · ${group.scenario || "Scenario unbekannt"} · Rolle: ${group.role || "unbekannt"} · State: ${group.state || "unbekannt"}${group.stale ? " · HISTORISCH / STALE" : ""}`));
   wrapper.append(head);
-  const strip = node("div", "thumb-strip");
-  for (const item of group.items.slice(0, 12)) {
-    const link = externalLink("", item.url, "thumb");
-    link.title = item.name;
-    const image = document.createElement("img");
-    image.loading = "lazy";
-    image.src = item.url;
-    image.alt = item.name;
-    link.append(image);
-    strip.append(link);
+  const imageLink = (item) => { const link = externalLink("", item.url, "thumb"); link.title = `${item.name} · ${binding}`; const image = node("img"); image.loading = "lazy"; image.src = item.url; image.alt = `${group.capture_class || "Bild ohne Evidence-Bindung"} · ${item.name}`; link.append(image); return link; };
+  const representative = node("div", "thumb-strip"); group.items.slice(0, 2).forEach((item) => representative.append(imageLink(item))); wrapper.append(representative);
+  if (group.items.length > 2) {
+    const details = node("details", "thumb-more"); details.append(node("summary", "", `${group.items.length - 2} weitere Bilder einblenden`));
+    details.addEventListener("toggle", () => { if (details.open && !details.querySelector(".thumb-strip")) { const strip = node("div", "thumb-strip"); group.items.slice(2).forEach((item) => strip.append(imageLink(item))); details.append(strip); } }); wrapper.append(details);
   }
-  wrapper.append(strip);
-  if (group.total > 12) wrapper.append(node("small", "muted", `+${group.total - 12} weitere im Ordner ${group.path}`));
+  if (group.total > group.items.length) wrapper.append(node("small", "muted", `${group.total - group.items.length} weitere Bilder außerhalb der begrenzten Projektion · ${group.path}`));
   return wrapper;
 }
 
@@ -2153,7 +2276,7 @@ function reportCard(report, open) {
   details.open = open;
   const summary = node("summary", "");
   summary.append(node("strong", "", `${report.reported_result || "—"} · ${germanDate(report.verified_at)}`),
-    node("span", "hub-report-state", ` ${parityStateLabel(report.state)}`), node("small", "muted", `  ${report.scenario_id || ""}`));
+    node("span", "hub-report-state", ` ${parityStateLabel(report.state)}${report.stale ? " · STALE / historischer Report" : ""}`), node("small", "muted", `  ${report.scenario_id || ""}`));
   details.append(summary);
   const facts = node("div", "hub-facts");
   const add = (label, value) => {
@@ -2194,7 +2317,8 @@ function hubSection(title, hint) {
 }
 
 async function renderPageHub(pageId) {
-  root.append(internalLink("← Pages & Parity", "pages"));
+  const previous = sessionStorage.getItem("mxagile-page-list") || "pages";
+  root.append(internalLink("← Pages & Parity · zurück zu den Filtern", /^pages(?:\?|$)/.test(previous) ? previous : "pages"));
   const hub = node("div", "page-hub");
   root.append(hub);
   hub.append(node("p", "muted", "Page wird geladen …"));
@@ -2211,11 +2335,35 @@ async function renderPageHub(pageId) {
 
   const header = node("header", "hub-header");
   header.append(node("div", "eyebrow", `PAGE · ${data.page_id}`), node("h2", "", data.title || data.page_name));
-  const mode = data.implementation.mode === "HTML_FIRST" ? "HTML-first" : data.implementation.mode === "MENDIX_NATIVE" ? "Mendix-nativ" : "Modus unbekannt";
-  const htmlState = data.visuals.design_preview.availability === "available" ? "HTML-Quelle registriert" : data.visuals.design_preview.availability === "missing" ? "registrierter HTML-Pfad fehlt" : "keine HTML-Quelle im UI-Inventar registriert";
-  header.append(node("div", "hub-modeline", `Einstellung: ${mode} · ${htmlState} · Mendix-Seite: ${data.page_name}`));
+  const mode = implementationLabel(data.implementation.classification || "UNKNOWN");
+  header.append(node("div", "hub-modeline", `${mode} · Inventar-/Modellbezeichnung: ${data.page_name} · Evidence: ${data.implementation.confidence || "unbekannt"}`));
   if (data.purpose) header.append(node("p", "hub-purpose muted", data.purpose.length > 260 ? `${data.purpose.slice(0, 260)} …` : data.purpose));
   hub.append(header);
+  if (data.summary) {
+    const summary = hubSection("Prüfstand & nächste Aktion", "Summary → Details → Rohdaten");
+    summary.append(node("p", "recommended-action", data.summary.recommended_next_action));
+    const facts = node("dl", "hub-summary-facts");
+    const dims = data.summary.evidence_dimensions || {};
+    const values = [["Implementation", mode], ["Product authority", data.summary.current_active_target.items.map((item) => item.revision_id || item.mockup_name).join(" · ") || "UNKNOWN"], ["Current page binding", data.summary.current_binding || "NOT_RECORDED"], ["Page reference revision", data.summary.reference_revision || "Nicht explizit gebunden"], ["Last verified against", data.summary.last_verified_against || "Kein Prüfziel erfasst"], ["Static evidence", data.summary.static_evidence + " · kein Runtime-PASS"], ...["runtime", "visual", "behavior", "security"].map((key) => [`${key} evidence`, dims[key] ? "Aktueller gebundener PASS im ausgewiesenen Scope" : "Kein aktueller gebundener PASS-Nachweis"]), ["Open gaps / stale reports", `${data.summary.open_gaps} / ${data.summary.stale_reports}`], ["Produktstatus / Inventar", `${data.summary.lifecycle} / ${data.summary.inventory_state}`]];
+    for (const [label, value] of values) { const fact = node("div", "hub-fact"); fact.append(node("dt", "cw-label", label), node("dd", "", value)); facts.append(fact); }
+    summary.append(facts);
+    if (data.summary.current_binding === "BINDING_BLOCKED_BY_CONTRACT_GAP") summary.append(node("p", "signal warn", "Aktuelle Page-Bindung blockiert: der Revision-Intake meldet einen Contract-Gap. Historische Referenzen bleiben sichtbar, gelten aber nicht als aktueller Soll-/Evidence-Nachweis."));
+    hub.append(summary);
+  }
+  const discovery = hubSection("Implementation Discovery", "Explizite Modell- und Assetpfade; kein Matching per Textähnlichkeit");
+  const identity = data.implementation.model_identity || {};
+  discovery.append(node("p", "muted", `${identity.kind || "Identität ungeklärt"} · ${identity.resolved || identity.requested || data.page_name} · ${identity.source_path || "kein eindeutiges Modell-Mapping"}`));
+  for (const path of data.implementation.paths || []) {
+    const details = node("details", "discovery-path"); details.append(node("summary", "", `${path.availability} · ${path.html_source}`));
+    const steps = node("ol", "discovery-steps"); for (const step of path.steps) { const entry = node("li", ""); entry.append(node("strong", "", `${step.relation}: ${step.reference}`), node("small", "muted", `${step.source_path || "Inventar"}:${step.pointer}`)); steps.append(entry); } details.append(steps); discovery.append(details);
+  }
+  for (const gap of data.implementation.gaps || []) discovery.append(node("p", "signal warn", gap));
+  if (data.summary?.lifecycle === "INVENTORY_ONLY") discovery.append(internalLink("Ungebundene HTML-first-Snippets im Modell ansehen (keine automatische Zuordnung)", "pages?scope=all&mode=html&inventory=missing"));
+  if (data.unmapped_implementations?.length) {
+    const unmapped = node("details", "discovery-path"); unmapped.append(node("summary", "", `${data.unmapped_implementations.length} separat belegte HTML-/Hybrid-Snippets und Layouts · noch NICHT diesem Alias zugeordnet`), node("p", "muted", "Diese Implementierungen sind real vorhanden. Ohne explizite Identity-Bindung wäre ihre Zuordnung zu dieser Inventar-Page eine Vermutung. Jeder Link öffnet den eigenständigen Modellbefund."));
+    for (const item of data.unmapped_implementations) { const section = node("details", "discovery-path"); section.append(node("summary", "", `${item.name} · ${implementationLabel(item.classification)}`), internalLink("Modell-Implementation öffnen", `pages/${item.page_id}`)); for (const path of item.paths) { section.append(node("p", "mono", path.steps.map((step) => step.reference).join(" → "))); for (const dependency of path.dependencies || []) section.append(node("small", "muted", `${dependency.kind}: ${dependency.canonical_path} · ${dependency.availability}`)); } unmapped.append(section); } discovery.append(unmapped);
+  }
+  hub.append(discovery);
 
   const strip = node("div", "hub-attention");
   if (data.attention.length) for (const item of data.attention) strip.append(node("span", "signal warn", item.text));
@@ -2225,7 +2373,7 @@ async function renderPageHub(pageId) {
   // Soll und Ist side by side: what it should look like, the implementation source, what was captured.
   const tiles = node("div", "hub-tiles");
   const reference = data.visuals.reference;
-  const referenceTile = hubTile("SOLL · REFERENZ", reference.path ? pathLabel(reference.path) : null, reference.availability === "available" ? "vorhanden" : "nicht auffindbar", reference.availability === "available" ? "good" : "bad");
+  const referenceTile = hubTile("PAGE REFERENCE · NICHT AUTOMATISCH AKTUELLES SOLL", reference.path ? pathLabel(reference.path) : null, reference.stale ? "HISTORISCH / STALE" : reference.availability === "available" ? "vorhanden" : "nicht auffindbar", reference.stale ? "warn" : reference.availability === "available" ? "good" : "bad");
   if (reference.availability === "available") {
     referenceTile.append(externalLink("Mockup öffnen ↗", reference.url, "target-open"), lazyFrame("Vorschau einblenden", reference.url));
   }
@@ -2233,15 +2381,17 @@ async function renderPageHub(pageId) {
     referenceTile.append(node("small", "hub-tile-sub", `AKTIV ${reference.active_revision} · INVENTAR ${reference.inventory_revision || "UNKNOWN"}`));
   }
   const design = data.visuals.design_preview;
-  const designLabel = design.fragment ? "RAW HTML FRAGMENT PREVIEW" : "HTML DOCUMENT SOURCE PREVIEW";
+  const designLabel = (design.preview_class || (design.fragment ? "RAW_FRAGMENT_PREVIEW" : "HTML_DOCUMENT_SOURCE_PREVIEW")).replaceAll("_", " ");
   const designTile = hubTile("UMSETZUNG · HTML-QUELLE", design.path ? pathLabel(design.path) : null,
     design.availability === "available" ? "vorhanden" : design.availability === "missing" ? "fehlt" : "nicht konfiguriert",
     design.availability === "available" ? "good" : design.availability === "missing" ? "bad" : "muted");
   if (design.availability === "available") {
     designTile.append(node("small", "preview-class", designLabel), externalLink("HTML source preview öffnen ↗", design.preview_url, "target-open"), externalLink("Quelle ↗", design.source_url, "source-link"), lazyFrame("Vorschau einblenden", design.preview_url));
-    designTile.append(node("p", "muted", design.fragment
-      ? "Fragmentvorschau ohne Mendix-Host-/Runtime-Kontext; Scripts sind deaktiviert. Nicht appgetreu, keine Parity-Evidenz."
+    designTile.append(node("p", "muted", design.preview_class === "COMPOSED_DESIGN_PREVIEW"
+      ? "Explizites Bridge-CSS und Host-Container werden zusammengesetzt. JS-generierte Inhalte und Runtime-Daten bleiben absichtlich aus; kein appgetreuer Runtime-Screenshot."
+      : design.fragment ? "RAW FRAGMENT: Ohne explizit gebundenes CSS / Layout ist dies keine vollständige Design-Vorschau. Runtime-Captures sind die bessere visuelle Quelle."
       : "Quellvorschau ohne Script-Ausführung; nicht gleichbedeutend mit einer laufenden Mendix-Page."));
+    for (const limitation of design.limitations || []) designTile.append(node("small", "preview-limitation", limitation));
     for (const dependency of design.dependencies || []) {
       const row = node("div", "preview-dependency");
       const label = `${dependency.kind === "stylesheet" ? "CSS" : "JS"} · ${pathLabel(dependency.canonical_path || dependency.reference)}`;
@@ -2261,8 +2411,19 @@ async function renderPageHub(pageId) {
     captures.bound_runs.length ? "Evidenz-gebunden" : captureCount ? `${captureCount} im Report erwähnt` : "nicht erfasst",
     captures.bound_runs.length ? "good" : captureCount ? "warn" : "muted");
   if (!captureCount && !captures.bound_runs.length) runtimeTile.append(node("p", "muted", "Keine Screenshots sind mit dieser Page verknüpft oder in einem Report erwähnt."));
-  for (const group of captures.reported.slice(0, 2)) runtimeTile.append(thumbGroup(group));
-  if (captures.reported.length > 2) runtimeTile.append(node("small", "muted", `+${captures.reported.length - 2} weitere Capture-Ordner in den technischen Quellen`));
+  for (const run of captures.bound_runs) {
+    const groups = new Map();
+    for (const capture of run.captures || []) {
+      const key = JSON.stringify([capture.side, capture.role, capture.data_state, capture.scenario_id]);
+      if (!groups.has(key)) groups.set(key, { label: capture.side === "mockup" ? "MOCKUP_REFERENCE_PREVIEW" : "MENDIX_RUNTIME_CAPTURE", bound: true, stale: Boolean(run.historical), revision: run.revision || "Gebundene Revision: siehe Manifest", scenario: capture.scenario_id || run.scenario_id, role: capture.role, state: capture.data_state, capture_class: capture.side === "mockup" ? "MOCKUP_REFERENCE_PREVIEW" : "MENDIX_RUNTIME_CAPTURE", items: [], total: 0 });
+      const group = groups.get(key); group.items.push({ name: capture.capture_id, url: safePathUrl("/capture", capture.screenshot_path) }); group.total += 1;
+    }
+    for (const group of groups.values()) runtimeTile.append(thumbGroup(group));
+  }
+  if (captures.reported.length) {
+    const historical = node("details", "reported-gallery"); historical.append(node("summary", "", `${captureCount} Bilder aus Reports – ungebunden, nur Recherche / Historie`));
+    for (const group of captures.reported) historical.append(thumbGroup(group)); runtimeTile.append(historical);
+  }
   tiles.append(referenceTile, designTile, runtimeTile);
   hub.append(tiles);
 
@@ -2289,14 +2450,16 @@ async function renderPageHub(pageId) {
   line("Findings", data.context.findings.length ? linkList(data.context.findings, "finding", (item) => item.id) : node("span", "muted", "keine verknüpft"));
   line("Tasks", node("span", "muted", data.context.tasks.note));
   const authority = data.authority.active_targets.map((target) => `${target.revision_id || target.mockup_name || pathLabel(target.canonical_path)}`).concat(data.authority.revision_ledger.map((item) => `${item.revision_id}${item.active_target ? " (aktiv)" : ""}`));
-  line("Design Authority", node("span", authority.length ? "" : "muted", authority.length ? [...new Set(authority)].join(" · ") : "keine aktive Referenz an diese Page gebunden"));
+  const authorityRegister = node("details", "hub-sources"); authorityRegister.append(node("summary", "", "Referenz- und Revisionsregister · keine gleichwertigen Produkt-Authorities"), node("p", "muted", authority.length ? [...new Set(authority)].join(" · ") : "Kein Register erfasst"));
+  line("Historische Quellen", authorityRegister);
   context.append(contextRows);
   hub.append(context);
 
   const sources = node("details", "hub-sources");
   sources.append(node("summary", "", "Technische Quellen"));
   const sourceList = node("div", "hub-links");
-  sourceList.append(externalLink("UI-Inventar ↗", data.sources.inventory_url, "source-link"));
+  if (data.sources.inventory_url) sourceList.append(externalLink("UI-Inventar-Diagnostik ↗", data.sources.inventory_url, "source-link"));
+  else sourceList.append(node("span", "muted", `Kein Inventar-Eintrag · Modell: ${data.sources.model || data.implementation.model_identity?.source_path || "unbekannt"}`));
   data.parity.reports.forEach((report) => sourceList.append(externalLink(`${report.scenario_id || "Report"} ↗`, report.source_url, "source-link")));
   captures.documents.forEach((doc) => sourceList.append(externalLink(`${doc.name} ↗`, doc.url, "source-link")));
   captures.reported.forEach((group) => sourceList.append(node("small", "muted mono", `${group.path} (${group.total})`)));
@@ -2345,10 +2508,9 @@ function compactTargetCard(target) {
   const main = node("div", "target-compact-main");
   main.append(node("strong", "", title));
   const pages = (target.screen_ids || []).length;
-  main.append(node("span", "muted", `${target.revision_id || "ohne Revision"} · ${pages} Page${pages === 1 ? "" : "s"} gebunden`));
-  // Fingerprints and authority-source lists are technical detail: on hover, not on the Overview.
+  main.append(node("span", "muted", `${target.revision_id || "Revision nicht eindeutig aufgelöst"} · ${pages} Page-Referenz${pages === 1 ? "" : "en"} · kein Nachweis aktueller Revision-Bindings`));
   const fingerprint = target.bundle_hash || target.content_hash || target.source_fingerprint;
-  withTip(main, `Referenz-ID: ${target.reference_id || "unbekannt"}\nFingerprint: ${fingerprint || "unbekannt"}\nAutorität: ${target.authoritative_state || "unbekannt"}\nQuellen: ${(target.authority_sources || []).map((source) => `${source.source_type} · ${pathLabel(source.canonical_path)}`).join(", ") || "unbekannt"}`);
+  withTip(main, `Referenz-ID: ${target.reference_id || "unbekannt"}\nFingerprint: ${fingerprint || "unbekannt"}\nRolle: ${target.authority_role || "PAGE_REFERENCE"}\nQuellen: ${(target.authority_sources || []).map((source) => `${source.source_type} · ${pathLabel(source.canonical_path)}`).join(", ") || "unbekannt"}`);
   card.append(main);
   if (target.availability === "available" && target.canonical_path) card.append(externalLink("Mockup öffnen ↗", safePathUrl("/reference", target.canonical_path), "target-open"));
   else card.append(node("span", "signal warn", "Referenz nicht auffindbar"));

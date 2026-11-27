@@ -10,6 +10,7 @@ import os
 import posixpath
 import re
 import subprocess
+import struct
 import sys
 import tempfile
 import threading
@@ -756,20 +757,17 @@ def resolve_source_file(project_root: Path, status: dict, requested_path: str) -
 def load_page_inventory(project_root: Path, page_id: str) -> dict | None:
     if not isinstance(page_id, str) or not re.fullmatch(r"PAGE-[A-Z0-9][A-Z0-9_-]*", page_id):
         return None
-    inventory_root = _no_symlink_components(project_root, "planning/ui-inventory")
-    if inventory_root is None or not inventory_root.is_dir():
+    records, model = observed_page_records(project_root)
+    matches = [page for page in records if page["page_id"] == page_id]
+    if len(matches) != 1:
         return None
-    matches = []
-    for path in sorted(inventory_root.glob("*.yaml"), key=lambda item: item.name.casefold()):
-        if path.is_symlink():
-            continue
-        try:
-            page = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError):
-            continue
-        if isinstance(page, dict) and page.get("page_id") == page_id:
-            matches.append(page)
-    return matches[0] if len(matches) == 1 else None
+    page = matches[0]
+    if not page.get("html_source"):
+        discovery = implementation_discovery(project_root, page, model)
+        sources = [item["html_source"] for item in discovery["paths"] if item["availability"] == "available"]
+        if sources:
+            page = {**page, "html_source": sources[0]}
+    return page
 
 
 def _html_source_location(project_root: Path, page: dict) -> tuple[str, str] | None:
@@ -882,11 +880,368 @@ def _design_preview_file_for(project_root: Path, page: dict) -> Path | None:
     return candidate if PurePosixPath(location[0]).suffix.lower() in PREVIEW_EXTENSIONS else None
 
 
-def build_page_previews(project_root: Path, status: dict, only_page_id: str | None = None) -> dict:
-    inventory_root = _no_symlink_components(project_root, "planning/ui-inventory")
-    if inventory_root is None or not inventory_root.is_dir():
-        return {"availability": "unavailable", "items": []}
+_MODEL_DISCOVERY_CACHE: dict[str, tuple[tuple, dict]] = {}
+_BRIDGE_ASSET_CACHE: dict[str, tuple[tuple, list[str], list[dict]]] = {}
 
+
+def _asset_signature(project_root: Path, paths: list[str]) -> tuple:
+    result = []
+    for relative in paths:
+        file = _no_symlink_components(project_root, relative)
+        try:
+            stat = file.stat() if file else None
+            result.append((relative, stat.st_size, stat.st_mtime_ns) if stat else (relative, None))
+        except OSError:
+            result.append((relative, None))
+    return tuple(result)
+
+
+def _bson_plain(node):
+    if node[0] == "doc":
+        return {key: _bson_plain(value) for key, value in node[1]}
+    if node[0] == "arr":
+        return [_bson_plain(value) for value in node[1]]
+    return node[1] if len(node) > 1 else None
+
+
+def _walk_model(value, pointer=""):
+    if isinstance(value, dict):
+        yield pointer, value
+        for key, child in value.items():
+            yield from _walk_model(child, f"{pointer}/{key}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _walk_model(child, f"{pointer}/{index}")
+
+
+def discover_page_implementations(project_root: Path) -> dict:
+    """Observed model identities and explicit call edges only; never title/file similarity.
+
+    Exported BSON units can be incomplete. Unique exact local names resolve qualified calls;
+    ambiguous names and unresolved edges remain gaps, never evidence of native implementation.
+    No mxcli invocation, project write, JS execution or inferred lifecycle promotion occurs here.
+    """
+    from mendix_merge_preflight import peek, parse_unit
+
+    folder = _no_symlink_components(project_root, "mprcontents")
+    if folder is None or not folder.is_dir():
+        return {"availability": "unavailable", "documents": [], "limitations": ["Kein exportiertes Mendix-Modell (mprcontents)."]}
+    files = []
+    for directory, subdirectories, filenames in os.walk(folder, followlinks=False):
+        subdirectories[:] = [name for name in subdirectories if not (Path(directory) / name).is_symlink() and not getattr(Path(directory) / name, "is_junction", lambda: False)()]
+        for name in filenames:
+            path = Path(directory) / name
+            if name.endswith(".mxunit") and not path.is_symlink():
+                files.append(path)
+    signature = tuple((str(path), path.stat().st_size, path.stat().st_mtime_ns) for path in sorted(files))
+    key = str(project_root.resolve())
+    cached = _MODEL_DISCOVERY_CACHE.get(key)
+    if cached and cached[0] == signature:
+        return cached[1]
+    documents, limitations = [], []
+    for path in files:
+        try:
+            if path.stat().st_size > MAX_SOURCE_BYTES:
+                raise ValueError("unit too large")
+            raw = path.read_bytes()
+            identity = peek(raw)
+            kind = identity.get("$Type", "")
+            if kind not in ("Forms$Page", "Pages$Page", "Forms$Layout", "Pages$Layout", "Forms$Snippet", "Pages$Snippet", "Microflows$Nanoflow", "Microflows$Microflow", "JavaScriptActions$JavaScriptAction"):
+                continue
+            # Server microflows cannot execute JavaScript Actions. Their identity is sufficient
+            # for this client-render graph; decoding all server activities dominates large exports.
+            record = _bson_plain(parse_unit(raw)) if kind.startswith(("Forms$", "Pages$")) or kind == "Microflows$Nanoflow" else {"$Type": kind, "Name": identity.get("Name")}
+            if not isinstance(record.get("Name"), str) or not record["Name"]:
+                raise ValueError("missing model identity")
+            documents.append({"name": record.get("Name"), "kind": kind.split("$")[-1], "path": path.relative_to(project_root).as_posix(), "record": record, "edges": []})
+        except (OSError, ValueError, IndexError, RecursionError, struct.error) as exc:
+            limitations.append(f"{path.relative_to(project_root).as_posix()}: {type(exc).__name__}")
+    names: dict[str, list[dict]] = {}
+    for document in documents:
+        if isinstance(document["name"], str):
+            names.setdefault(document["name"], []).append(document)
+    reference_keys = {"Nanoflow": "nanoflow", "Microflow": "microflow", "JavaScriptAction": "render_bridge"}
+    for document in documents:
+        for pointer, element in _walk_model(document["record"]):
+            kind = element.get("$Type", "")
+            references = dict(reference_keys)
+            if kind.endswith("LayoutCall"):
+                references["Form"] = "layout"
+                references["Layout"] = "layout"
+            elif kind.endswith("SnippetCall"):
+                references["Form"] = "snippet"
+                references["Snippet"] = "snippet"
+            for field, relation in references.items():
+                ref = element.get(field)
+                if not isinstance(ref, str) or not ref:
+                    continue
+                matches = names.get(ref.rsplit(".", 1)[-1], [])
+                target = matches[0] if len(matches) == 1 else None
+                edge = {"relation": relation, "reference": ref, "source_path": document["path"], "pointer": f"{pointer}/{field}", "target": target}
+                if not any(existing["reference"] == ref and existing["relation"] == relation for existing in document["edges"]):
+                    document["edges"].append(edge)
+                if target:
+                    target.setdefault("qualified_names", set()).add(ref)
+    for document in documents:
+        document["qualified_names"] = sorted(document.get("qualified_names", set()))
+    result = {"availability": "partial" if limitations else "available", "documents": documents, "limitations": limitations}
+    _MODEL_DISCOVERY_CACHE[key] = (signature, result)
+    return result
+
+
+def _literal_ui_manifest(text: str) -> dict | None:
+    """Read data literals only, excluding declarations inside comments/strings; never execute JS."""
+    import ast
+    token = re.compile(r'''(?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(?P<comment>//[^\n]*|/\*.*?\*/)|(?P<declaration>\b(?:const|let|var)\s+UI\s*=\s*\{)|(?P<brace>[{}])''', re.S)
+    declaration = next((match for match in token.finditer(text) if match.lastgroup == "declaration" and not text[text.rfind("\n", 0, match.start()) + 1:match.start()].strip()), None)
+    if declaration is None:
+        return None
+    depth, end = 1, None
+    for match in token.finditer(text, declaration.end()):
+        if match.lastgroup == "brace":
+            depth += 1 if match.group() == "{" else -1
+            if depth == 0:
+                end = match.end()
+                break
+    if end is None or end - declaration.end() > 128 * 1024:
+        return None
+    body = text[declaration.end() - 1:end]
+    literals = re.compile(r'''("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(//[^\n]*|/\*.*?\*/)|(\b[A-Za-z_]\w*\b(?=\s*:))|(\b(?:true|false|null)\b)''', re.S)
+    def normalize(match):
+        if match.group(1):
+            return match.group(1)
+        if match.group(2):
+            return " "
+        if match.group(3):
+            return repr(match.group(3))
+        return {"true": "True", "false": "False", "null": "None"}[match.group(4)]
+    try:
+        value = ast.literal_eval(literals.sub(normalize, body))
+    except (ValueError, SyntaxError, TypeError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _bridge_assets(project_root: Path, qualified_name: str) -> list[dict]:
+    """Recognize a literal asset manifest, not comments, filenames or arbitrary JS evaluation."""
+    if not re.fullmatch(r"[A-Za-z_][\w]*\.[A-Za-z_][\w]*", qualified_name):
+        return []
+    module, action = qualified_name.split(".")
+    relative = f"javascriptsource/{module.lower()}/actions/{action}.js"
+    source = _no_symlink_components(project_root, relative)
+    if source is None or not source.is_file() or source.stat().st_size > MAX_SOURCE_BYTES:
+        return []
+    cache_key = str(source)
+    cached = _BRIDGE_ASSET_CACHE.get(cache_key)
+    if cached and cached[0] == _asset_signature(project_root, cached[1]):
+        return cached[2]
+    observed_paths = [relative]
+    text = source.read_text(encoding="utf-8", errors="replace")
+    manifest = _literal_ui_manifest(text)
+    if manifest is None or not isinstance(manifest.get("roots"), list) or not isinstance(manifest.get("html"), str):
+        return []
+    if not all(isinstance(root, str) for root in manifest["roots"]):
+        return []
+    result = []
+    for root in manifest["roots"]:
+        prefix = f"/{module.lower()}/"
+        local = root[len(prefix):] if root.startswith(prefix) else root.lstrip("/")
+        feature = f"themesource/{module.lower()}/public/{local.rstrip('/')}"
+        canonical = canonical_url_path(feature + "/" + manifest["html"])
+        if canonical is None:
+            continue
+        observed_paths.append(canonical)
+        asset = _no_symlink_components(project_root, canonical)
+        if asset is None or not asset.is_file():
+            continue
+        deps = []
+        css, scripts = manifest.get("css"), manifest.get("scripts")
+        declared_dependencies = [("stylesheet", css)] if isinstance(css, str) else []
+        if isinstance(scripts, list):
+            declared_dependencies.extend(("javascript", name) for name in scripts if isinstance(name, str))
+        for kind, filename in declared_dependencies:
+            candidate = canonical_url_path(feature + "/" + filename)
+            if candidate:
+                observed_paths.append(candidate)
+            file = _no_symlink_components(project_root, candidate) if candidate else None
+            deps.append({"kind": kind, "reference": filename, "canonical_path": candidate, "availability": "available" if file and file.is_file() else "missing", "preview_behavior": "blocked" if kind == "javascript" else "loaded_if_available", "source": relative})
+        host = re.fullmatch(r"\.([\w-]+)", manifest["host"]) if isinstance(manifest.get("host"), str) else None
+        if not any(item["html_source"] == canonical for item in result):
+            result.append({"html_source": canonical, "bridge_source": relative, "dependencies": deps, "host_class": host.group(1) if host else None})
+    _BRIDGE_ASSET_CACHE[cache_key] = (_asset_signature(project_root, observed_paths), observed_paths, result)
+    return result
+
+
+def implementation_discovery(project_root: Path, page: dict, model: dict, asset_cache: dict | None = None) -> dict:
+    asset_cache = {} if asset_cache is None else asset_cache
+    documents = model["documents"]
+    identity = page.get("mendix_page") or page.get("page_name")
+    matches = [doc for doc in documents if doc["path"] == page.get("_model_path")] if page.get("_model_path") else [doc for doc in documents if identity in [doc["name"], *doc.get("qualified_names", [])]]
+    resolved = matches[0] if len(matches) == 1 else None
+    layout = page.get("layout_reference")
+    layout_matches = [doc for doc in documents if layout and doc["kind"] == "Layout" and layout in [doc["name"], *doc.get("qualified_names", [])]]
+    roots = [(resolved, [])] if resolved else []
+    if not resolved and len(layout_matches) == 1:
+        roots.append((layout_matches[0], [{"relation": "inventory_layout", "reference": layout, "source_path": page.get("_inventory_path"), "pointer": "/layout_reference"}]))
+    paths, gaps = [], []
+    direct = page.get("html_source")
+    if direct:
+        file = _no_symlink_components(project_root, direct) if canonical_url_path(direct) else None
+        paths.append({"html_source": direct, "availability": "available" if file and file.is_file() else "missing", "steps": [{"relation": "inventory_html", "reference": direct, "source_path": page.get("_inventory_path"), "pointer": "/html_source"}], "dependencies": []})
+    visited = set()
+    def follow(document, steps, seen):
+        if document["path"] in seen or document["path"] in visited:
+            return
+        visited.add(document["path"])
+        if len(seen) >= 24:
+            gaps.append("Discovery-Tiefe begrenzt; Ergebnis unvollständig.")
+            return
+        seen = seen | {document["path"]}
+        for edge in document["edges"]:
+            step = {key: edge[key] for key in ("relation", "reference", "source_path", "pointer")}
+            chain = steps + [step]
+            if edge["relation"] == "render_bridge":
+                if edge["reference"] not in asset_cache:
+                    asset_cache[edge["reference"]] = _bridge_assets(project_root, edge["reference"])
+                assets = asset_cache[edge["reference"]]
+                for asset in assets:
+                    paths.append({**asset, "availability": "available", "steps": chain + [{"relation": "asset_manifest", "reference": asset["html_source"], "source_path": asset["bridge_source"], "pointer": "UI.roots + UI.html"}]})
+                if not assets:
+                    gaps.append(f"Render-Bridge {edge['reference']}: kein unterstütztes, auflösbares Asset-Manifest.")
+            elif edge["target"]:
+                follow(edge["target"], chain, seen)
+            else:
+                gaps.append(f"Nicht eindeutig auflösbare Modellreferenz: {edge['reference']}")
+    for document, steps in roots:
+        follow(document, steps, set())
+    native_types = ("TextBox", "TextArea", "ComboBox", "DatePicker", "CheckBox", "ReferenceSelector", "ReferenceSetSelector", "DataGrid", "ListView", "DynamicText", "ActionButton")
+    native = bool(resolved and any(element.get("$Type", "").split("$")[-1] in native_types or element.get("WidgetId", "").endswith(".Combobox") for _, element in _walk_model(resolved["record"])))
+    paths.sort(key=lambda path: (any(step["relation"] in ("layout", "inventory_layout") for step in path["steps"]), len(path["steps"]), path["html_source"]))
+    available = [path for path in paths if path["availability"] == "available"]
+    if available:
+        if native:
+            classification = "HTML_FIRST_HYBRID"
+        elif any(step["relation"] == "snippet" for path in available for step in path["steps"]):
+            classification = "HTML_FIRST_VIA_SNIPPET"
+        elif any(step["relation"] in ("layout", "inventory_layout") for path in available for step in path["steps"]):
+            classification = "HTML_FIRST_VIA_LAYOUT"
+        elif any(step["relation"] == "render_bridge" for path in available for step in path["steps"]):
+            classification = "HTML_FIRST_VIA_RENDER_BRIDGE"
+        else:
+            classification = "HTML_FIRST_DIRECT"
+    elif resolved and not gaps and model["availability"] == "available":
+        classification = "MENDIX_NATIVE"
+    else:
+        classification = "UNKNOWN"
+    if len(matches) > 1:
+        classification = "CONFLICTING_METADATA"
+        gaps.append("Mehrdeutige Modellidentität; keine automatische Zuordnung.")
+    if not resolved:
+        gaps.append("Inventar-Identität nicht im Modell auflösbar; Layout-Bezug ist kein Page-/Snippet-Mapping.")
+    record = resolved["record"] if resolved else {}
+    status = str(page.get("lifecycle_status") or page.get("artifact_status") or "").upper()
+    lifecycle = status if status in ("KANONISCHE_PRODUKTIVE_PAGE", "BACKUP", "SUPERSEDED", "SCAFFOLD", "UNREACHABLE") else "UNREACHABLE" if record.get("Excluded") is True else "UNKNOWN"
+    if not resolved and model["availability"] != "unavailable":
+        lifecycle = "INVENTORY_ONLY"
+    if page.get("_discovered"):
+        lifecycle = "MISSING_IN_INVENTORY" if lifecycle == "UNKNOWN" else lifecycle
+    return {"classification": classification, "confidence": "STATIC_EXPLICIT_PATH" if available else "MODEL_INSPECTION" if resolved else "INSUFFICIENT", "model_identity": {"requested": identity, "resolved": resolved["name"] if resolved else None, "kind": resolved["kind"] if resolved else None, "source_path": resolved["path"] if resolved else None}, "paths": paths, "gaps": sorted(set(gaps)), "lifecycle": lifecycle, "inventory_state": "MISSING_IN_INVENTORY" if page.get("_discovered") else "REGISTERED", "native_controls": native}
+
+
+def _revision_record(project_root: Path, item: dict) -> dict:
+    path = item.get("canonical_path")
+    if not isinstance(path, str) or not path.startswith("planning/revisions/") or canonical_url_path(path) is None:
+        return {}
+    text = _read_small_text(project_root, path)
+    try:
+        record = yaml.safe_load(text) if text else {}
+    except yaml.YAMLError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def build_authority_projection(project_root: Path, status: dict) -> dict:
+    authority = product_authority(status, project_root)
+    ledger = status.get("project", {}).get("revision_ledger", {}).get("items", [])
+    revision_records = {item["revision_id"]: _revision_record(project_root, item) for item in ledger}
+    superseded = {revision_id for revision_id, record in revision_records.items() if record.get("lifecycle_status") == "SUPERSEDED_TARGET"}
+    for record in revision_records.values():
+        values = record.get("supersedes", [])
+        superseded.update([values] if isinstance(values, str) else [value for value in values if isinstance(value, str)] if isinstance(values, list) else [])
+        previous = record.get("previous_revision")
+        if isinstance(previous, int) and record.get("mockup_id"):
+            superseded.update(revision_id for revision_id, other in revision_records.items() if other.get("mockup_id") == record["mockup_id"] and other.get("revision") == previous)
+    active = authority["items"][0] if len(authority["items"]) == 1 else None
+    active_revision = active.get("revision_id") if active else None
+    references = []
+    for target in status.get("project", {}).get("active_targets", {}).get("items", []):
+        revision = target.get("revision_id")
+        if not revision:
+            matches = []
+            for item in ledger:
+                record = revision_records[item["revision_id"]]
+                digest = record.get("artifact_hash")
+                if item.get("artifact_path") == target.get("canonical_path") or (isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and digest == target.get("content_hash")):
+                    matches.append(item["revision_id"])
+            revision = matches[0] if len(matches) == 1 else None
+        if not revision and target.get("canonical_path"):
+            text = _read_small_text(project_root, target["canonical_path"])
+            match = re.search(r'<script\b(?=[^>]*\bid=[\"\']mocketeer-spec[\"\'])[^>]*>(.*?)</script>', text or "", re.S | re.I)
+            try:
+                declared = json.loads(match.group(1)).get("mockup", {}) if match else {}
+            except (ValueError, AttributeError):
+                declared = {}
+            declared = declared if isinstance(declared, dict) else {}
+            matches = [revision_id for revision_id, record in revision_records.items() if record.get("mockup_id") == declared.get("id") and record.get("revision") == declared.get("revision") and isinstance(declared.get("revision"), int)]
+            revision = matches[0] if len(matches) == 1 else None
+        digest = revision_records.get(revision, {}).get("artifact_hash")
+        hash_state = "MATCH" if digest and digest == target.get("content_hash") else "MISMATCH" if digest and target.get("content_hash") else "NOT_RECORDED"
+        current = revision == active_revision and active_revision is not None
+        reference_class = "PAGE_REFERENCE" if current else "SUPERSEDED_TARGET" if revision in superseded else "HISTORICAL_REFERENCE"
+        references.append({**target, "identity_hash_state": hash_state, "revision_id": revision, "authority_role": reference_class, "binding_semantics": "LEGACY_PAGE_REFERENCE" if any(source.get("source_type") == "ui_inventory" for source in target.get("authority_sources", [])) else "CURRENT_REVISION_BINDING" if current else "STALE_BINDING", "page_reference_count": len(target.get("screen_ids", []))})
+    inventory = _no_symlink_components(project_root, "planning/ui-inventory")
+    bindings = []
+    for path in sorted(inventory.glob("*.yaml")) if inventory and inventory.is_dir() else []:
+        if path.is_symlink() or is_standalone_interaction_artifact(path.relative_to(project_root).as_posix()):
+            continue
+        text = _read_small_text(project_root, path.relative_to(project_root).as_posix())
+        try:
+            page = yaml.safe_load(text) if text else None
+        except yaml.YAMLError:
+            continue
+        if not isinstance(page, dict) or not isinstance(page.get("page_id"), str):
+            continue
+        reference = page.get("target_mockup") or page.get("source_mockup")
+        reference_hash_state = next((item["identity_hash_state"] for item in references if item.get("canonical_path") == reference), "NOT_RECORDED")
+        explicit_current = bool(active_revision and page.get("target_revision") == active_revision and reference == (active.get("artifact_path") or active.get("canonical_path")) and reference_hash_state != "MISMATCH")
+        gate = active.get("binding_gate") if active else None
+        binding_state = "BINDING_BLOCKED_BY_CONTRACT_GAP" if gate == "BINDING_BLOCKED_BY_CONTRACT_GAP" else "CURRENT_REVISION_BINDING" if explicit_current else "STALE_BINDING" if active and reference != (active.get("artifact_path") or active.get("canonical_path")) else "LEGACY_PAGE_REFERENCE"
+        bindings.append({"page_id": page["page_id"], "page_reference": reference, "target_revision": page.get("target_revision"), "current_binding": binding_state, "reference_binding": "CURRENT_REVISION_BINDING" if explicit_current else "LEGACY_PAGE_REFERENCE", "stale_reference": bool(active and reference != (active.get("artifact_path") or active.get("canonical_path")))})
+    coverage = {"inventory_records": len(bindings), "current_revision_binding": sum(item["current_binding"] == "CURRENT_REVISION_BINDING" for item in bindings), "legacy_page_reference": sum(item["reference_binding"] == "LEGACY_PAGE_REFERENCE" for item in bindings), "stale_binding": sum(item["stale_reference"] for item in bindings), "blocked_binding": sum(item["current_binding"] == "BINDING_BLOCKED_BY_CONTRACT_GAP" for item in bindings)}
+    return {"current_product_authority": authority, "binding_coverage": coverage, "page_bindings": bindings, "references": references, "binding_gaps": [{"page_id": item["page_id"], "state": item["current_binding"]} for item in bindings if item["current_binding"] != "CURRENT_REVISION_BINDING"], "semantics": "Page-Referenzen belegen keinen aktuellen Sollzustand. Binding-Coverage ist Inventar-Metadaten-Coverage, kein Runtime-/Visual-PASS."}
+
+
+def product_authority(status: dict, project_root: Path | None = None) -> dict:
+    ledger = status.get("project", {}).get("revision_ledger", {}).get("items", [])
+    active = [dict(item) for item in ledger if item.get("active_target") is True]
+    for item in active:
+        record = _revision_record(project_root, item) if project_root else {}
+        intake = record.get("intake") if isinstance(record.get("intake"), dict) else {}
+        readiness = record.get("consumer_readiness") if isinstance(record.get("consumer_readiness"), dict) else {}
+        item.update({"authority_role": "ACTIVE_PRODUCT_AUTHORITY", "contract_readiness": {"refinement_status": record.get("refinement_status"), "intake_result": intake.get("result"), "upstream_status": readiness.get("upstream_status"), "partial_reason": intake.get("partial_reason")}, "binding_gate": "BINDING_BLOCKED_BY_CONTRACT_GAP" if intake.get("result") in ("PARTIAL", "FAIL", "BLOCKED") else "UNKNOWN", "runtime_evidence": "NOT_VERIFIED" if readiness.get("runtime_verified") is False else "NOT_LOADED", "visual_evidence": "NOT_LOADED"})
+    if active:
+        return {"state": "ACTIVE_TARGET" if len(active) == 1 else "CONFLICTING_METADATA", "role": "ACTIVE_PRODUCT_AUTHORITY" if len(active) == 1 else "CONFLICTING_METADATA", "items": active, "source": "revision_ledger"}
+    targets = status.get("project", {}).get("active_targets", {}).get("items", [])
+    explicit = [item for item in targets if any(source.get("source_type") != "ui_inventory" for source in item.get("authority_sources", []))]
+    return {"state": "ACTIVE_TARGET" if len(explicit) == 1 else "CONFLICTING_METADATA" if explicit else "UNKNOWN", "role": "ACTIVE_PRODUCT_AUTHORITY" if len(explicit) == 1 else "CONFLICTING_METADATA" if explicit else "UNKNOWN", "items": explicit, "source": "active_revision"}
+
+
+def build_page_previews(project_root: Path, status: dict, only_page_id: str | None = None) -> dict:
+    records, model = observed_page_records(project_root)
+    authority_details = build_authority_projection(project_root, status)
+    authority = authority_details["current_product_authority"]
+    references_by_path = {item.get("canonical_path"): item for item in authority_details["references"]}
+    bindings_by_page = {item["page_id"]: item["current_binding"] for item in authority_details["page_bindings"]}
     gallery = status.get("verification", {}).get("gallery", [])
     gallery_loaded = status.get("verification", {}).get("gallery_state") != "not_loaded"
     finding_projection = status.get("findings", {})
@@ -899,21 +1254,15 @@ def build_page_previews(project_root: Path, status: dict, only_page_id: str | No
         runtime_state = readiness.get("state") or readiness.get("status") or "RECORDED"
     pages = []
 
-    for path in sorted(inventory_root.glob("*.yaml")):
-        if path.is_symlink():
-            continue
-        # Standalone interaction records are not Pages; the status projection excludes them too (BRD-F-05).
-        if is_standalone_interaction_artifact(path.relative_to(project_root).as_posix()):
-            continue
-        try:
-            page = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError):
-            continue
-        if not isinstance(page, dict) or not isinstance(page.get("page_id"), str):
-            continue
+    asset_cache = {}
+    for page in records:
         page_id = page["page_id"]
         if only_page_id is not None and page_id != only_page_id:
             continue
+        discovery = implementation_discovery(project_root, page, model, asset_cache)
+        available_paths = [item for item in discovery["paths"] if item["availability"] == "available"]
+        if not page.get("html_source") and available_paths:
+            page = {**page, "html_source": available_paths[0]["html_source"]}
         if not re.fullmatch(r"PAGE-[A-Z0-9][A-Z0-9_-]*", page_id):
             continue
 
@@ -937,11 +1286,12 @@ def build_page_previews(project_root: Path, status: dict, only_page_id: str | No
         reference_available = bool(
             isinstance(reference_path, str) and resolve_reference_file(project_root, status, reference_path)
         )
-        inventory_revision = page.get("target_revision") if isinstance(page.get("target_revision"), str) else None
+        inventory_revision = page.get("target_revision") if isinstance(page.get("target_revision"), str) else references_by_path.get(reference_path, {}).get("revision_id")
         active_revision = target.get("revision_id") if isinstance(target, dict) and isinstance(target.get("revision_id"), str) else None
         inventory_drift = (target.get("inventory_drift") or {}).get("state", "unknown") if isinstance(target, dict) else "not_observable"
 
-        page_runs = [run for run in gallery if run.get("screen_id") == page_id]
+        authority_paths = {item.get("artifact_path") or item.get("canonical_path") for item in authority["items"]}
+        page_runs = [{**run, "historical": bool(run.get("historical") or (authority_paths and run.get("reference_path") not in authority_paths))} for run in gallery if run.get("screen_id") == page_id]
         current_runs = [run for run in page_runs if not run.get("historical")]
         latest_run = select_latest_run(page_runs)
         parity_status = latest_run.get("parity_result", "NOT_VERIFIED") if latest_run else ("NOT_VERIFIED" if gallery_loaded else "NOT_LOADED")
@@ -962,7 +1312,7 @@ def build_page_previews(project_root: Path, status: dict, only_page_id: str | No
         elif not gallery_loaded:
             last_evidence = {"status": "NOT_LOADED"}
 
-        inventory_path = f"planning/ui-inventory/{page_id}.yaml"
+        inventory_path = page.get("_inventory_path") or f"planning/ui-inventory/{page_id}.yaml"
         conflicts = []
         page_bound_findings = []
         for finding in findings:
@@ -982,13 +1332,42 @@ def build_page_previews(project_root: Path, status: dict, only_page_id: str | No
         fact_state = "available" if source_exists else ("missing" if html_source else "not_configured")
         # Intent (settings) and fact (resolvable HTML source) are shown separately; only a contradiction is flagged (FR-067).
         implementation = {
+            **discovery,
             "intent": {"mode": intent_mode, "scope": html_setting.get("scope")},
             "fact": {"html_source_path": html_source, "html_source_availability": fact_state},
             "mismatch": True if intent_mode == "HTML_FIRST" and fact_state != "available" else (None if intent_mode == "UNKNOWN" else False),
             "mismatch_reason": "HTML_FIRST is configured but no resolvable HTML source exists." if intent_mode == "HTML_FIRST" and fact_state != "available" else None,
         }
+        dependencies = _preview_dependencies(project_root, page) if source_exists else []
+        for discovered_path in available_paths:
+            if discovered_path["html_source"] == html_source:
+                dependencies.extend(discovered_path.get("dependencies", []))
+        dependencies = list({(item["kind"], item.get("canonical_path") or item["reference"]): item for item in dependencies}.values())
+        composed = any(item["kind"] == "stylesheet" and item["availability"] == "available" and item.get("source") for item in dependencies)
+        authority_paths = [item.get("artifact_path") or item.get("canonical_path") for item in authority["items"]]
+        stale_reference = bool(authority_paths and reference_path not in authority_paths)
+        page_reports = _page_reports(status, page_id)
+        page_entries = [entry for entry in status.get("verification", {}).get("evidence", {}).get("entries", []) if entry.get("screen_id") == page_id]
+        verified_dimensions = {name: None if not gallery_loaded and page_entries else False for name in ("static", "runtime", "visual", "behavior", "security")}
+        for run in current_runs:
+            resolution = run.get("parity_resolution") or {}
+            if resolution.get("status") != "RESOLVED" or resolution.get("target_freshness") != "CURRENT":
+                continue
+            dimensions = run.get("dimensions") or {}
+            verified_dimensions["static"] |= dimensions.get("model_parity") == "PASS"
+            verified_dimensions["runtime"] |= dimensions.get("structural_dom_parity") == "PASS"
+            verified_dimensions["visual"] |= dimensions.get("visual_whole_screen_parity") == "PASS"
+            verified_dimensions["behavior"] |= dimensions.get("behavioral_parity") == "PASS"
+            verified_dimensions["security"] |= dimensions.get("role_parity") == "PASS"
         pages.append({
             "page_id": page_id,
+            "artifact_kind": discovery["model_identity"].get("kind") or "Inventory record",
+            "lifecycle": discovery["lifecycle"],
+            "inventory_state": discovery["inventory_state"],
+            "current_authority": authority,
+            "current_binding": bindings_by_page.get(page_id, "NOT_RECORDED"),
+            "evidence_status": {"dimensions": verified_dimensions, "state": "NOT_LOADED" if not gallery_loaded and page_entries else "BOUND_CURRENT" if current_runs else "HISTORICAL" if page_runs else "REPORTED_UNBOUND" if page_reports else "NOT_RECORDED"},
+            "has_defect": any(item.get("lifecycle_status") not in ("RESOLVED", "CLOSED", "SUPERSEDED") for item in page_bound_findings),
             "title": page.get("title") if isinstance(page.get("title"), str) else None,
             "page_name": page.get("page_name") or page.get("title") or page_id,
             "implementation_mode": (
@@ -1005,6 +1384,8 @@ def build_page_previews(project_root: Path, status: dict, only_page_id: str | No
                 "active_revision": active_revision,
                 "inventory_revision": inventory_revision,
                 "inventory_drift": inventory_drift,
+                "stale": stale_reference,
+                "authority_role": "PAGE_REFERENCE",
             },
             "parity_status": parity_status,
             "authority_conflicts": {
@@ -1019,8 +1400,11 @@ def build_page_previews(project_root: Path, status: dict, only_page_id: str | No
                 "availability": "available" if source_exists else ("missing" if html_source else "not_configured"),
                 "preview_url": f"/design-preview/{page_id}/" if source_exists else None,
                 "source_url": f"/design-preview-source/{page_id}/?view=source" if source_exists else None,
-                "dependencies": _preview_dependencies(project_root, page) if source_exists else [],
+                "dependencies": dependencies,
+                "limitations": ["Keine Mendix-Runtime-Evidence; fachliche Scripts, Dateninjektion und Mutation deaktiviert."] + (["Bridge-CSS geladen; native Page-Header, Theme-Kompilation und Widget-/Runtime-Kontext nicht rekonstruiert."] if composed else ["Kein expliziter Bridge-CSS-/Host-Kontext verfügbar; nur Raw-Quellvorschau."]),
+                "host_class": next((item.get("host_class") for item in available_paths if item.get("host_class") and item["html_source"] == html_source), None),
                 "preview_class": (
+                    "COMPOSED_DESIGN_PREVIEW" if composed else
                     "RAW_FRAGMENT_PREVIEW" if source_exists and _is_html_fragment(project_root, {"path": html_source, "availability": "available"})
                     else "HTML_DOCUMENT_SOURCE_PREVIEW" if source_exists
                     else "UNAVAILABLE"
@@ -1029,20 +1413,142 @@ def build_page_previews(project_root: Path, status: dict, only_page_id: str | No
             "runtime_status": {"state": runtime_state, "source": "recorded_readiness"},
             "last_verification_evidence": last_evidence,
         })
-    return {"availability": "available", "items": pages}
+    return {"availability": "available" if records else "unavailable", "items": pages, "discovery": {"model_state": model["availability"], "limitations": model["limitations"], "model_artifacts": sum(doc["kind"] in ("Page", "Snippet", "Layout") for doc in model["documents"]), "inventory_records": sum(not page.get("_discovered") for page in records)}, "current_authority": authority}
 
 
-def _design_preview_shell(page_id: str, preview_label: str, source_relative_path: str) -> bytes:
+def observed_page_records(project_root: Path) -> tuple[list[dict], dict]:
+    model = discover_page_implementations(project_root)
+    records = []
+    inventory = _no_symlink_components(project_root, "planning/ui-inventory")
+    for path in sorted(inventory.glob("*.yaml")) if inventory and inventory.is_dir() else []:
+        if path.is_symlink() or is_standalone_interaction_artifact(path.relative_to(project_root).as_posix()):
+            continue
+        try:
+            page = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(page, dict) and isinstance(page.get("page_id"), str) and PAGE_ID_PATTERN.fullmatch(page["page_id"]):
+            records.append({**page, "_inventory_path": path.relative_to(project_root).as_posix()})
+    registered = list(records)
+    for document in model["documents"]:
+        if document["kind"] not in ("Page", "Snippet", "Layout"):
+            continue
+        identities = [document["name"], *document.get("qualified_names", [])]
+        matches = [doc for doc in model["documents"] if doc["name"] == document["name"]]
+        if len(matches) == 1 and any(page.get("page_name") in identities or page.get("mendix_page") in identities for page in registered):
+            continue
+        synthetic = {"page_id": "PAGE-MODEL-" + hashlib.sha256(document["path"].encode()).hexdigest()[:16].upper(), "page_name": document["name"], "_model_path": document["path"], "_discovered": True}
+        records.append(synthetic)
+    return records, model
+
+
+class _SafePreviewMarkup(HTMLParser):
+    """Remove executable/navigating markup; assets stay inside the declared feature folder."""
+    def __init__(self, page_id: str, source_relative: str):
+        super().__init__(convert_charrefs=False)
+        self.page_id = page_id
+        self.source_parent = PurePosixPath(source_relative).parent.as_posix()
+        self.output = []
+        self.blocked = None
+
+    def handle_starttag(self, tag, attrs):
+        from html import escape
+        if self.blocked:
+            return
+        if tag in ("script", "iframe", "object"):
+            self.blocked = tag
+            return
+        if tag in ("meta", "base", "embed"):
+            return
+        safe_attrs = []
+        for key, value in attrs:
+            if key.lower().startswith("on") or key in ("srcdoc", "action", "formaction", "target"):
+                continue
+            if key in ("src", "href") and value:
+                parsed = urlsplit(value)
+                if value.startswith("#"):
+                    pass
+                elif parsed.scheme or parsed.netloc or parsed.path.startswith("/") or "\\" in parsed.path:
+                    continue
+                else:
+                    relative = posixpath.normpath(f"{self.source_parent}/{parsed.path}")
+                    if relative.startswith("../") or relative == "..":
+                        continue
+                    value = f"/design-preview-source/{quote(self.page_id)}/{quote(relative)}"
+            safe_attrs.append(key if value is None else f'{key}="{escape(value, quote=True)}"')
+        self.output.append("<" + tag + (" " + " ".join(safe_attrs) if safe_attrs else "") + ">")
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.blocked:
+            if tag == self.blocked:
+                self.blocked = None
+            return
+        if tag not in ("meta", "base", "embed", "script", "iframe", "object"):
+            self.output.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        if not self.blocked:
+            self.output.append(data)
+
+    def handle_entityref(self, name):
+        if not self.blocked:
+            self.output.append(f"&{name};")
+
+    def handle_charref(self, name):
+        if not self.blocked:
+            self.output.append(f"&#{name};")
+
+
+def safe_preview_markup(text: str, page_id: str, source_relative: str) -> str:
+    parser = _SafePreviewMarkup(page_id, source_relative)
+    parser.feed(text)
+    parser.close()
+    return "".join(parser.output)
+
+
+def composed_preview_document(project_root: Path, page_id: str, preview: dict) -> bytes | None:
+    from html import escape
+    page = load_page_inventory(project_root, page_id)
+    source = _design_preview_file_for(project_root, page) if page else None
+    location = _html_source_location(project_root, page) if page else None
+    if source is None or location is None:
+        return None
+    links = []
+    for dependency in preview.get("dependencies", []):
+        if dependency["kind"] != "stylesheet" or dependency["availability"] != "available":
+            continue
+        path = dependency.get("canonical_path") or ""
+        try:
+            relative = PurePosixPath(path).relative_to(PurePosixPath(location[1])).as_posix()
+        except ValueError:
+            continue
+        links.append(f'<link rel="stylesheet" href="/design-preview-source/{quote(page_id)}/{quote(relative)}">')
+    host = escape(preview.get("host_class") or "preview-context", quote=True)
+    # No fabricated data/header and no runtime JS: the remaining omissions are part of the preview contract.
+    document = '<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + ''.join(links)
+    document += '<style>body{margin:0;padding:24px;font:14px system-ui}fieldset{border:0;margin:0;padding:0;min-width:0}.preview-note{font:14px system-ui;padding:12px;border:1px solid #808080;margin-bottom:16px}</style></head><body>'
+    document += '<aside class="preview-note">COMPOSED DESIGN PREVIEW · Explizites Bridge-CSS und Host, neutraler Systemfont-Fallback statt rekonstruiertem Mendix-Theme. Keine Runtime-Daten, JS-Inhalte, native Kopfzeile oder fachliche Mutation. Nicht als visuelle Parity-Evidence verwenden.</aside>'
+    source_relative = PurePosixPath(location[0]).relative_to(PurePosixPath(location[1])).as_posix()
+    markup = safe_preview_markup(source.read_text(encoding="utf-8"), page_id, source_relative)
+    document += f'<fieldset disabled><div class="{host}">' + markup + '</div></fieldset></body></html>'
+    return document.encode("utf-8")
+
+
+def _design_preview_shell(page_id: str, preview_label: str, source_relative_path: str, *, composed: bool = False) -> bytes:
     safe_id = page_id.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     safe_label = preview_label.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     encoded_source_path = "/".join(quote(part) for part in PurePosixPath(source_relative_path).parts)
+    frame_url = f"/design-preview-composed/{safe_id}/" if composed else f"/design-preview-source/{safe_id}/{encoded_source_path}"
     document = (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         "<title>Design Preview</title><style>html,body{margin:0;min-height:100%;font:13px 'Segoe UI',sans-serif;background:#f1f3f1;color:#18211d}"
         "header{padding:9px 14px;background:#1d2925;color:#fff;font:11px Consolas,monospace;letter-spacing:.04em}"
         "iframe{display:block;width:100%;height:calc(100vh - 35px);border:0;background:#fff}</style></head><body>"
         f"<header>{safe_label} · {safe_id} · SCRIPTS DISABLED · NOT MENDIX RUNTIME EVIDENCE</header>"
-        f"<iframe title=\"{safe_label} {safe_id}\" sandbox src=\"/design-preview-source/{safe_id}/{encoded_source_path}\"></iframe>"
+        f"<iframe title=\"{safe_label} {safe_id}\" sandbox src=\"{frame_url}\"></iframe>"
         "</body></html>"
     )
     return document.encode("utf-8")
@@ -1146,7 +1652,7 @@ class ProjectBoardHandler(BaseHTTPRequestHandler):
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self' data: blob:; script-src 'none'; "
-                "style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; "
+                "style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; "
                 "font-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
             )
         elif is_reference:
@@ -1216,7 +1722,7 @@ class ProjectBoardHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self._request_started_at = time.perf_counter()
         parsed = urlsplit(self.path)
-        if parsed.query and parsed.path not in ("/api/gallery", "/api/timeline", "/api/run-activity") and not parsed.path.startswith(("/reference/", "/source/", "/design-preview-source/")):
+        if parsed.query and parsed.path not in ("/api/gallery", "/api/timeline", "/api/run-activity", "/api/page-previews") and not parsed.path.startswith(("/reference/", "/source/", "/design-preview-source/")):
             self.send_error(400)
             return
         if parsed.path == "/api/status":
@@ -1405,12 +1911,29 @@ class ProjectBoardHandler(BaseHTTPRequestHandler):
             self._send(200, payload, "application/json; charset=utf-8")
             return
 
+        if parsed.path == "/api/authority":
+            try:
+                projection = build_authority_projection(self.project_root, self._status())
+                self._send(200, json.dumps(projection, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+            except Exception as exc:
+                self.log_error("AUTHORITY_PROJECTION_FAILED: %s", type(exc).__name__)
+                self._send(503, json.dumps({"error": "authority_unavailable", "reason": type(exc).__name__}).encode("utf-8"), "application/json; charset=utf-8")
+            return
+
         if parsed.path == "/api/page-previews":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if query not in ({}, {"evidence": ["1"]}):
+                self.send_error(400)
+                return
             try:
                 started = time.perf_counter()
                 status = self._status()
+                if query:
+                    gallery = self.server.status_cache.get_gallery().get("items", [])  # type: ignore[attr-defined]
+                    status = {**status, "verification": {**status.get("verification", {}), "gallery": gallery, "gallery_state": "available"}}
                 projection = build_page_previews(self.project_root, status)
                 payload = json.dumps({
+                    **projection,
                     "availability": projection["availability"],
                     "project_settings": status["ui_settings"],
                     "builder_kit": resolve_builder_kit_status(self.project_root),
@@ -1423,6 +1946,19 @@ class ProjectBoardHandler(BaseHTTPRequestHandler):
                 self._send(503, json.dumps({"error": "page_preview_metadata_unavailable", "reason": type(exc).__name__}).encode("utf-8"), "application/json; charset=utf-8")
                 return
             self._send(200, payload, "application/json; charset=utf-8")
+            return
+
+        if parsed.path.startswith("/design-preview-composed/"):
+            page_id = unquote(parsed.path[len("/design-preview-composed/"):].strip("/"))
+            if not PAGE_ID_PATTERN.fullmatch(page_id):
+                self.send_error(404)
+                return
+            previews = build_page_previews(self.project_root, {}, only_page_id=page_id)["items"]
+            body = composed_preview_document(self.project_root, page_id, previews[0]["html_source"]) if previews else None
+            if body is None:
+                self.send_error(404)
+                return
+            self._send(200, body, "text/html; charset=utf-8", is_preview=True)
             return
 
         if parsed.path.startswith("/design-preview/"):
@@ -1441,9 +1977,11 @@ class ProjectBoardHandler(BaseHTTPRequestHandler):
                 "path": page.get("html_source") if isinstance(page, dict) else None,
                 "availability": "available",
             })
-            preview_label = "RAW HTML FRAGMENT PREVIEW" if fragment else "HTML DOCUMENT SOURCE PREVIEW"
+            previews = build_page_previews(self.project_root, {}, only_page_id=page_id)["items"]
+            composed = bool(previews and previews[0]["html_source"]["preview_class"] == "COMPOSED_DESIGN_PREVIEW")
+            preview_label = "COMPOSED DESIGN PREVIEW" if composed else "RAW HTML FRAGMENT PREVIEW" if fragment else "HTML DOCUMENT SOURCE PREVIEW"
             source_relative_path = PurePosixPath(location[0]).relative_to(PurePosixPath(location[1])).as_posix() if location else ""
-            self._send(200, _design_preview_shell(page_id, preview_label, source_relative_path), "text/html; charset=utf-8", is_preview=True)
+            self._send(200, _design_preview_shell(page_id, preview_label, source_relative_path, composed=composed), "text/html; charset=utf-8", is_preview=True)
             return
 
         if parsed.path.startswith("/design-preview-source/"):
@@ -1468,6 +2006,12 @@ class ProjectBoardHandler(BaseHTTPRequestHandler):
                 self._send(200, body, "text/plain; charset=utf-8")
                 return
             content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+            if file_path.suffix.lower() in (".html", ".htm"):
+                page = load_page_inventory(self.project_root, page_id)
+                location = _html_source_location(self.project_root, page) if page else None
+                if location:
+                    relative = PurePosixPath(file_path.relative_to(self.project_root).as_posix()).relative_to(PurePosixPath(location[1])).as_posix()
+                    body = safe_preview_markup(body.decode("utf-8"), page_id, relative).encode("utf-8")
             self._send(200, body, content_type, is_preview=True)
             return
 
@@ -1618,7 +2162,7 @@ PAGE_ID_PATTERN = re.compile(r"^PAGE-[A-Z0-9][A-Z0-9_-]*$")
 REQUIREMENT_ID_PATTERN = re.compile(r"^REQ-[A-Za-z0-9_-]{1,60}$")
 ARTIFACT_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 ARTIFACT_TEXT_EXTENSIONS = {".md", ".yaml", ".yml"}
-MAX_ARTIFACT_IMAGES = 24
+MAX_ARTIFACT_IMAGES = 500
 MAX_REPORT_BYTES = 512 * 1024
 _ARTIFACT_MENTION = re.compile(r"planning/evidence/(?:screenshots|analysis)/[A-Za-z0-9_./-]*[A-Za-z0-9_/-]")
 
@@ -1722,7 +2266,8 @@ def _is_html_fragment(project_root: Path, html_source: dict) -> bool | None:
 
 def build_page_hub(project_root: Path, status: dict, page_id: str, *, bound_runs: list[dict], timeline_events: list[dict]) -> dict | None:
     """Everything the Page Hub shows for ONE Page. Relationships come only from canonical fields; mentions stay labelled."""
-    preview = next((item for item in build_page_previews(project_root, status, only_page_id=page_id)["items"] if item["page_id"] == page_id), None)
+    page_status = {**status, "verification": {**status.get("verification", {}), "gallery": bound_runs, "gallery_state": "available"}}
+    preview = next((item for item in build_page_previews(project_root, page_status, only_page_id=page_id)["items"] if item["page_id"] == page_id), None)
     if preview is None:
         return None
     inventory = load_page_inventory(project_root, page_id) or {}
@@ -1761,6 +2306,23 @@ def build_page_hub(project_root: Path, status: dict, page_id: str, *, bound_runs
             "source_url": f"/source/{item['report_path']}",
         })
     report_items.sort(key=lambda item: (item.get("verified_at") or "", item["report_path"]), reverse=True)
+    authority = product_authority(status, project_root)
+    authority_details = build_authority_projection(project_root, status)
+    binding = next((item for item in authority_details["page_bindings"] if item["page_id"] == page_id), None)
+    reference_identity = next((item for item in authority_details["references"] if item.get("canonical_path") == preview["reference"].get("path")), None)
+    if reference_identity:
+        preview["reference"]["inventory_revision"] = preview["reference"].get("inventory_revision") or reference_identity.get("revision_id")
+        preview["reference"]["identity_hash_state"] = reference_identity.get("identity_hash_state")
+    authority_paths = {item.get("artifact_path") or item.get("canonical_path") for item in authority["items"]}
+    ledger_items = status.get("project", {}).get("revision_ledger", {}).get("items", [])
+    for report in report_items:
+        report["stale"] = bool(authority_paths and report.get("target_mockup") and report["target_mockup"] not in authority_paths)
+        report["verified_revision"] = next((item.get("revision_id") for item in ledger_items if item.get("artifact_path") == report.get("target_mockup")), None)
+    bound_runs = [{**run, "historical": bool(run.get("historical") or (authority_paths and run.get("reference_path") not in authority_paths))} for run in bound_runs]
+    report_index = {report["report_path"]: report for report in report_items}
+    for group in artifacts["groups"]:
+        report = report_index.get(group["report_path"], {})
+        group.update({"stale": report.get("stale", False), "revision": report.get("verified_revision"), "scenario": report.get("scenario_id"), "role": "UNKNOWN", "state": "UNKNOWN", "capture_class": "REPORTED_UNBOUND_IMAGE"})
 
     entries = [entry for entry in status.get("verification", {}).get("evidence", {}).get("entries", []) if entry.get("screen_id") == page_id]
     targets = [target for target in status.get("project", {}).get("active_targets", {}).get("items", [])
@@ -1802,8 +2364,25 @@ def build_page_hub(project_root: Path, status: dict, page_id: str, *, bound_runs
                           "text": f"Die Referenz der Page ({PurePosixPath(reference_path).name}) weicht vom Prüfziel des letzten Parity-Reports ({PurePosixPath(checked_against).name}) ab."})
     if report_items and report_items[0].get("reported_result") in ("PARTIAL", "FAIL"):
         attention.append({"code": "PARITY_RESULT_" + str(report_items[0]["reported_result"]), "text": f"Letztes berichtetes Ergebnis: {report_items[0]['reported_result']}."})
+    for gap in preview["implementation"].get("gaps", []):
+        attention.insert(0, {"code": "DISCOVERY_OR_IDENTITY_GAP", "text": gap})
+    if preview["reference"].get("stale"):
+        attention.insert(0, {"code": "STALE_PAGE_REFERENCE", "text": "Page-Referenz ist nicht die aktuelle Produkt-Authority. Vor der nächsten Prüfung die explizite Page-Rebindung klären."})
+    dimension_status = preview["evidence_status"]["dimensions"]
+    recommended = "Defekte und Contract-Konflikte zuerst klären." if preview["has_defect"] or preview["authority_conflicts"]["items"] else "Inventar-Identität explizit auf Page/Layout/Snippet binden." if preview["lifecycle"] == "INVENTORY_ONLY" else "Page-Referenz gegen ACTIVE_TARGET reconciliieren." if preview["reference"].get("stale") else "Aktuelle Runtime-, Visual-, Behavior- und Role-Evidence aufnehmen und in einem Manifest binden."
+    unmapped = []
+    if preview["lifecycle"] == "INVENTORY_ONLY":
+        records, model = observed_page_records(project_root)
+        for record in records:
+            if not record.get("_discovered"):
+                continue
+            discovery = implementation_discovery(project_root, record, model)
+            if discovery["model_identity"].get("kind") in ("Snippet", "Layout") and discovery["classification"].startswith("HTML_FIRST"):
+                unmapped.append({"page_id": record["page_id"], "name": record["page_name"], "classification": discovery["classification"], "paths": discovery["paths"], "binding": "NOT_MAPPED_TO_INVENTORY_ALIAS"})
     return {
         "page_id": page_id, "page_name": preview["page_name"], "title": inventory.get("title") if isinstance(inventory.get("title"), str) else None,
+        "unmapped_implementations": unmapped,
+        "summary": {"implementation_type": preview["implementation"]["classification"], "current_active_target": authority, "current_binding": binding["current_binding"] if binding else "NOT_RECORDED", "reference_revision": preview["reference"].get("inventory_revision"), "last_verified_against": report_items[0].get("verified_revision") or report_items[0].get("target_mockup") if report_items else None, "static_evidence": "STATIC_EXPLICIT_PATH" if preview["implementation"]["paths"] else "NOT_RECORDED", "evidence_dimensions": dimension_status, "open_gaps": len(attention), "stale_reports": sum(report["stale"] for report in report_items), "recommended_next_action": recommended, "lifecycle": preview["lifecycle"], "inventory_state": preview["inventory_state"]},
         "purpose": (str(inventory.get("purpose")).strip()[:600] if inventory.get("purpose") else None),
         "implementation": {**(preview.get("implementation") or {}), "mode": preview["implementation_mode"]},
         "mockup_driven": preview.get("mockup_driven"),
@@ -1815,7 +2394,7 @@ def build_page_hub(project_root: Path, status: dict, page_id: str, *, bound_runs
             "runtime": {"recorded_readiness": preview.get("runtime_status"),
                         "app_urls": sorted({item["app_url"] for item in report_items if item.get("app_url")})[:3]},
             "captures": {
-                "bound_runs": [{key: run.get(key) for key in ("entry_id", "run_id", "parity_result", "historical", "reference_path", "captures")} for run in bound_runs[:6]],
+                "bound_runs": [{key: run.get(key) for key in ("entry_id", "run_id", "scenario_id", "revision", "parity_result", "historical", "reference_path", "captures")} for run in bound_runs[:6]],
                 "reported": artifacts["groups"], "documents": artifacts["documents"],
             },
         },
@@ -1826,7 +2405,7 @@ def build_page_hub(project_root: Path, status: dict, page_id: str, *, bound_runs
                     "findings": [{"id": item["id"], "title": item.get("title"), "lifecycle_status": item.get("lifecycle_status"), "blocking": item.get("blocking")} for item in findings],
                     "tasks": {"observation_state": "NOT_OBSERVABLE", "items": [],
                               "note": "Das Datenmodell kennt keine kanonische Beziehung zwischen Task und Page."}},
-        "sources": {"inventory": inventory_path, "inventory_url": f"/diagnostic-source/{inventory_path}", "reports": report_paths},
+        "sources": {"inventory": None if inventory.get("_discovered") else inventory_path, "inventory_url": None if inventory.get("_discovered") else f"/diagnostic-source/{inventory_path}", "model": inventory.get("_model_path"), "reports": report_paths},
         "attention": attention,
     }
 
@@ -2027,11 +2606,12 @@ def default_project_root() -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Serve the read-only MxAgile project board on loopback.")
     parser.add_argument("--project-root", type=Path, default=default_project_root())
+    parser.add_argument("--ui-root", type=Path, help="optional Board payload directory for isolated framework development; project data stays read-only")
     parser.add_argument("--port", type=int, default=8765, help="loopback port; 0 lets the operating system choose a free port (printed in the ready line)")
     parser.add_argument("--open", action="store_true", help="open the board URL in the default browser")
     args = parser.parse_args()
     root = args.project_root.resolve()
-    ui_root = root / ".mxagile" / "board"
+    ui_root = args.ui_root.resolve() if args.ui_root else root / ".mxagile" / "board"
     if not (root / ".mxagile").is_dir() or not (ui_root / "index.html").is_file():
         print("Project board payload unavailable", file=sys.stderr)
         return 2
@@ -2043,6 +2623,7 @@ def main() -> int:
     # flush: a parent process reading the pipe (Board smoke, --port 0) must see the ready line immediately
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"MxAgile Board: {url}", flush=True)
+    print(f"Project root: {root}\nBoard UI root: {ui_root}", flush=True)
     if args.open:
         try:
             if not webbrowser.open(url, new=2):
