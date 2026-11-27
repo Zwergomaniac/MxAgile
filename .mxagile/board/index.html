@@ -9,6 +9,7 @@
   <script src="/board.js" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Zum Inhalt springen</a>
   <header class="topbar">
     <a class="brand" href="#portfolio" aria-label="MxAgile Mission Control">
       <span class="brand-mark">M</span>
@@ -43,6 +44,7 @@
         <button data-route="findings" data-short="FG" type="button">Findings</button>
         <button data-route="decisions" data-short="DC" type="button">Decisions</button>
         <div class="nav-group">SYSTEM</div>
+        <button data-route="revisions" data-short="RV" type="button">Revisionen &amp; Authority</button>
         <button data-route="health" data-short="HL" type="button">Health &amp; Diagnostics</button>
         <button data-route="portfolio" data-short="PF" type="button">Portfolio</button>
       </nav>
@@ -53,7 +55,7 @@
       </div>
     </aside>
 
-    <main class="main">
+    <main class="main" id="main-content" tabindex="-1">
       <div id="load-state" class="load-state">Status wird geladen…</div>
       <div id="board" hidden>
       <div id="project-context">
@@ -79,7 +81,7 @@
 
         <section class="target-section" aria-labelledby="target-heading">
           <div class="section-heading">
-            <div><span class="eyebrow">DESIGN AUTHORITY</span><h2 id="target-heading">Aktive Referenz</h2></div>
+            <div><span class="eyebrow">DESIGN AUTHORITY</span><h2 id="target-heading">Aktuelle Produkt-Authority</h2></div>
             <span id="target-state" class="status-note">REFERENCE UNKNOWN</span>
           </div>
           <div id="target-list" class="target-list"></div>

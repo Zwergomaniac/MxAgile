@@ -81,7 +81,316 @@ class ProjectUiSettingsTests(unittest.TestCase):
             self.resolve({"implementation": {"html_first": "true"}})
 
 
+class PageDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="mxagile-board-discovery-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.status = {"project": {"active_targets": {"items": []}, "revision_ledger": {"items": []}}, "verification": {"gallery": [], "gallery_state": "available"}, "findings": {"availability": "available", "items": []}}
+
+    def write(self, path, text):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+
+    def unit(self, name, kind, **properties):
+        import struct
+        def encode(record):
+            parts = []
+            for key, value in record.items():
+                if isinstance(value, str):
+                    raw = value.encode("utf-8")
+                    payload, tag = struct.pack("<i", len(raw) + 1) + raw + b"\0", 2
+                elif isinstance(value, dict):
+                    payload, tag = encode(value), 3
+                elif isinstance(value, bool):
+                    payload, tag = bytes([value]), 8
+                else:
+                    raise TypeError(value)
+                parts.append(bytes([tag]) + key.encode() + b"\0" + payload)
+            body = b"".join(parts) + b"\0"
+            return struct.pack("<i", len(body) + 4) + body
+        file = self.root / "mprcontents" / f"{name}.mxunit"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(encode({"$Type": kind, "Name": name, **properties}))
+
+    def bridge(self):
+        self.unit("Init", "Microflows$Nanoflow", Action={"$Type": "Microflows$JavaScriptActionCallAction", "JavaScriptAction": "Module.Render"})
+        self.unit("Render", "JavaScriptActions$JavaScriptAction")
+        self.write("javascriptsource/module/actions/Render.js", "const UI = {roots: ['/feature/'], html: 'Page.html', css: 'Page.css', scripts: ['render.js'], host: '.host'};")
+        self.write("themesource/module/public/feature/Page.html", '<div class="host">Fragment</div>')
+        self.write("themesource/module/public/feature/Page.css", ".host {color: green}")
+
+    def test_transitive_snippet_and_layout_paths_are_projected_without_inventory(self):
+        self.bridge()
+        self.unit("Content", "Forms$Snippet", Action={"$Type": "Forms$NanoflowAction", "Nanoflow": "Module.Init"})
+        self.unit("Shell", "Forms$Layout", Call={"$Type": "Forms$SnippetCall", "Form": "Module.Content"})
+        self.unit("RealPage", "Forms$Page", Call={"$Type": "Forms$LayoutCall", "Form": "Module.Shell"})
+        pages = serve_project_board.build_page_previews(self.root, self.status)
+        by_name = {page["page_name"]: page for page in pages["items"]}
+        self.assertEqual(by_name["RealPage"]["implementation"]["classification"], "HTML_FIRST_VIA_SNIPPET")
+        self.assertEqual(by_name["Content"]["implementation"]["classification"], "HTML_FIRST_VIA_RENDER_BRIDGE")
+        self.assertEqual(by_name["RealPage"]["inventory_state"], "MISSING_IN_INVENTORY")
+        self.assertIn("Module.Render", json.dumps(by_name["RealPage"]["implementation"]["paths"]))
+
+    def test_layout_only_hybrid_native_and_excluded_are_distinct(self):
+        self.bridge()
+        self.unit("Shell", "Forms$Layout", Action={"$Type": "Forms$NanoflowAction", "Nanoflow": "Module.Init"})
+        self.unit("ViaLayout", "Forms$Page", Call={"$Type": "Forms$LayoutCall", "Form": "Module.Shell"})
+        self.unit("Hybrid", "Forms$Page", Call={"$Type": "Forms$LayoutCall", "Form": "Module.Shell"}, Input={"$Type": "Forms$TextBox"})
+        self.unit("Native", "Forms$Page")
+        self.write("planning/ui-inventory/PAGE-NATIVE.yaml", "page_id: PAGE-NATIVE\npage_name: Native\nartifact_status: KANONISCHE_PRODUKTIVE_PAGE\n")
+        self.unit("Disabled", "Forms$Page", Excluded=True)
+        pages = {page["page_name"]: page for page in serve_project_board.build_page_previews(self.root, self.status)["items"]}
+        self.assertEqual(pages["ViaLayout"]["implementation"]["classification"], "HTML_FIRST_VIA_LAYOUT")
+        self.assertEqual(pages["Hybrid"]["implementation"]["classification"], "HTML_FIRST_HYBRID")
+        self.assertEqual(pages["Native"]["implementation"]["classification"], "MENDIX_NATIVE")
+        self.assertEqual(pages["Native"]["lifecycle"], "KANONISCHE_PRODUKTIVE_PAGE")
+        self.assertEqual(pages["Disabled"]["lifecycle"], "UNREACHABLE")
+
+    def test_commented_or_string_example_manifest_is_not_implementation_evidence(self):
+        self.bridge()
+        source = "javascriptsource/module/actions/Render.js"
+        for text in ["const ignored = true; // const UI = {roots: ['/feature/'], html: 'Page.html'};", 'const note = "const UI = {roots: [\'/feature/\'], html: \'Page.html\'};";', 'const UI = {note: "roots: [\'/feature/\'], html: \'Page.html\'"};', "const matcher = /const UI = {roots: ['feature'], html: 'Page.html'};/;"]:
+            with self.subTest(text=text):
+                self.write(source, text)
+                self.assertEqual(serve_project_board._bridge_assets(self.root, "Module.Render"), [])
+
+    def test_inventory_alias_never_resolves_by_similar_name(self):
+        self.unit("Navigation_Real", "Forms$Snippet")
+        self.write("planning/ui-inventory/PAGE-ALIAS.yaml", "page_id: PAGE-ALIAS\npage_name: Navigation_Sidebar\n")
+        page = next(page for page in serve_project_board.build_page_previews(self.root, self.status)["items"] if page["page_id"] == "PAGE-ALIAS")
+        self.assertEqual(page["implementation"]["classification"], "UNKNOWN")
+        self.assertEqual(page["lifecycle"], "INVENTORY_ONLY")
+
+    def test_product_authority_is_not_an_old_inventory_reference(self):
+        self.write("planning/ui-inventory/PAGE-OLD.yaml", "page_id: PAGE-OLD\npage_name: Old\nsource_mockup: input-resources/ui-ux/old.html\n")
+        self.status["project"]["revision_ledger"]["items"] = [{"revision_id": "REV-039", "active_target": True, "artifact_path": "input-resources/ui-ux/current.html"}]
+        page = serve_project_board.build_page_previews(self.root, self.status)["items"][0]
+        self.assertEqual(page["current_authority"]["items"][0]["revision_id"], "REV-039")
+        self.assertTrue(page["reference"]["stale"])
+        self.assertEqual(page["reference"]["path"], "input-resources/ui-ux/old.html")
+
+    def authority_fixture(self):
+        for revision in (5, 37, 39):
+            path = f"planning/revisions/REV-{revision:03}.yaml"
+            self.write(path, f"revision_id: REV-{revision:03}\nmockup_id: portal\nrevision: {revision}\nactive_target: {'true' if revision == 39 else 'false'}\nlifecycle_status: {'REFINED_TARGET' if revision == 39 else 'SUPERSEDED_TARGET'}\nrefinement_status: ACCEPTED\nartifact_path: input-resources/ui-ux/ref-{revision}.html\n" + ("intake:\n  result: PARTIAL\n  partial_reason: Page bindings pending\nconsumer_readiness:\n  runtime_verified: false\n" if revision == 39 else ""))
+            self.status["project"]["revision_ledger"]["items"].append({"revision_id": f"REV-{revision:03}", "active_target": revision == 39, "canonical_path": path, "artifact_path": f"input-resources/ui-ux/ref-{revision}.html"})
+            self.status["project"]["active_targets"]["items"].append({"canonical_path": f"input-resources/ui-ux/ref-{revision}.html", "screen_ids": [f"PAGE-{revision}"], "authority_sources": [{"source_type": "ui_inventory"}]})
+            self.write(f"planning/ui-inventory/PAGE-{revision}.yaml", f"page_id: PAGE-{revision}\nsource_mockup: input-resources/ui-ux/ref-{revision}.html\n" + ("target_revision: REV-039\n" if revision == 39 else ""))
+        return serve_project_board.build_authority_projection(self.root, self.status)
+
+    def test_authority_and_legacy_bindings_are_separate_and_contract_gap_blocks_promotion(self):
+        projection = self.authority_fixture()
+        self.assertEqual([item["revision_id"] for item in projection["current_product_authority"]["items"]], ["REV-039"])
+        self.assertEqual([item["authority_role"] for item in projection["references"]], ["SUPERSEDED_TARGET", "SUPERSEDED_TARGET", "PAGE_REFERENCE"])
+        self.assertEqual(projection["binding_coverage"]["current_revision_binding"], 0)
+        self.assertEqual(projection["binding_coverage"]["blocked_binding"], 3)
+        path = self.root / "planning/revisions/REV-039.yaml"
+        path.write_text(path.read_text().replace("result: PARTIAL", "result: COMPLETE"))
+        projection = serve_project_board.build_authority_projection(self.root, self.status)
+        self.assertEqual(projection["binding_coverage"]["current_revision_binding"], 1)
+        self.write("planning/ui-inventory/PAGE-39.yaml", "page_id: PAGE-39\ntarget_revision: REV-039\nsource_mockup: input-resources/ui-ux/ref-5.html\n")
+        self.assertEqual(serve_project_board.build_authority_projection(self.root, self.status)["binding_coverage"]["current_revision_binding"], 0)
+
+    def test_authority_endpoint_exposes_one_product_target_and_separate_references(self):
+        self.authority_fixture()
+        server = serve_project_board.ProjectBoardServer(self.root, ROOT / ".mxagile/board", 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        with patch.object(serve_project_board.ProjectBoardHandler, "_status", return_value=self.status):
+            thread.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/api/authority") as response:
+                    projection = json.load(response)
+                self.assertEqual(projection["current_product_authority"]["items"][0]["revision_id"], "REV-039")
+                self.assertEqual(len(projection["references"]), 3)
+                self.assertEqual(projection["binding_coverage"]["blocked_binding"], 3)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
+    def test_archived_reference_identity_uses_declared_metadata_and_flags_hash_mismatch(self):
+        self.authority_fixture()
+        self.write("input-resources/ui-ux/archive/reference.html", '<script id="mocketeer-spec" type="application/json">{"mockup":{"id":"portal","revision":5}}</script>')
+        path = self.root / "planning/revisions/REV-005.yaml"
+        path.write_text(path.read_text() + "artifact_hash: sha256:" + "a" * 64 + "\n")
+        target = self.status["project"]["active_targets"]["items"][0]
+        target.update(canonical_path="input-resources/ui-ux/archive/reference.html", content_hash="sha256:" + "b" * 64)
+        reference = serve_project_board.build_authority_projection(self.root, self.status)["references"][0]
+        self.assertEqual(reference["revision_id"], "REV-005")
+        self.assertEqual(reference["identity_hash_state"], "MISMATCH")
+        self.write(target["canonical_path"], '<script id="mocketeer-spec">{"mockup":[]}</script>')
+        self.assertIsNone(serve_project_board.build_authority_projection(self.root, self.status)["references"][0]["revision_id"])
+
+    def test_direct_source_and_explicit_backup_superseded_status(self):
+        self.write("themesource/module/public/feature/Page.html", "<div>direct</div>")
+        for number, lifecycle in enumerate(("BACKUP", "SUPERSEDED")):
+            self.write(f"planning/ui-inventory/PAGE-{number}.yaml", f"page_id: PAGE-{number}\nhtml_source: themesource/module/public/feature/Page.html\nartifact_status: {lifecycle}\n")
+        pages = serve_project_board.build_page_previews(self.root, self.status)["items"]
+        self.assertEqual({page["lifecycle"] for page in pages}, {"BACKUP", "SUPERSEDED"})
+        self.assertTrue(all(page["implementation"]["classification"] == "HTML_FIRST_DIRECT" for page in pages))
+
+    def test_composed_preview_loads_css_and_blocks_scripts_and_mutation_in_browser(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright unavailable; preview browser acceptance NOT verified")
+        self.bridge()
+        self.unit("RealPage", "Forms$Page", Action={"$Type": "Forms$NanoflowAction", "Nanoflow": "Module.Init"})
+        self.write("planning/ui-inventory/PAGE-REAL.yaml", "page_id: PAGE-REAL\npage_name: RealPage\n")
+        self.write("themesource/module/public/feature/Page.html", '<div class="host"><button>Mutation</button><script>document.body.dataset.executed="yes"</script></div>')
+        server = serve_project_board.ProjectBoardServer(self.root, ROOT / ".mxagile/board", 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as playwright:
+                try:
+                    browser = playwright.chromium.launch(headless=True)
+                except Exception as exc:
+                    self.skipTest(f"Browser unavailable; preview acceptance NOT verified: {type(exc).__name__}")
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{server.server_port}/design-preview/PAGE-REAL/")
+                frame = page.frame_locator("iframe")
+                frame.locator("button").wait_for()
+                self.assertEqual(frame.locator(".host").last.evaluate("node => getComputedStyle(node).color"), "rgb(0, 128, 0)")
+                self.assertTrue(frame.locator("button").is_disabled())
+                self.assertIn("system-ui", frame.locator("body").evaluate("node => getComputedStyle(node).fontFamily"))
+                self.assertIsNone(frame.locator("body").get_attribute("data-executed"))
+                self.assertIn("COMPOSED DESIGN PREVIEW", page.locator("header").inner_text())
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_missing_css_and_bridge_cache_invalidation_are_visible(self):
+        self.bridge()
+        self.unit("RealPage", "Forms$Page", Action={"$Type": "Forms$NanoflowAction", "Nanoflow": "Module.Init"})
+        self.write("planning/ui-inventory/PAGE-REAL.yaml", "page_id: PAGE-REAL\npage_name: RealPage\n")
+        page = serve_project_board.build_page_previews(self.root, self.status, "PAGE-REAL")["items"][0]
+        self.assertEqual(page["html_source"]["preview_class"], "COMPOSED_DESIGN_PREVIEW")
+        (self.root / "themesource/module/public/feature/Page.css").unlink()
+        page = serve_project_board.build_page_previews(self.root, self.status, "PAGE-REAL")["items"][0]
+        self.assertEqual(page["html_source"]["preview_class"], "RAW_FRAGMENT_PREVIEW")
+        self.assertTrue(any(item["kind"] == "stylesheet" and item["availability"] == "missing" for item in page["html_source"]["dependencies"]))
+
+    def test_bound_evidence_is_stale_against_product_authority_not_legacy_page_reference(self):
+        self.write("planning/ui-inventory/PAGE-OLD.yaml", "page_id: PAGE-OLD\npage_name: Old\n")
+        self.status["project"]["revision_ledger"]["items"] = [{"revision_id": "REV-039", "active_target": True, "artifact_path": "input-resources/ui-ux/current.html"}]
+        self.status["verification"]["gallery"] = [{"screen_id": "PAGE-OLD", "reference_path": "input-resources/ui-ux/rev37.html", "historical": False, "parity_result": "PASS", "dimensions": {"role_parity": "PASS", "visual_whole_screen_parity": "PASS"}, "parity_resolution": {"status": "RESOLVED", "target_freshness": "CURRENT"}, "captures": []}]
+        page = serve_project_board.build_page_previews(self.root, self.status)["items"][0]
+        self.assertEqual(page["evidence_status"]["state"], "HISTORICAL")
+        self.assertEqual(page["parity_status"], "STALE")
+        self.assertFalse(page["evidence_status"]["dimensions"]["visual"])
+
+    def test_not_loaded_bound_evidence_is_not_reported_missing(self):
+        self.write("planning/ui-inventory/PAGE-001.yaml", "page_id: PAGE-001\npage_name: First\n")
+        self.status["verification"].update({"gallery_state": "not_loaded", "evidence": {"entries": [{"screen_id": "PAGE-001"}]}})
+        page = serve_project_board.build_page_previews(self.root, self.status)["items"][0]
+        self.assertEqual(page["evidence_status"]["state"], "NOT_LOADED")
+        self.assertIsNone(page["evidence_status"]["dimensions"]["runtime"])
+
+    def test_duplicate_local_names_preserve_both_model_artifacts(self):
+        self.unit("Duplicate", "Forms$Page")
+        file = self.root / "mprcontents/Duplicate.mxunit"
+        file.rename(file.with_name("OtherModule.mxunit"))
+        self.unit("Duplicate", "Forms$Page", Excluded=True)
+        pages = serve_project_board.build_page_previews(self.root, self.status)["items"]
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(len({page["page_id"] for page in pages}), 2)
+        self.assertEqual({page["lifecycle"] for page in pages}, {"MISSING_IN_INVENTORY", "UNREACHABLE"})
+
+    def test_composed_preview_uses_bridge_css_but_never_executes_javascript(self):
+        self.bridge()
+        self.unit("RealPage", "Forms$Page", Action={"$Type": "Forms$NanoflowAction", "Nanoflow": "Module.Init"})
+        self.write("planning/ui-inventory/PAGE-REAL.yaml", "page_id: PAGE-REAL\npage_name: RealPage\nhtml_source: themesource/module/public/feature/Page.html\n")
+        page = next(page for page in serve_project_board.build_page_previews(self.root, self.status)["items"] if page["page_id"] == "PAGE-REAL")
+        self.assertEqual(page["html_source"]["preview_class"], "COMPOSED_DESIGN_PREVIEW")
+        dependencies = page["html_source"]["dependencies"]
+        self.assertTrue(any(item["kind"] == "stylesheet" and item["availability"] == "available" for item in dependencies))
+        self.assertTrue(any(item["kind"] == "javascript" and item["availability"] == "missing" and item["preview_behavior"] == "blocked" for item in dependencies))
+
+
 class BoardHttpTests(unittest.TestCase):
+    def test_keyboard_filters_refresh_deep_links_and_compact_large_gallery(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright unavailable; browser acceptance NOT verified")
+        with tempfile.TemporaryDirectory(prefix="mxagile-board-browser-") as temporary:
+            root = Path(temporary)
+            write_board_fixture(root)
+            self.hub_project(root)
+            import base64
+            image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=")
+            for index in range(65):
+                (root / f"planning/evidence/screenshots/set1/shot-{index:03}.png").write_bytes(image)
+            server = serve_project_board.ProjectBoardServer(root, ROOT / ".mxagile/board", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with sync_playwright() as playwright:
+                    try:
+                        browser = playwright.chromium.launch(headless=True)
+                    except Exception as exc:
+                        self.skipTest(f"Browser unavailable; acceptance NOT verified: {type(exc).__name__}")
+                    page = browser.new_page(viewport={"width": 375, "height": 900})
+                    errors = []
+                    page.on("pageerror", lambda error: errors.append(str(error)))
+                    base = f"http://127.0.0.1:{server.server_port}"
+                    authority_fixture = PageDiscoveryTests()
+                    authority_fixture.root = root / "authority-fixture"
+                    authority_fixture.status = {"project": {"active_targets": {"items": []}, "revision_ledger": {"items": []}}}
+                    authority_data = authority_fixture.authority_fixture()
+                    page.route("**/api/authority", lambda route: route.fulfill(json=authority_data))
+                    page.goto(base + "/#overview")
+                    page.wait_for_selector(".active-authority-card")
+                    self.assertEqual(page.locator(".active-authority-card").count(), 1)
+                    self.assertIn("REV-039", page.locator(".active-authority-card").inner_text())
+                    self.assertNotIn("REV-005", page.locator(".active-authority-card").inner_text())
+                    self.assertNotIn("REV-037", page.locator(".active-authority-card").inner_text())
+                    self.assertIn("0 aktuelle Revision-Bindings", page.locator(".active-authority-card").inner_text())
+                    self.assertFalse(page.locator(".historical-references").evaluate("element => element.open"))
+                    page.locator(".historical-references > summary").click()
+                    self.assertIn("REV-005", page.locator(".historical-references").inner_text())
+                    self.assertIn("REV-037", page.locator(".historical-references").inner_text())
+                    page.goto(base + "/#pages")
+                    page.wait_for_selector(".page-filters")
+                    page.locator('[name="q"]').fill("Seite Eins")
+                    self.assertEqual(page.locator(".page-card").count(), 1)
+                    page.locator('[name="q"]').press("Tab")
+                    self.assertEqual(page.evaluate("document.activeElement.name"), "scope")
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 375)
+                    page.reload()
+                    page.wait_for_selector(".page-card-title")
+                    self.assertEqual(page.locator('[name="q"]').input_value(), "Seite Eins")
+                    page.locator(".page-card-title").click()
+                    page.wait_for_selector(".reported-gallery")
+                    self.assertEqual(page.locator(".thumb img:visible").count(), 0)
+                    page.locator(".reported-gallery > summary").focus()
+                    page.keyboard.press("Enter")
+                    self.assertEqual(page.locator(".thumb img:visible").count(), 2)
+                    page.locator(".thumb-more > summary").click()
+                    page.wait_for_function("() => document.querySelectorAll('.thumb-more[open] .thumb img').length === 64")
+                    self.assertEqual(page.locator(".thumb img:visible").count(), 66)
+                    self.assertIn("KEINE gebundene Evidence", page.locator(".thumb-head").inner_text())
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 375)
+                    page.locator('#view > a').first.click()
+                    page.wait_for_selector(".page-card-title")
+                    self.assertEqual(page.locator('[name="q"]').input_value(), "Seite Eins")
+                    page.goto(base + "/#page/PAGE-ONE")
+                    page.wait_for_selector(".hub-header")
+                    self.assertIn("#pages/PAGE-ONE", page.url)
+                    page.locator(".skip-link").focus()
+                    page.keyboard.press("Enter")
+                    self.assertEqual(page.evaluate("document.activeElement.id"), "main-content")
+                    self.assertIn("#pages/PAGE-ONE", page.url)
+                    self.assertFalse(errors, errors)
+                    browser.close()
+            finally:
+                self.stop_server(server, thread)
+
     def test_page_hub_uses_current_active_revision_and_reports_inventory_drift(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mxagile-board-reference-drift-") as temporary:
             root = Path(temporary)
