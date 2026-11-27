@@ -35,6 +35,10 @@
         "compatibility": { "enum": ["COMPATIBLE", "PARTIAL", "BLOCKED"] },
         "source_fingerprint": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
         "repair_status": { "enum": ["PROJECT_REPAIR_REQUIRED", "DECISION_REQUIRED", null] },
+        "dependency_health": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/dependency_health" }
+        },
         "coverage": {
           "type": "object",
           "additionalProperties": {
@@ -58,7 +62,7 @@
             "properties": {
               "diagnostic_id": { "type": "string", "pattern": "^DX-[0-9a-f]{16}$" },
               "severity": { "enum": ["INFO", "WARNING", "ERROR"] },
-              "category": { "enum": ["SYNTAX_ERROR", "SCHEMA_ERROR", "ID_MISMATCH", "REFERENCE_MISSING", "REFERENCE_AMBIGUOUS", "WAVE_ASSIGNMENT_MISSING", "LEGACY_VARIANT", "UNSUPPORTED_VARIANT", "DUPLICATE_ID", "AUTHORITY_CONFLICT", "FRESHNESS_UNKNOWN", "MISSING", "UNASSIGNED", "STALE", "DONE_BASIS_NOT_RECORDED", "CHANGE_SET_SCHEMA_INVALID", "ACTIVE_REVISION_UNBOUND", "EXPECTATION_MISSING", "PLAN_PROCESS_STATE_CONFLICT", "WAVE_RECONCILIATION_REQUIRED", "MOCKETEER_REVISION_UNRECONCILED"] },
+              "category": { "enum": ["SYNTAX_ERROR", "SCHEMA_ERROR", "ID_MISMATCH", "REFERENCE_MISSING", "REFERENCE_AMBIGUOUS", "WAVE_ASSIGNMENT_MISSING", "LEGACY_VARIANT", "UNSUPPORTED_VARIANT", "DUPLICATE_ID", "AUTHORITY_CONFLICT", "FRESHNESS_UNKNOWN", "MISSING", "UNASSIGNED", "STALE", "DONE_BASIS_NOT_RECORDED", "CHANGE_SET_SCHEMA_INVALID", "ACTIVE_REVISION_UNBOUND", "EXPECTATION_MISSING", "PLAN_PROCESS_STATE_CONFLICT", "WAVE_RECONCILIATION_REQUIRED", "MOCKETEER_REVISION_UNRECONCILED", "DEPENDENCY_UPDATE_AVAILABLE", "DEPENDENCY_CAPABILITY_DEGRADED", "DEPENDENCY_INCOMPATIBLE"] },
               "source_path": { "type": ["string", "null"] },
               "line": { "type": ["integer", "null"], "minimum": 1 },
               "column": { "type": ["integer", "null"], "minimum": 1 },
@@ -822,6 +826,60 @@
     }
   },
   "definitions": {
+    "dependency_health": {
+      "type": "object",
+      "description": "Read-only dependency evidence, including explicitly unknown dimensions; never installation, execution or write authority.",
+      "additionalProperties": false,
+      "required": ["id", "installed", "installed_version", "executable", "required_capabilities", "capabilities_discoverable", "compatible", "latest_known_version", "update_available", "last_update_check", "update_check_status", "update_check_due", "health_status", "severity", "blocking", "route_allowed", "recovery_hint", "automatic_action"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "installed": { "type": ["boolean", "null"] },
+        "installed_version": { "type": ["string", "null"] },
+        "executable": { "type": ["boolean", "null"] },
+        "required_capabilities": { "type": "array", "items": { "type": "string" } },
+        "capabilities_discoverable": { "type": "object", "additionalProperties": { "type": ["boolean", "null"] } },
+        "compatible": { "type": ["boolean", "null"] },
+        "latest_known_version": { "type": ["string", "null"] },
+        "update_available": { "type": ["boolean", "null"] },
+        "last_update_check": { "type": ["string", "null"] },
+        "update_check_status": { "enum": ["UNKNOWN", "STALE", "FRESH"] },
+        "update_check_due": { "type": "boolean" },
+        "update_check_source": { "enum": ["PROJECT_CACHE", "NONE"] },
+        "update_check_decision": { "enum": ["TTL_SUPPRESSED", "DUE", "CHECK_ATTEMPTED"] },
+        "health_status": { "enum": ["HEALTHY", "INFO", "UNKNOWN", "STALE", "UPDATE_AVAILABLE", "CAPABILITY_DEGRADED", "INCOMPATIBLE"] },
+        "severity": { "enum": ["INFO", "WARNING", "ERROR"] },
+        "blocking": { "type": "boolean" },
+        "required_contract_active": { "type": "boolean" },
+        "route_allowed": { "type": "boolean" },
+        "recovery_hint": { "type": "string" },
+        "automatic_action": { "const": "none" },
+        "check_execution": { "enum": ["EXECUTED", "FAILED"] },
+        "harness": { "type": "string" },
+        "requirement_sources": { "type": "array", "items": { "enum": ["explicit_task", "framework_config", "claude_plugin_declaration"] } },
+        "claude_plugin_declared": { "type": "boolean" },
+        "version_source": { "enum": ["AMBIGUOUS_METADATA", "NOT_OBSERVABLE", "CLAUDE_PLUGIN_METADATA", "INSTALLATION_METADATA"] },
+        "versions_by_source": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } },
+        "observation_source": { "enum": ["caller_current_session_probe", "metadata_only_tools_NOT_OBSERVABLE"] },
+        "execution_proof": { "type": "object", "additionalProperties": { "type": ["boolean", "null"] } },
+        "summary": { "type": "string" },
+        "next_actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "required", "after"],
+            "properties": {
+              "action": { "enum": ["REPORT_DEPENDENCY_HEALTH", "DISCOVER_AND_PROBE_REQUIRED_OPERATIONS", "CHECK_RELEASE_METADATA"] },
+              "required": { "const": true },
+              "after": { "const": "RECOVERY_AND_FRESHNESS" },
+              "tools": { "type": "array", "items": { "type": "string" } },
+              "helper": { "const": ".mxagile/tools/dependency_health.py" },
+              "cache_ttl_hours": { "const": 24 }
+            }
+          }
+        }
+      }
+    },
     "gallery_run": {
       "type": "object",
       "additionalProperties": false,

@@ -77,9 +77,9 @@ Assert-True 'startup block extractable' $m.Success 'block not found'
 $block = $m.Groups[1].Value
 $rule = [regex]::Match($block, '(?s)7\. \*\*Dependency health.*?(?=\r?\n8\.)').Value
 Assert-True 'rule 7 present and routes to capability-discovery policy' ($rule -match 'capability-discovery\.md') 'rule/policy ref missing'
-Assert-True 'other optional capabilities stay lazy, not startup' ($rule -match 'Optional capabilities: on demand only, not startup') $rule
-Assert-True 'required tools need current discovery/execution, available update is non-blocking' (($rule -match 'without current discovery/executable evidence') -and ($rule -match 'not a Delivery blocker')) $rule
-Assert-True 'dependency startup exception is cache-only and external checks follow recovery' (($rule -match 'cache-only') -and ($rule -match 'external checks after recovery') -and ($rule -match '24h TTL')) $rule
+Assert-True 'other optional capabilities stay lazy, not startup' ($rule -match 'Optional tools on demand\.') $rule
+Assert-True 'required tools need current discovery/execution, available update is non-blocking' (($rule -match 'needs current discovery/executable evidence') -and ($rule -match 'not a Delivery blocker')) $rule
+Assert-True 'dependency startup exception is cache-only and external checks follow recovery' (($rule -match 'cache-only') -and ($rule -match 'After steps 0–1 MUST show summary \(UNKNOWN/STALE\); installed/required \+ check due:') -and ($rule -match '24h TTL')) $rule
 Assert-True 'rule is short (<= 6 lines)' (($rule -split "`n").Count -le 6) "lines=$(($rule -split "`n").Count)"
 Assert-True 'Context Mode explanation stays within narrow dependency exception' ($block.Replace($rule, '') -notmatch '(?i)context[- _]mode|ctx_') 'Context Mode leaked outside dependency rule'
 Assert-True 'startup does not demand a full capability scan' ($block -notmatch '(?i)at startup.*Get-MxAgile|run capability discovery') 'full startup discovery instruction'
@@ -167,7 +167,7 @@ foreach ($f in 'AGENTS.md', 'CLAUDE.md', '.github/copilot-instructions.md') {
     $p = Join-Path $proj $f
     if (Test-Path $p) {
         $t = Get-Content $p -Raw
-        Assert-True "$f carries cache-only dependency exception and lazy optional capabilities" (($t -match 'Dependency health') -and ($t -match 'cache-only') -and ($t -match 'Optional capabilities: on demand only, not startup')) 'dependency scope missing'
+        Assert-True "$f carries cache-only dependency exception and lazy optional capabilities" (($t -match 'Dependency health') -and ($t -match 'cache-only') -and ($t -match 'Optional tools on demand\.')) 'dependency scope missing'
         Assert-True "$f routes update completion to compatibility contract" (($t -match 'update-contract\.md') -and ($t -match 'last-update-result\.json')) 'update route missing'
     }
 }

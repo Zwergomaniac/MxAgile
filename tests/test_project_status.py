@@ -3140,7 +3140,9 @@ class ObservationStateTests(unittest.TestCase):
         """Producer is the authority: a category emitted by the Doctor must be representable in the status schema."""
         import re
         source = (ROOT / "scripts" / "project_compatibility.py").read_text(encoding="utf-8")
-        emitted = set(re.findall(r"\badd\('([A-Z_]+)'", source))
+        emitted = set(re.findall(r"\badd\('([A-Z_]+)'(?!\s*\+)", source))
+        # A concatenated prefix is not a category; dynamic dependency categories are exercised below.
+        emitted |= {"DEPENDENCY_UPDATE_AVAILABLE", "DEPENDENCY_CAPABILITY_DEGRADED", "DEPENDENCY_INCOMPATIBLE"}
         emitted |= set(re.findall(r"'[A-Z_]+': '([A-Z_]+)'", source.split("gap_categories = {", 1)[1].split("}", 1)[0]))
         schema = json.loads(SCHEMA.read_text(encoding="utf-8-sig"))
         item = schema["properties"]["compatibility"]["properties"]["diagnostics"]["items"]
@@ -3148,6 +3150,29 @@ class ObservationStateTests(unittest.TestCase):
         self.assertIn("EXPECTATION_MISSING", emitted)
         # Every emitted category has an explicit group decision (no silent default).
         self.assertEqual(emitted - set(project_compatibility._DIAGNOSTIC_GROUP_BY_CATEGORY) - {"WAVE_ASSIGNMENT_MISSING"}, set())
+
+    def test_dependency_diagnostics_and_unknown_evidence_conform_to_status_schema(self) -> None:
+        import dependency_health
+        schema = json.loads(SCHEMA.read_text(encoding="utf-8-sig"))
+        for health, severity, blocking in (("UPDATE_AVAILABLE", "WARNING", False),
+                                          ("CAPABILITY_DEGRADED", "WARNING", False),
+                                          ("INCOMPATIBLE", "ERROR", True),
+                                          ("UNKNOWN", "INFO", False)):
+            with self.subTest(health=health):
+                evidence = dependency_health.unknown()
+                evidence.update(health_status=health, severity=severity, blocking=blocking)
+                with patch.object(dependency_health, "context_mode", return_value=evidence):
+                    status = self.status()
+                self.assertEqual(list(Draft7Validator(schema).iter_errors(status)), [])
+                diagnostics = [item for item in status["compatibility"]["diagnostics"]
+                               if item["category"].startswith("DEPENDENCY_")]
+                self.assertEqual([item["category"] for item in diagnostics],
+                                 [] if health == "UNKNOWN" else ["DEPENDENCY_" + health])
+                for item in diagnostics:
+                    self.assertEqual((item["severity"], item["blocking"], item["diagnostic_group"]),
+                                     (severity, blocking, "projection_health"))
+                status["compatibility"]["dependency_health"][0]["installed"] = "UNKNOWN"
+                self.assertTrue(list(Draft7Validator(schema).iter_errors(status)))
 
     def test_legacy_task_inspect_projection_validates_against_the_status_schema(self) -> None:
         write_file(self.root, "planning/tasks/TASK-009.yml",

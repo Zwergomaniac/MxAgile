@@ -598,6 +598,9 @@ _DIAGNOSTIC_GROUP_BY_CATEGORY = {
     'DONE_BASIS_NOT_RECORDED': 'framework_compat', 'CHANGE_SET_SCHEMA_INVALID': 'framework_compat',
     'EXPECTATION_MISSING': 'framework_compat', 'WAVE_RECONCILIATION_REQUIRED': 'framework_compat',
     'UNASSIGNED': 'optional_metadata',
+    'DEPENDENCY_UPDATE_AVAILABLE': 'projection_health',
+    'DEPENDENCY_CAPABILITY_DEGRADED': 'projection_health',
+    'DEPENDENCY_INCOMPATIBLE': 'projection_health',
 }
 
 

@@ -50,13 +50,13 @@ $resyncHeading = $routingSource.IndexOf('1. **Lifecycle Re-Sync FIRST**')
 $externalChangesHeading = $routingSource.IndexOf('3. **External changes**')
 $projectBrainHeading = $routingSource.IndexOf('4. **Project Brain after Re-Sync**')
 Assert ($resyncHeading -ge 0 -and $externalChangesHeading -gt $resyncHeading -and $projectBrainHeading -gt $externalChangesHeading) 'External change detection follows Lifecycle Re-Sync and precedes Project Brain'
-$guardBeforeDrift = $routingSource.IndexOf('index guard') -lt $routingSource.IndexOf('before Git-derived drift analysis')
-$canonicalLifecycleReadsAllowed = $routingSource -match '(?is)blocked guard does not prevent\s+reading\s+canonical lifecycle contracts'
+$guardBeforeDrift = $routingSource -match 'Git index guard precedes drift/mutations'
+$canonicalLifecycleReadsAllowed = $routingSource -match 'never blocks contract reads'
 Assert ($guardBeforeDrift -and $canonicalLifecycleReadsAllowed) 'Integrity failure blocks drift/mutation but preserves canonical lifecycle reads'
 $externalChangesSection = if ($externalChangesHeading -ge 0 -and $projectBrainHeading -gt $externalChangesHeading) {
     $routingSource.Substring($externalChangesHeading, $projectBrainHeading - $externalChangesHeading)
 } else { '' }
-Assert ($externalChangesSection -match 'BASELINE_REQUIRED' -and $externalChangesSection -match 'not automatic history scanning') 'Missing baseline requires bounded reconciliation and never authorizes a history scan'
+Assert ($externalChangesSection -match 'external-change-reconciliation\.md' -and $externalChangesSection -match 'BASELINE_REQUIRED: no auto history/baseline adoption') 'Missing baseline requires bounded reconciliation and never authorizes a history scan'
 
 # ──────────────────────────────────────────────────────────────
 # A  install-core.ps1: accepts ProvenanceCoreCommit and writes provenance
