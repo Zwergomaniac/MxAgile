@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from unittest import mock
+from unittest import TestCase, mock
 
 from test_control_plane_guard import GuardFixture, ROOT, _git
 
@@ -17,6 +17,74 @@ from execution_identity import ExecutionIdentity
 RUN = 'RUN-main-commit-fixture'
 VALID = {'ModelerVersion': '11.16.0', 'HasModelerVersion': True, 'MPRFormatVersion': 'Version2'}
 PLACEHOLDER = {'ModelerVersion': '(unknown)', 'HasModelerVersion': False}
+
+
+class CommitBoundarySchemaTests(TestCase):
+    def test_canonical_boundary_requires_metadata_only_type(self):
+        from project_compatibility import schema_errors
+        path = 'planning/tasks/TASK-901.yml'
+        task = {'ID': 'TASK-901', 'spec': 'SPEC-901', 'action': 'verified metadata closure'}
+        self.assertEqual(schema_errors(path, task), [])
+        task['completion_boundary'] = 'COMMIT_METADATA_COMPLETE'
+        self.assertTrue(schema_errors(path, task))
+        task['type'] = 'entity'
+        self.assertTrue(schema_errors(path, task))
+        task['type'] = 'other'
+        self.assertEqual(schema_errors(path, task), [])
+
+    def test_legacy_boundary_preserves_untyped_items_but_rejects_model_work(self):
+        from commit_finalization import _document_errors as schema_errors
+        path = 'planning/checklists/W01-implementation-checklist.yaml'
+        task = {'id': 'TASK-901', 'status': 'pending', 'completion_boundary': 'COMMIT_METADATA_COMPLETE'}
+        checklist = {'wave_id': 'W01', 'tasks': [task]}
+        self.assertEqual(schema_errors(path, checklist), [])
+        task['type'] = 'entity'
+        self.assertTrue(schema_errors(path, checklist))
+        del task['completion_boundary']
+        self.assertEqual(schema_errors(path, checklist), [])
+
+
+class CommitBoundaryConsistencyTests(TestCase):
+    def test_same_id_model_task_is_not_hidden_by_a_metadata_checklist_item(self):
+        import commit_finalization as cf
+        ordinary = {'ID': 'TASK-901', 'status': 'pending', 'type': 'entity'}
+        metadata = {'id': 'TASK-901', 'status': 'pending', 'completion_boundary': cf.BOUNDARY}
+        documents = [('planning/tasks/TASK-901.yml', ordinary, [ordinary]),
+                     ('planning/checklists/W01-implementation-checklist.yaml', {'tasks': [metadata]}, [metadata])]
+        with mock.patch.object(cf, '_task_documents', return_value=documents):
+            self.assertEqual(cf.pending_commit_tasks(ROOT, 'W01'), set())
+            ordinary.update(type='other', completion_boundary=cf.BOUNDARY)
+            self.assertEqual(cf.pending_commit_tasks(ROOT, 'W01'), {'TASK-901'})
+            ordinary['status'] = 'blocked'
+            self.assertEqual(cf.pending_commit_tasks(ROOT, 'W01'), set())
+            ordinary.update(status='done', type='entity')
+            del ordinary['completion_boundary']
+            self.assertEqual(cf.pending_commit_tasks(ROOT, 'W01'), {'TASK-901'})
+
+    def test_approved_done_bytes_are_adopted_only_during_bound_publication(self):
+        import base64
+        import tempfile
+        from pathlib import Path
+        import commit_finalization as cf
+        with tempfile.TemporaryDirectory(prefix='mxagile-cf-preimage-') as directory:
+            root = Path(directory)
+            relative = 'process-state.yaml'
+            target = root / relative
+            target.write_bytes(b'done')
+            identity = {'project_root': str(root), 'git_dir': str(root / '.git'), 'branch': 'main', 'head': 'a' * 40}
+            record = {'base': identity, 'stage': 'COMMIT_CREATED', 'closure_sha': 'b' * 40,
+                      'proposal': {'state_binding': {'git_configuration': auth.digest('configuration')}},
+                      'targets': {relative: base64.b64encode(b'done').decode()},
+                      'originals': {relative: base64.b64encode(b'verifying').decode()}}
+            def value(root, *args):
+                return identity['head'] if args == ('rev-parse', 'HEAD') else relative if args[0] == 'diff' else ''
+            with mock.patch.object(transition, 'identity', return_value=identity), \
+                    mock.patch.object(auth, 'git', return_value='configuration'), mock.patch.object(cf, '_value', side_effect=value):
+                with self.assertRaisesRegex(ValueError, 'CF_LIFECYCLE_USER_DRIFT'):
+                    cf._preserved(root, record)
+                record['stage'] = 'PUBLICATION_READY'
+                cf._preserved(root, record)
+            self.assertEqual(target.read_bytes(), b'done')
 
 
 class CommitTransactionTests(GuardFixture):
@@ -239,3 +307,571 @@ class CommitTransactionTests(GuardFixture):
         self.assertEqual(transition.note_inventory(self.root, [self.before])[0]['state'], 'NOTE_MISSING')
         _git(self.root, 'notes', '--ref=mx_metadata', 'add', '-m', note, self.before)
         self.assertEqual(_git(self.root, 'notes', '--ref=mx_metadata', 'show', self.before), note)
+
+
+class WaveFinalizationTests(GuardFixture):
+    """Real Git/Epoch; synthetic host/Notes. A shared committed seed avoids repeated setup."""
+    host = CommitTransactionTests.host
+    payload = CommitTransactionTests.payload
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        import tempfile
+        import yaml
+        cls.seed = GuardFixture('runTest')
+        cls.seed.setUp()
+        seed = cls.seed
+        seed.set_wave('verifying')
+        seed.write('.gitignore', '.concord/\n.mxagile/state/runs/\n')
+        seed.write('app.mpr', 'synthetic marker; not native Mendix acceptance\n')
+        seed.write('payload.txt', 'baseline\n')
+        evidence = seed.write('planning/evidence/verified.txt', 'verified fixture scope\n')
+        refs = [{'path': 'planning/evidence/verified.txt', 'sha256': hashlib.sha256(evidence.read_bytes()).hexdigest()}]
+        process = yaml.safe_load((seed.root / 'planning/lifecycle/process-state.yaml').read_text())
+        process['waves']['W01']['gates'].update({n: {'result': 'passed', 'evidence': {'references': refs}}
+            for n in ('quality_gate', 'ui_verification', 'acceptance_gate')})
+        seed.write_yaml('planning/lifecycle/process-state.yaml', process)
+        seed.write_yaml('planning/checklists/W01-implementation-checklist.yaml', {'wave_id': 'W01', 'tasks': [
+            {'id': 'TASK-262', 'status': 'done', 'action': 'verified implementation'},
+            {'id': 'TASK-263', 'status': 'in_progress', 'action': 'commit metadata completion',
+             'completion_boundary': 'COMMIT_METADATA_COMPLETE'}]})
+        _git(seed.root, 'config', 'user.name', 'fixture')
+        _git(seed.root, 'config', 'user.email', 'fixture@example.invalid')
+        _git(seed.root, 'add', '-A')
+        _git(seed.root, 'commit', '-qm', 'verified wave seed')
+        seed.resync()
+        cls.before_seed = tempfile.TemporaryDirectory(prefix='mxagile-cf-seed-')
+        shutil.copytree(seed.root, cls.before_seed.name, dirs_exist_ok=True)
+        seed.write('payload.txt', 'verified implementation\n')
+        plan = transition.prepare_commit(seed.root, ['payload.txt'], 'feat: verified product', RUN)
+        def note(root, mpr, sha):
+            _git(root, 'notes', '--ref=mx_metadata', 'add', '-f', '-m', json.dumps(VALID), sha)
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=note):
+            cls.product = transition.execute(seed.root, ['commit', plan['proposal']['proposal_id']], RUN,
+                evidence=CommitTransactionTests.host(seed), payload=CommitTransactionTests.payload(seed))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.seed.tearDown()
+        from temp_cleanup import cleanup_temporary_directory
+        cleanup_temporary_directory(cls.before_seed, expected_prefix='mxagile-cf-seed-')
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        import yaml
+        self.temporary = tempfile.TemporaryDirectory(prefix='mxagile-cp-')
+        from pathlib import Path
+        self.root = Path(self.temporary.name)
+        baseline = (self._testMethodName.startswith('test_cf_04') or self._testMethodName.startswith('test_cf_05')
+                    or self._testMethodName == 'test_cf_08_product_commit_failure_fresh_approval')
+        origin = Path(self.before_seed.name) if baseline else self.seed.root
+        shutil.copytree(origin, self.root, dirs_exist_ok=True)
+        epoch_path = self.root / '.concord/context-epoch.yaml'
+        epoch = yaml.safe_load(epoch_path.read_text())
+        epoch['scope']['project'] = str(self.root)
+        self.write_yaml('.concord/context-epoch.yaml', epoch)
+        if not baseline:
+            # Rebind synthetic host receipts only; copied Git product object/metadata stay unchanged.
+            def rebind(value):
+                if isinstance(value, str):
+                    return value.replace(str(self.seed.root), str(self.root)).replace(self.seed.root.as_posix(), self.root.as_posix())
+                if isinstance(value, list):
+                    return [rebind(v) for v in value]
+                if isinstance(value, dict):
+                    return {k: rebind(v) for k, v in value.items()}
+                return value
+            state = self.root / '.mxagile/state/runs/head-transition.json'
+            record = rebind(json.loads(state.read_text()))
+            lease_path = self.root / auth.STORE / (record['proposal']['proposal_id'] + '.json')
+            lease = rebind(json.loads(lease_path.read_text()))
+            lease['proposal_hash'] = auth.digest(lease['proposal'])
+            lease_path.write_text(json.dumps(lease))
+            record['proposal'] = lease['proposal']
+            transition._save(self.root, record)
+            checkpoint = self.root / '.mxagile/state/runs/head-transition-checkpoint.json'
+            receipt = json.loads(checkpoint.read_text())
+            receipt['after_sha256'] = hashlib.sha256(epoch_path.read_bytes()).hexdigest()
+            checkpoint.write_text(json.dumps(receipt))
+        import commit_finalization
+        self.cf = commit_finalization
+        self.notes = []
+
+    def note(self, root, mpr, sha):
+        import yaml
+        epoch = yaml.safe_load((root / '.concord/context-epoch.yaml').read_text())
+        self.assertTrue(sha.startswith(epoch['repository']['commit']))
+        process = yaml.safe_load((root / 'planning/lifecycle/process-state.yaml').read_text())
+        self.assertEqual(process['waves']['W01']['phase'], 'verifying')
+        self.notes.append(sha)
+        _git(root, 'notes', '--ref=mx_metadata', 'add', '-f', '-m', json.dumps(VALID), sha)
+
+    def prepare_close(self):
+        return self.cf.prepare(self.root, self.product['transition_id'], RUN)
+
+    def close(self, plan):
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=self.note):
+            try:
+                return self.cf.execute(self.root, plan['id'], evidence=self.host(), payload=self.payload())
+            except Exception:
+                path = self.cf._path(self.root, plan['id'])
+                if path.is_file():
+                    receipt = json.loads(path.read_text())
+                    print(json.dumps({key: receipt.get(key) for key in ('stage', 'epoch_results', 'failures')}, indent=2))
+                raise
+
+    def assert_not_done(self):
+        import yaml
+        process = yaml.safe_load((self.root / 'planning/lifecycle/process-state.yaml').read_text())
+        checklist = yaml.safe_load((self.root / 'planning/checklists/W01-implementation-checklist.yaml').read_text())
+        self.assertEqual(process['waves']['W01']['phase'], 'verifying')
+        self.assertEqual(checklist['tasks'][-1]['status'], 'in_progress')
+        committed = yaml.safe_load(_git(self.root, 'show', 'HEAD:planning/lifecycle/process-state.yaml'))
+        self.assertEqual(committed['waves']['W01']['phase'], 'verifying')
+
+    def test_cf_01_normal_truthful_stable_completion(self):
+        import yaml
+        plan = self.prepare_close()
+        result = self.close(plan)
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertEqual(_git(self.root, 'status', '--porcelain', '--untracked-files=all'), '')
+        process = yaml.safe_load((self.root / 'planning/lifecycle/process-state.yaml').read_text())
+        self.assertEqual(process['waves']['W01']['phase'], 'done')
+        epoch = yaml.safe_load((self.root / '.concord/context-epoch.yaml').read_text())
+        self.assertTrue(result['head'].startswith(epoch['repository']['commit']))
+        self.assertEqual(epoch['lifecycle']['current_phase'], 'done')
+        self.assertEqual(_git(self.root, 'rev-list', '--count', self.product['head'] + '..HEAD'), '1')
+        self.assertEqual(transition.note_inventory(self.root, [self.product['head'], result['head']])[1]['state'], 'NOTE_VALID')
+
+    def test_cf_02_exact_note_sha_and_cf_03_no_phase_rollback(self):
+        plan = self.prepare_close()
+        result = self.close(plan)
+        self.assertEqual(self.notes, [result['head']])
+        self.assertNotEqual(result['head'], self.product['head'])
+        self.assertEqual(self.cf.load(self.root, plan['id'])['history'].count('COMMIT_CREATED'), 1)
+
+    def test_cf_04_commit_interrupted_before_epoch(self):
+        self.write('payload.txt', 'verified implementation\n')
+        plan = transition.prepare_commit(self.root, ['payload.txt'], 'feat: verified product', RUN)
+        before = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        with mock.patch.object(transition, '_finish', side_effect=KeyboardInterrupt('boundary after commit')):
+            with self.assertRaises(KeyboardInterrupt):
+                transition.execute(self.root, ['commit', plan['proposal']['proposal_id']], RUN,
+                    evidence=self.host(), payload=self.payload())
+        record = transition.status(self.root)
+        self.assertEqual(record['state'], 'RESYNC_REQUIRED')
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), before)
+        self.assert_not_done()
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=self.note):
+            product = transition.resume(self.root, record['transition_id'], evidence=self.host(), payload=self.payload('resume'))
+            final = self.cf.prepare(self.root, product['transition_id'], RUN)
+            self.cf.execute(self.root, final['id'], evidence=self.host(), payload=self.payload())
+        self.assertEqual(_git(self.root, 'rev-list', '--count', record['base']['head'] + '..HEAD'), '2')
+
+    def test_cf_04_native_commit_survives_missing_poststate(self):
+        import subprocess
+        self.write('payload.txt', 'verified implementation\n')
+        script = '\n'.join([
+            'import sys,os,subprocess', 'from pathlib import Path',
+            'root,source=sys.argv[1:]',
+            "sys.path[:0]=[str(Path(source)/'tests'),str(Path(source)/'scripts'),str(Path(source)/'experiments/control-plane')]",
+            'import test_commit_transaction as fixture',
+            "host=fixture.CommitTransactionTests('runTest');host.root=Path(root)",
+            "plan=fixture.transition.prepare_commit(host.root,['payload.txt'],'feat: verified product',fixture.RUN)",
+            'original=subprocess.run',
+            'def killed_after_commit(command,*args,**kwargs):',
+            '    result=original(command,*args,**kwargs)',
+            "    if isinstance(command,list) and 'commit' in command and '--cleanup=verbatim' in command and result.returncode==0: os._exit(71)",
+            '    return result',
+            'subprocess.run=killed_after_commit',
+            "fixture.transition.execute(host.root,['commit',plan['proposal']['proposal_id']],fixture.RUN,evidence=host.host(),payload=host.payload())"])
+        result = subprocess.run([sys.executable, '-c', script, str(self.root), str(ROOT)],
+                                capture_output=True, text=True, timeout=900)
+        self.assertEqual(result.returncode, 71, result.stderr)
+        record = transition.status(self.root)
+        self.assertEqual(record['state'], 'RUNNING')
+        self.assertNotIn('expected_tree', record)
+        self.assertNotIn('post_identity', record)
+        sha = _git(self.root, 'rev-parse', 'HEAD')
+        self.assertNotEqual(sha, record['base']['head'])
+        self.assert_not_done()
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=self.note):
+            recovered = self.cf.resume_product(self.root, record['transition_id'], evidence=self.host(), payload=self.payload('resume'))
+        self.assertEqual(recovered['head'], sha)
+        final = transition.status(self.root)
+        self.assertFalse(final['product_recovery']['native_exit_observed'])
+        self.assertEqual(final['product_recovery']['kind'], 'BOUNDED_OWNED_COMMIT_PROOF')
+        self.assertEqual(_git(self.root, 'rev-list', '--count', record['base']['head'] + '..HEAD'), '1')
+
+    def test_cf_05_epoch_interrupted_before_note(self):
+        self.write('payload.txt', 'verified implementation\n')
+        plan = transition.prepare_commit(self.root, ['payload.txt'], 'feat: verified product', RUN)
+        with mock.patch.object(transition, '_finish_commit_metadata', side_effect=KeyboardInterrupt('before note')):
+            with self.assertRaises(KeyboardInterrupt):
+                transition.execute(self.root, ['commit', plan['proposal']['proposal_id']], RUN,
+                    evidence=self.host(), payload=self.payload())
+        record = transition.status(self.root)
+        self.assert_not_done()
+        self.assertEqual(transition.note_inventory(self.root, [record['post_identity']['head']])[0]['state'], 'NOTE_MISSING')
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=self.note):
+            transition.resume(self.root, record['transition_id'], evidence=self.host(), payload=self.payload('resume'))
+        self.assertEqual(_git(self.root, 'rev-list', '--count', record['base']['head'] + '..HEAD'), '1')
+
+    def test_cf_06_note_success_before_lifecycle_finalization(self):
+        self.assertEqual(transition.note_inventory(self.root, [self.product['head']])[0]['state'], 'NOTE_VALID')
+        self.assert_not_done()
+        plan = self.prepare_close()
+        with mock.patch.object(self.cf, '_publish', side_effect=KeyboardInterrupt('before task publication')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.close(plan)
+        self.assert_not_done()
+        self.assertEqual(self.cf.load(self.root, plan['id'])['stage'], 'PUBLICATION_READY')
+        self.assertEqual(self.close(plan)['state'], 'COMPLETED')
+
+    def test_cf_07_twice_does_not_recommit_or_rewrite_notes(self):
+        plan = self.prepare_close()
+        first = self.close(plan)
+        with mock.patch.object(transition, '_write_mendix_note') as writer:
+            second = self.cf.execute(self.root, plan['id'], evidence=self.host(), payload=self.payload())
+        self.assertEqual(second['state'], 'ALREADY_COMPLETED')
+        self.assertEqual(first['head'], second['head'])
+        writer.assert_not_called()
+
+    def test_cf_08_commit_failure_keeps_verifying_and_supports_retry(self):
+        plan = self.prepare_close()
+        original = self.cf._git
+        def reject(root, *args, **kwargs):
+            if args[:1] == ('commit',):
+                import subprocess
+                return subprocess.CompletedProcess(args, 1, b'', b'fixture precommit failure')
+            return original(root, *args, **kwargs)
+        with mock.patch.object(self.cf, '_git', side_effect=reject), self.assertRaisesRegex(ValueError, 'CF_COMMIT_FAILED'):
+            self.close(plan)
+        self.assert_not_done()
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.product['head'])
+        self.assertEqual(self.close(plan)['state'], 'COMPLETED')
+
+    def test_cf_08_product_commit_failure_fresh_approval(self):
+        import subprocess
+        self.write('payload.txt', 'verified implementation\n')
+        before = (self.root / 'payload.txt').read_bytes()
+        plan = transition.prepare_commit(self.root, ['payload.txt'], 'feat: verified product', RUN)
+        original = subprocess.run
+        def reject_commit(command, *args, **kwargs):
+            if isinstance(command, list) and 'commit' in command and '--cleanup=verbatim' in command:
+                return subprocess.CompletedProcess(command, 1, '', 'fixture precommit failure')
+            return original(command, *args, **kwargs)
+        with mock.patch.object(subprocess, 'run', side_effect=reject_commit), self.assertRaises(transition.TransitionError):
+            transition.execute(self.root, ['commit', plan['proposal']['proposal_id']], RUN,
+                               evidence=self.host(), payload=self.payload())
+        failed = transition.status(self.root)
+        self.assertEqual(failed['state'], 'TRANSITION_INCOMPLETE')
+        aborted = self.cf.abort_product(self.root, failed['transition_id'], evidence=self.host(), payload=self.payload('abort'))
+        self.assertEqual(aborted['state'], 'ABORTED')
+        self.assertEqual((self.root / 'payload.txt').read_bytes(), before)
+        self.assertEqual(auth.load(self.root, plan['proposal']['proposal_id'])['state'], 'FAILED')
+        self.assert_not_done()
+        fresh = transition.prepare_commit(self.root, ['payload.txt'], 'feat: verified product', RUN)
+        self.assertNotEqual(fresh['proposal']['proposal_id'], plan['proposal']['proposal_id'])
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=self.note):
+            result = transition.execute(self.root, ['commit', fresh['proposal']['proposal_id']], RUN,
+                                        evidence=self.host(), payload=self.payload())
+        self.assertEqual(result['state'], 'COMPLETED')
+        self.assertEqual(auth.load(self.root, plan['proposal']['proposal_id'])['state'], 'FAILED')
+        self.assertEqual(auth.load(self.root, fresh['proposal']['proposal_id'])['state'], 'CONSUMED')
+
+    def test_cf_09_epoch_failure_is_resumable(self):
+        plan = self.prepare_close()
+        with mock.patch.object(self.cf, '_epoch', side_effect=ValueError('CF_EPOCH_WRITE_FAILED')):
+            with self.assertRaisesRegex(ValueError, 'CF_EPOCH_WRITE_FAILED'):
+                self.close(plan)
+        self.assert_not_done()
+        sha = self.cf.load(self.root, plan['id'])['closure_sha']
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.product['head'])
+        self.assertEqual(self.close(plan)['head'], sha)
+
+    def test_cf_10_note_write_failure_is_resumable(self):
+        plan = self.prepare_close()
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=RuntimeError('note provider failed')):
+            with self.assertRaisesRegex(RuntimeError, 'note provider failed'):
+                self.cf.execute(self.root, plan['id'], evidence=self.host(), payload=self.payload())
+        self.assert_not_done()
+        sha = self.cf.load(self.root, plan['id'])['closure_sha']
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.product['head'])
+        self.assertEqual(self.close(plan)['head'], sha)
+
+    def test_cf_11_note_verification_failure_never_promotes(self):
+        plan = self.prepare_close()
+        def invalid(root, mpr, sha):
+            _git(root, 'notes', '--ref=mx_metadata', 'add', '-f', '-m', json.dumps(PLACEHOLDER), sha)
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=invalid):
+            with self.assertRaisesRegex(ValueError, 'CF_NOTE_VERIFICATION_FAILED'):
+                self.cf.execute(self.root, plan['id'], evidence=self.host(), payload=self.payload())
+        self.assert_not_done()
+        self.assertEqual(self.close(plan)['state'], 'COMPLETED')
+
+    def test_cf_12_unrelated_product_dirtiness_is_not_adopted(self):
+        self.write('payload.txt', 'unrelated later work\n')
+        before = (self.root / 'payload.txt').read_bytes()
+        with self.assertRaisesRegex(ValueError, 'CF_PREEXISTING_WORKTREE_CHANGES'):
+            self.prepare_close()
+        self.assertEqual((self.root / 'payload.txt').read_bytes(), before)
+        self.assert_not_done()
+
+    def test_cf_13_preexisting_consumer_lifecycle_changes_preserved(self):
+        import yaml
+        relative = 'planning/lifecycle/process-state.yaml'
+        process = yaml.safe_load((self.root / relative).read_text())
+        process['waves']['W01']['phase'] = 'done'
+        self.write_yaml(relative, process)
+        before = (self.root / relative).read_bytes()
+        with self.assertRaisesRegex(ValueError, 'CF_PREEXISTING_WORKTREE_CHANGES'):
+            self.prepare_close()
+        self.assertEqual((self.root / relative).read_bytes(), before)
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.product['head'])
+
+    def test_cf_14_subagent_cannot_finalize(self):
+        plan = self.prepare_close()
+        with self.assertRaisesRegex(ValueError, 'SUBAGENT_COMMIT_DENIED'):
+            self.cf.execute(self.root, plan['id'], evidence=self.host('SUBAGENT'), payload=self.payload())
+        self.assert_not_done()
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+
+    def test_cf_15_main_scope_approval_is_consumed_only_once(self):
+        plan = self.prepare_close()
+        self.close(plan)
+        lease = auth.load(self.root, plan['proposal_id'])
+        self.assertEqual(lease['state'], 'CONSUMED')
+        approvals = [event['actor'] for event in lease['audit'] if event['state'] == 'AUTHORIZED']
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(approvals[0]['execution_identity']['execution_role'], 'MAIN')
+
+    def test_cf_16_missing_commit_authorization_denied(self):
+        plan = self.prepare_close()
+        host = enforcement.HostBoundaryEvidence(attest_execution_identity=self.host().attest_execution_identity)
+        with self.assertRaisesRegex(ValueError, 'CF_EXPLICIT_COMMIT_AUTHORIZATION_REQUIRED'):
+            self.cf.execute(self.root, plan['id'], evidence=host, payload=self.payload())
+        self.assert_not_done()
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.product['head'])
+
+    def test_cf_17_incomplete_gates_fail_closed(self):
+        import yaml
+        path = 'planning/lifecycle/process-state.yaml'
+        process = yaml.safe_load((self.root / path).read_text())
+        process['waves']['W01']['gates']['quality_gate']['result'] = 'failed'
+        self.write_yaml(path, process)
+        with self.assertRaisesRegex(ValueError, 'CF_EXIT_GATE_INCOMPLETE'):
+            self.cf._targets(self.root)
+        self.assert_not_done()
+
+    def test_cf_18_typed_commit_task_can_remain_pending_during_verification(self):
+        facts = transition.guard.load_project_facts(self.root)
+        facts.process_state['waves']['W01']['phase'] = 'implementing'
+        request = {'mission_id': facts.mission['mission_id'], 'wave_id': 'W01', 'target_phase': 'verifying',
+            'implementation_completion': {'state': 'implementation_terminal', 'evidence_references': []}}
+        self.assertEqual(transition.guard.can_transition(facts, request)['verdict'], 'pass')
+        self.assert_not_done()
+        plan = self.prepare_close()
+        self.assertEqual(self.close(plan)['state'], 'COMPLETED')
+
+    def test_cf_19_resume_after_process_restart(self):
+        import subprocess
+        plan = self.prepare_close()
+        with mock.patch.object(self.cf, '_publish', side_effect=KeyboardInterrupt('process boundary')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.close(plan)
+        self.assert_not_done()
+        script = "\n".join([
+            'import sys,json',
+            'from pathlib import Path',
+            'root,source,identifier=sys.argv[1:]',
+            "sys.path[:0]=[str(Path(source)/'tests'),str(Path(source)/'scripts'),str(Path(source)/'experiments/control-plane')]",
+            'import test_commit_transaction as fixture',
+            'import commit_finalization as cf',
+            "host=fixture.CommitTransactionTests('runTest');host.root=Path(root)",
+            'print(json.dumps(cf.execute(Path(root),identifier,evidence=host.host(),payload=host.payload())))'])
+        result = subprocess.run([sys.executable, '-c', script, str(self.root), str(ROOT), plan['id']],
+                                capture_output=True, text=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['state'], 'COMPLETED')
+        self.assertEqual(_git(self.root, 'status', '--porcelain'), '')
+
+    def test_cf_20_push_authority_absent_and_parent_receipt_preserved(self):
+        plan = self.prepare_close()
+        before = (self.root / '.mxagile/state/runs/head-transition.json').read_bytes()
+        result = self.close(plan)
+        self.assertFalse(result['push_authorized'])
+        self.assertEqual((self.root / '.mxagile/state/runs/head-transition.json').read_bytes(), before)
+        payload = {'tool_name': 'Bash', 'tool_input': {'command': 'git push'}, 'session_id': 'SESSION-main', 'tool_use_id': 'TOOL-push'}
+        self.assertNotEqual(enforcement.decide(self.root, payload, evidence=self.host())['decision'], 'allow')
+
+    def test_typed_task_cannot_be_completed_or_untyped_by_ordinary_write(self):
+        import yaml
+        path = self.root / 'planning/checklists/W01-implementation-checklist.yaml'
+        original = yaml.safe_load(path.read_text())
+        for strip_boundary in (False, True):
+            candidate = __import__('copy').deepcopy(original)
+            candidate['tasks'][-1]['status'] = 'done'
+            if strip_boundary:
+                del candidate['tasks'][-1]['completion_boundary']
+            payload = {'tool_name': 'Write', 'tool_input': {'file_path': str(path), 'content': yaml.safe_dump(candidate)}}
+            result = enforcement._prevalidate_candidate(self.root, payload)
+            self.assertEqual(result['reason'], 'CANONICAL_FINALIZATION_REQUIRED', result)
+        self.assert_not_done()
+
+    def test_pending_closure_blocks_prevalidated_mutation(self):
+        self.prepare_close()
+        payload = {'tool_name': 'Edit', 'tool_input': {'file_path': str(self.root / 'planning/lifecycle/process-state.yaml')},
+                   'session_id': 'SESSION-main', 'tool_use_id': 'TOOL-edit', 'cwd': str(self.root)}
+        with mock.patch.object(enforcement, '_prevalidate_candidate', return_value={'decision': 'allow'}) as validator:
+            result = enforcement.decide(self.root, payload, evidence=self.host())
+        self.assertEqual(result['decision'], 'deny')
+        self.assertEqual(result['reason'], 'COMMIT_FINALIZATION_PENDING')
+        validator.assert_not_called()
+        self.assert_not_done()
+
+    def test_completed_metadata_repair_requires_fresh_scope_preserves_user_work(self):
+        plan = self.prepare_close()
+        completed = self.close(plan)
+        original = (self.root / auth.STORE / (plan['proposal_id'] + '.json')).read_bytes()
+        _git(self.root, 'notes', '--ref=mx_metadata', 'add', '-f', '-m', json.dumps(PLACEHOLDER), completed['head'])
+        self.assertTrue(self.cf.completed_metadata_degraded(self.root, completed['head']))
+        edit = {'tool_name': 'Edit', 'tool_input': {'file_path': str(self.root / 'planning/lifecycle/process-state.yaml')},
+                'session_id': 'SESSION-main', 'tool_use_id': 'TOOL-edit', 'cwd': str(self.root)}
+        with mock.patch.object(enforcement, '_prevalidate_candidate', return_value={'decision': 'allow'}) as validator:
+            decision = enforcement.decide(self.root, edit, evidence=self.host())
+        self.assertEqual(decision['reason'], 'COMMIT_FINALIZATION_METADATA_DEGRADED')
+        validator.assert_not_called()
+        self.write('app.mpr', 'unrelated future local model\n')
+        self.write('user-later.txt', 'later user work\n')
+        _git(self.root, 'add', 'app.mpr')
+        before = {p: (self.root / p).read_bytes() for p in ('app.mpr', 'user-later.txt', '.concord/context-epoch.yaml',
+                  'planning/lifecycle/process-state.yaml', 'planning/mission/mission-state.yaml')}
+        index = transition._git_bytes(self.root, 'ls-files', '--stage', '-z')
+        host = enforcement.HostBoundaryEvidence(attest_execution_identity=self.host().attest_execution_identity)
+        with self.assertRaisesRegex(ValueError, 'CF_FRESH_METADATA_APPROVAL_REQUIRED'):
+            self.cf.repair_metadata(self.root, plan['id'], RUN, evidence=host, payload=self.payload('repair'))
+        calls = []
+        def historical_note(root, mpr, sha):
+            calls.append(sha)
+            _git(root, 'notes', '--ref=mx_metadata', 'add', '-f', '-m', json.dumps(VALID), sha)
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=historical_note):
+            result = self.cf.repair_metadata(self.root, plan['id'], RUN, evidence=self.host(), payload=self.payload('repair'))
+        self.assertEqual(result['state'], 'METADATA_REPAIRED')
+        self.assertFalse(self.cf.completed_metadata_degraded(self.root, completed['head']))
+        self.assertEqual(calls, [completed['head']])
+        self.assertEqual((self.root / auth.STORE / (plan['proposal_id'] + '.json')).read_bytes(), original)
+        self.assertEqual(transition._git_bytes(self.root, 'ls-files', '--stage', '-z'), index)
+        self.assertEqual({p: (self.root / p).read_bytes() for p in before}, before)
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), completed['head'])
+        with mock.patch.object(transition, '_write_mendix_note') as writer:
+            replay = self.cf.repair_metadata(self.root, plan['id'], RUN, evidence=self.host(), payload=self.payload('repair'))
+        self.assertEqual(replay['state'], 'ALREADY_METADATA_COMPLETE')
+        writer.assert_not_called()
+
+    def test_private_commit_before_receipt_reuses_owned_object(self):
+        plan = self.prepare_close()
+        with mock.patch.object(self.cf, '_accept_commit', side_effect=KeyboardInterrupt('commit before receipt')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.close(plan)
+        receipt = self.cf.load(self.root, plan['id'])
+        self.assertEqual(receipt['stage'], 'COMMIT_READY')
+        self.assert_not_done()
+        prospective = self.cf._value(self.root, 'rev-parse', 'HEAD', env=self.cf._private_environment(self.root, receipt))
+        result = self.close(plan)
+        self.assertEqual(result['head'], prospective)
+        self.assertEqual(_git(self.root, 'rev-list', '--count', self.product['head'] + '..HEAD'), '1')
+
+    def test_partial_lifecycle_publication_resumes_without_overwrite(self):
+        import yaml
+        plan = self.prepare_close()
+        original = self.cf.atomic_replace
+        process_path = self.root / 'planning/lifecycle/process-state.yaml'
+        def interrupt(path, data):
+            if path == process_path:
+                raise KeyboardInterrupt('after task before wave file')
+            return original(path, data)
+        with mock.patch.object(self.cf, 'atomic_replace', side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.close(plan)
+        receipt = self.cf.load(self.root, plan['id'])
+        self.assertEqual(receipt['stage'], 'PUBLICATION_READY')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), receipt['closure_sha'])
+        self.assertEqual(yaml.safe_load(process_path.read_text())['waves']['W01']['phase'], 'verifying')
+        self.assertEqual(yaml.safe_load((self.root / 'planning/checklists/W01-implementation-checklist.yaml').read_text())['tasks'][-1]['status'], 'done')
+        self.assertEqual(transition.note_inventory(self.root, [receipt['closure_sha']])[0]['state'], 'NOTE_VALID')
+        self.assertEqual(self.close(plan)['state'], 'COMPLETED')
+        self.assertEqual(_git(self.root, 'status', '--porcelain'), '')
+
+    def test_consumed_lease_before_final_receipt_is_idempotent(self):
+        plan = self.prepare_close()
+        original = auth.finish
+        def after_finish(root, proposal, lease, result, **kwargs):
+            value = original(root, proposal, lease, result, **kwargs)
+            if proposal == plan['proposal_id'] and kwargs.get('complete'):
+                raise KeyboardInterrupt('after consume before receipt')
+            return value
+        with mock.patch.object(auth, 'finish', side_effect=after_finish):
+            with self.assertRaises(KeyboardInterrupt):
+                self.close(plan)
+        self.assertEqual(auth.load(self.root, plan['proposal_id'])['state'], 'CONSUMED')
+        self.assertEqual(self.close(plan)['state'], 'COMPLETED')
+        lease = auth.load(self.root, plan['proposal_id'])
+        self.assertEqual(sum(item['state'] == 'CONSUMED' for item in lease['audit']), 1)
+        self.assertFalse((__import__('pathlib').Path(transition.identity(self.root)['git_dir']) / 'index.lock').exists())
+
+    def test_receipt_stage_cannot_replace_consumed_scope_authority(self):
+        plan = self.prepare_close()
+        plan['stage'] = 'AUTHORIZED'
+        plan['lease_id'] = 'caller-invented-lease'
+        self.cf._save(self.root, plan)
+        with self.assertRaisesRegex(ValueError, 'CF_ACTIVE_LEASE_REQUIRED'):
+            self.close(plan)
+        self.assertEqual(auth.load(self.root, plan['proposal_id'])['state'], 'PROPOSED')
+        self.assert_not_done()
+
+    def test_preparation_interruption_leaves_inert_proposal_and_fresh_retry(self):
+        captured = []
+        original = auth.propose
+        def observe(root, proposal):
+            result = original(root, proposal)
+            captured.append(result['proposal']['proposal_id'])
+            return result
+        with mock.patch.object(auth, 'propose', side_effect=observe), \
+             mock.patch.object(self.cf, '_save', side_effect=KeyboardInterrupt('proposal before receipt')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.prepare_close()
+        self.assertFalse(auth.active(self.root))
+        self.assertEqual(auth.load(self.root, captured[0])['state'], 'PROPOSED')
+        recovered = self.prepare_close()
+        self.assertNotEqual(recovered['proposal_id'], captured[0])
+        self.assertEqual(self.close(recovered)['state'], 'COMPLETED')
+
+    def test_metadata_repair_authorized_before_consume_resumes_without_regrant(self):
+        plan = self.prepare_close()
+        completed = self.close(plan)
+        _git(self.root, 'notes', '--ref=mx_metadata', 'add', '-f', '-m', json.dumps(PLACEHOLDER), completed['head'])
+        with mock.patch.object(auth, 'consume', side_effect=KeyboardInterrupt('approval before consume')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.cf.repair_metadata(self.root, plan['id'], RUN, evidence=self.host(), payload=self.payload('repair'))
+        proposal = auth.active(self.root)['proposal']['proposal_id']
+        self.assertEqual(auth.load(self.root, proposal)['state'], 'AUTHORIZED')
+        def historical_note(root, mpr, sha):
+            _git(root, 'notes', '--ref=mx_metadata', 'add', '-f', '-m', json.dumps(VALID), sha)
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=historical_note), \
+             mock.patch.object(auth, 'grant_main_commit') as grant:
+            result = self.cf.repair_metadata(self.root, plan['id'], RUN, evidence=self.host(), payload=self.payload('repair'))
+        self.assertEqual(result['state'], 'METADATA_REPAIRED')
+        grant.assert_not_called()
+
+    def test_unused_preparation_cancel_preserves_bytes_and_allows_fresh_approval(self):
+        plan = self.prepare_close()
+        before = {p: (self.root / p).read_bytes() for p in plan['targets']}
+        self.assertEqual(self.cf.cancel(self.root, plan['id'], evidence=self.host(), payload=self.payload('cancel'))['state'], 'REVOKED')
+        self.assertEqual({p: (self.root / p).read_bytes() for p in before}, before)
+        self.assertFalse(self.cf.pending(self.root))
+        self.assertEqual(auth.load(self.root, plan['proposal_id'])['state'], 'STALE')
+        fresh = self.prepare_close()
+        self.assertNotEqual(fresh['id'], plan['id'])
+        self.assertEqual(self.close(fresh)['state'], 'COMPLETED')

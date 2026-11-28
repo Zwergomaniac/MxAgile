@@ -43,6 +43,90 @@ passing synthetic tests cannot promote it to PASS.
 changing global model settings. Requested profile and actual spawned model must be observed
 separately before declaring HIGH/Opus or MID/Sonnet routing accepted.
 
+## Canonical Commit Finalization
+
+`MAIN_WAVE_FINALIZATION` closes an already verified, commit-backed Wave. It composes
+with the existing Main product-commit/Epoch/mxcli route, without replacing approval,
+execution identity or Checkpoint B recovery. It requires a separate exact lifecycle-only
+commit approval. No Child, UNKNOWN, generic model write or serialized
+`commit_finalization: true` flag confers closure authority. No push, new Wave activation,
+model mutation, history rewrite or consumer-WIP adoption is included.
+
+A metadata-only final task may explicitly declare
+`completion_boundary: COMMIT_METADATA_COMPLETE`. A canonical Task must have `type: other`;
+a legacy checklist item may omit type. Never infer this from prose or use it to disguise
+unfinished implementation. Only these pending/in-progress tasks may remain open when
+implementation enters verifying; failed, blocked and ordinary unfinished tasks still block.
+
+### Closure ordering
+
+1. Finish the authorized product commit through the existing canonical route: captured
+   SHA, Epoch, native Notes, verification and consumed lease. Keep the Wave verifying and
+   commit-dependent tasks nonterminal; never roll back to implementing for permission.
+2. Prepare a schema-valid lifecycle target from passed, fingerprinted exit gates. Reject
+   pre-existing WIP and non-regular targets. Approve its exact paths, preimages and hashes.
+3. Create the closure commit using native Git and normal hooks on an owned private
+   detached HEAD and private index. Objects are shared, but no product branch or worktree
+   is created and public HEAD does not advance.
+4. Write a bound prospective Epoch for the closure SHA. Produce and verify canonical
+   `mx_metadata` for every bound product SHA and the closure SHA; no implicit HEAD,
+   agent-generated version/format, alternate Notes ref or force fallback.
+5. Prepare the final done Epoch against the unchanged public HEAD and approved target,
+   preserving evidence. This is a write-ahead projection, not public Wave completion.
+6. Revalidate Notes, Epoch witness, identity, user bytes and index. Publish the branch
+   by compare-and-swap, then exact lifecycle files/index. Consume the closure lease and
+   record completion only after the repository is clean and HEAD == Epoch.
+
+Until publication, working files and the public Git tree remain verifying. A private
+commit object is not operational Done. Epoch may temporarily reference the future closure
+SHA, while the pending bound receipt blocks delivery writes, publication and next-Wave
+activation. Git, files and Epoch are not one atomic filesystem transaction: their declared
+ordering and persistent witnesses support partial publication without a false phase rollback.
+
+Mission-derived completion applies only after all declared scoped Waves are done. Additional
+required criteria must already be explicitly complete. Closure does not invent criterion
+success, close other scoped Waves or move canonical tracked lifecycle into runtime-only state.
+
+### Recovery and native boundary
+
+Use installed `control-plane/commit_finalization.py` through a trusted host bridge:
+`prepare`, `execute`, `resume` and read-only `status`. Mutating SDK calls require bound
+HostBoundaryEvidence. Standalone CLI cannot manufacture MAIN rights; it only reports an
+already host-controlled prepared/completed result. Unavailable native identity remains
+BLOCKED_NOT_OBSERVABLE; synthetic identity/Notes fixtures cannot establish native acceptance.
+
+- Product commit before poststate/Epoch receipt: `resume-product` verifies original Main
+  lease, exact parent/message/scope/tree, owning reflog and preserved bytes, then resumes
+  canonical postflight. Native exit lost to process death remains explicitly unobserved;
+  successful operation proof is separate from that observation.
+- Failed product commit without HEAD advancement: `abort-product` preserves staged/product
+  bytes and failed evidence, terminates the lease, and requires a fresh commit approval.
+- Expired or abandoned preparation before lease execution: Main `cancel` revokes only
+  the unused preparation, without changing project bytes. A new preparation requires
+  fresh approval; an already executing closure is resumed, not cancelled.
+- Private closure commit before receipt: attest private HEAD/tree/reflog and reuse the object.
+- Epoch replaced before stage save: reuse its exact write-ahead hash witness.
+- Note write/verification incomplete: inspect bound SHAs, write via the canonical producer
+  and verify again. Lifecycle remains pre-finalization; do not grant generic model rights.
+- Partial publication: accept only approved old/new bytes and owned branch CAS; resume
+  remaining files/index. Never overwrite unrelated edits or delete a foreign Git lock.
+  An owned hardlinked index-lock token supports process restart.
+- Lease consumed before completion receipt: verify the exact result and save completion
+  without consuming again. Completed replay checks current Notes/Epoch, not just history.
+- Metadata degraded after completion: `repair-metadata` requires a new typed Main scope
+  approval, bound to the terminal closure and exact historical SHAs. It preserves HEAD,
+  Epoch, user files/staging and the original consumed completion lease.
+
+Receipts distinguish interrupted/resumable, failed/resumable, bounded recovery and
+human-required drift. Unreadable native Notes, changed HEAD/configuration, foreign locks,
+evidence drift and user edits fail closed. Manual receipt edits are not supported recovery.
+Unknown ownership requires an explicit decision, not cleanup or a fabricated PASS.
+
+The optional task boundary adds no mandatory migration and no new public Wave phase.
+Already-done dirty lifecycle files are not auto-adoptable by `prepare`. Core update must
+preserve consumer bytes and ownership. CAP's W24 checklist/process/Mission changes remain
+historical evidence pending separately approved normalization; no CAP migration is implicit.
+
 ### Repairing post-completion mx_metadata degradation
 
 Fetch may degrade canonical Notes after a commit has completed. `resume` must not report

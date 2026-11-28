@@ -104,6 +104,7 @@ param(
 
     [string]$ExpectedHead = "",
     [string]$ExpectedCheckpointSha256 = "",
+    [string]$FinalizationId = "",
     [switch]$PreserveEvidence,
     [switch]$WriteHandoffCopy
 )
@@ -114,6 +115,18 @@ Set-StrictMode -Version Latest
 $ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
 if (-not (Test-Path -LiteralPath $ProjectRoot -PathType Container)) {
     throw "ProjectRoot not found: $ProjectRoot"
+}
+
+$finalizationContext = $null
+if ($FinalizationId) {
+    $finalizationTool = Join-Path $ProjectRoot '.mxagile/tools/control-plane/commit_finalization.py'
+    if (-not (Test-Path -LiteralPath $finalizationTool)) {
+        $finalizationTool = Join-Path (Split-Path -Parent $PSScriptRoot) 'experiments/control-plane/commit_finalization.py'
+    }
+    $output = & python -B $finalizationTool --project-root $ProjectRoot checkpoint-preflight --id $FinalizationId --expected-head $ExpectedHead --before-hash $ExpectedCheckpointSha256 --phase $CurrentPhase
+    if ($LASTEXITCODE -ne 0) { throw 'CF_CHECKPOINT_PREFLIGHT_FAILED' }
+    $finalizationContext = ($output -join "`n") | ConvertFrom-Json
+    if ($finalizationContext.state -ne 'READY_FOR_RESYNC') { throw 'CF_CHECKPOINT_PREFLIGHT_FAILED' }
 }
 
 $coreProvenancePath = Join-Path $ProjectRoot '.mxagile/state/core-provenance.json'
@@ -134,6 +147,7 @@ if (Test-Path -LiteralPath $coreProvenancePath -PathType Leaf) {
         # the preflight's authoritative inference instead of consuming the next flag.
         $preflightArgs = @('-B', $compatibilityTool, 'resync-preflight', '--project-root', $ProjectRoot)
         foreach ($option in @(@('--mission-id', $MissionId), @('--wave', $Wave), @('--phase', $CurrentPhase))) {
+            if ($FinalizationId -and $option[0] -eq '--phase') { continue }
             if (-not [string]::IsNullOrWhiteSpace($option[1])) { $preflightArgs += $option }
         }
         $preflightOutput = & $python.Source @preflightArgs
@@ -162,7 +176,7 @@ if (Test-Path -LiteralPath $coreProvenancePath -PathType Leaf) {
         }
         $MissionId = $preflight.mission_id
         $Wave = $preflight.wave_id
-        $CurrentPhase = $preflight.phase
+        $CurrentPhase = if ($FinalizationId) { $finalizationContext.phase } else { $preflight.phase }
     }
 }
 
@@ -237,6 +251,10 @@ if ($LASTEXITCODE -eq 0 -and $b) { $branch = ($b | Out-String).Trim() }
 
 $c = & git -C $ProjectRoot rev-parse --short HEAD 2>$null
 if ($LASTEXITCODE -eq 0 -and $c) { $commit = ($c | Out-String).Trim() }
+if ($FinalizationId) {
+    $commit = $finalizationContext.commit
+    $MissionStatus = $finalizationContext.mission_status
+}
 
 $d = & git -C $ProjectRoot status --porcelain 2>$null
 if ($LASTEXITCODE -eq 0) { $workingTree = if ($d) { "dirty" } else { "clean" } }
@@ -456,6 +474,10 @@ function Assert-ExpectedCheckpoint {
             }
         }
     }
+    if ($FinalizationId) {
+        & python -B $finalizationTool --project-root $ProjectRoot checkpoint-preflight --id $FinalizationId --expected-head $ExpectedHead --before-hash $ExpectedCheckpointSha256 --phase $CurrentPhase | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'CF_CHECKPOINT_PREFLIGHT_FAILED' }
+    }
     if ($ExpectedHead) {
         $observedHead = (& git -C $ProjectRoot rev-parse HEAD | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or $observedHead -ne $ExpectedHead) { throw 'HEAD_TRANSITION_POST_STATE_CHANGED' }
@@ -513,10 +535,16 @@ foreach ($field in $requiredFields) {
 
 try {
     Assert-ExpectedCheckpoint
-    if ($EpochId -match '^HEADTX-[a-f0-9]{32}$' -and $ExpectedHead -and $ExpectedCheckpointSha256) {
-        $receiptPath = Join-Path $ProjectRoot '.mxagile\state\runs\head-transition-checkpoint.json'
+    if (($EpochId -match '^HEADTX-[a-f0-9]{32}$' -or $FinalizationId) -and $ExpectedHead -and $ExpectedCheckpointSha256) {
+        if ($FinalizationId) {
+            $gitDirectory = (& git -C $ProjectRoot rev-parse --absolute-git-dir | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'CF_GIT_DIRECTORY_UNAVAILABLE' }
+            $receiptPath = Join-Path $gitDirectory "mxagile-commit-finalization\$FinalizationId\checkpoint-$CurrentPhase.json"
+        } else {
+            $receiptPath = Join-Path $ProjectRoot '.mxagile\state\runs\head-transition-checkpoint.json'
+        }
         $receiptTmp = $receiptPath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-        $receipt = @{ transition_id = $EpochId; head = $ExpectedHead; before_sha256 = $ExpectedCheckpointSha256;
+        $receipt = @{ transition_id = $EpochId; head = $(if ($FinalizationId) { $finalizationContext.commit } else { $ExpectedHead }); before_sha256 = $ExpectedCheckpointSha256;
             after_sha256 = (Get-FileHash -LiteralPath $tmpPath -Algorithm SHA256).Hash.ToLowerInvariant() }
         try {
             [System.IO.File]::WriteAllText($receiptTmp, ($receipt | ConvertTo-Json -Compress), $utf8NoBom)

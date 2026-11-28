@@ -282,3 +282,6 @@ lifecycle:
       A wave is registered here when it is authorized (phase: discovery, gates not_recorded).
       phase: done records that the acceptance gate for that wave scope was satisfied at that
       point in time; a done wave is never reopened for later work (new work belongs to a new wave).
+      Commit-backed waves additionally use policies/commit-authority.md: their tracked
+      done snapshot is published only after exact-SHA metadata and the bound Epoch projection
+      are verified. Pending finalization is not permission to start another wave.

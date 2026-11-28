@@ -736,6 +736,8 @@ class DisposableSelfUpdateTests(Phase1BFixture):
                 with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
                     tar.extractall(destination, filter='data')
             for relative in ('.mxagile/policies/project-compatibility.md', '.mxagile/policies/lifecycle-resync.md',
+                             '.mxagile/policies/commit-authority.md', '.mxagile/lifecycle.yaml',
+                             '.mxagile/schemas/task.schema.json', '.mxagile/schemas/implementation-checklist.schema.json',
                              '.mxagile/orchestrator.md', '.mxagile/policies/capability-discovery.md', '.mxagile/policies/operating-mode.md',
                              '.mxagile/policies/update-contract.md', '.mxagile/policies/agent-delegation.md',
                              '.mxagile/agents/diagnostic-agent.md', '.mxagile/schemas/delegation-handoff.schema.json',
@@ -750,6 +752,7 @@ class DisposableSelfUpdateTests(Phase1BFixture):
                              'scripts/apply-project-agent-instructions.ps1', 'scripts/generate-mxagile-platform-skills.ps1',
                              'experiments/control-plane/child_contract.py', 'experiments/control-plane/guard.py',
                              'experiments/control-plane/head_transition.py', 'experiments/control-plane/doctor_repair.py',
+                             'experiments/control-plane/commit_finalization.py',
                              'experiments/control-plane/enforcement.py', 'experiments/control-plane/control-plane-verdict.schema.json'):
                 shutil.copyfile(repo / relative, candidate / relative)
             _git(candidate, 'init', '-q')

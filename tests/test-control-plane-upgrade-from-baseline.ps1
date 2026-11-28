@@ -171,8 +171,11 @@ try {
     & git -C $RepoRoot archive --format=zip -o $faultZip HEAD
     Expand-Archive -LiteralPath $faultZip -DestinationPath $faultDist
     Copy-Item -Path (Join-Path $RepoRoot 'scripts/*') -Destination (Join-Path $faultDist 'scripts') -Recurse -Force
-    Copy-Item -LiteralPath (Join-Path $RepoRoot '.mxagile/schemas/update-transaction.schema.json') -Destination (Join-Path $faultDist '.mxagile/schemas/update-transaction.schema.json') -Force
-    foreach ($changedControlFile in @('guard.py','enforcement.py','head_transition.py','doctor_repair.py','control-plane-verdict.schema.json')) { Copy-Item -LiteralPath (Join-Path $RepoRoot "experiments/control-plane/$changedControlFile") -Destination (Join-Path $faultDist "experiments/control-plane/$changedControlFile") -Force }
+    # HEAD may omit current uncommitted payload; the fault must occur after coherent Core application.
+    foreach ($payloadDirectory in @('.mxagile/schemas', '.mxagile/policies', 'experiments/control-plane')) {
+        Copy-Item -Path (Join-Path $RepoRoot "$payloadDirectory/*") -Destination (Join-Path $faultDist $payloadDirectory) -Recurse -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $RepoRoot '.mxagile/lifecycle.yaml') -Destination (Join-Path $faultDist '.mxagile/lifecycle.yaml') -Force
     $faultGenerator=Join-Path $faultDist 'scripts/generate-mxagile-platform-skills.ps1'
     $faultText=Get-Content -LiteralPath $faultGenerator -Raw -Encoding utf8
     $faultText=$faultText.Replace('# --- Main ---', '# --- Main ---' + "`n" + 'if (-not $PreflightOnly) { throw "fixture projection apply failure" }')
@@ -182,7 +185,7 @@ try {
     $partialManifest=Join-Path $partialProject '.mxagile/state/projections-manifest.json'
     $partialManifestBefore=(Get-FileHash $partialManifest).Hash
     $failedProjection=@(& pwsh -NoProfile -Command "& '$(Join-Path $faultDist 'scripts/install-core.ps1')' -ProjectRoot '$partialProject' -IsUpdate `$true -ProvenanceCoreCommit '$currentCommit'" 2>&1)
-    Assert-True 'synthetic projection failure occurs after Core application' ($LASTEXITCODE -ne 0) ($failedProjection | Select-Object -Last 6 | Out-String)
+    Assert-True 'synthetic projection failure occurs after Core application' ($LASTEXITCODE -ne 0 -and (($failedProjection -join "`n") -match 'fixture projection apply failure')) ($failedProjection | Select-Object -Last 6 | Out-String)
     $partialTransaction=Get-Content -LiteralPath (Join-Path $partialProject '.mxagile/state/update-transaction.json') -Raw | ConvertFrom-Json
     Assert-True 'partial update is precise and migration/Doctor have not started' ($partialTransaction.state -eq 'PARTIAL_UPDATE' -and $partialTransaction.failed_stage -eq 'GENERATED_PROJECTIONS' -and $partialTransaction.projection.core_applied -and -not $partialTransaction.projection.contract_migration_started -and -not $partialTransaction.projection.doctor_executed)
     Assert-True 'partial failure retains previous projection manifest' ((Get-FileHash $partialManifest).Hash -eq $partialManifestBefore)

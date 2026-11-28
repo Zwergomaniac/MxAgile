@@ -13,9 +13,16 @@
   "definitions": {
     "item": {
       "type": "object",
+      "allOf": [
+        {
+          "if": { "required": ["completion_boundary"] },
+          "then": { "properties": { "type": { "const": "other" } } }
+        }
+      ],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "status": { "$ref": "task.schema.json#/properties/status" },
+        "completion_boundary": { "$ref": "task.schema.json#/properties/completion_boundary" },
         "req": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^REQ-[0-9]{3,}$" } }
       }
     }

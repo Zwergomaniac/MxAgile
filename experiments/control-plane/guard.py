@@ -711,7 +711,11 @@ def can_transition(facts: ProjectFacts, request: dict[str, Any]) -> dict[str, An
         prerequisites = wave_delivery_prerequisites(facts.root, request.get("wave_id"))
         if prerequisites["open_decisions"]:
             findings.append(_finding("OPEN_WAVE_DECISION_PROPOSED", "A governing decision for this Wave remains PROPOSED.", "needs_human"))
-        if target in {"verifying", "done"} and prerequisites["unfinished_tasks"]:
+        unfinished = set(prerequisites["unfinished_tasks"])
+        if target == "verifying":
+            from commit_finalization import pending_commit_tasks
+            unfinished -= pending_commit_tasks(facts.root, request.get("wave_id"))
+        if target in {"verifying", "done"} and unfinished:
             findings.append(_finding("IMPLEMENTATION_NOT_COMPLETE", "Current Wave tasks remain nonterminal; smoke success does not close them.", "unavailable"))
     phase_rule = ((facts.lifecycle.get("lifecycle") or {}).get("phases") or {}).get(current, {})
     forward = set(phase_rule.get("next") or [])
@@ -735,10 +739,18 @@ def can_transition(facts: ProjectFacts, request: dict[str, Any]) -> dict[str, An
         findings.extend(_authorization_findings(request))
     elif target == "verifying":
         completion = request.get("implementation_completion") or {}
-        if completion.get("state") != "all_terminal":
-            findings.append(_finding("IMPLEMENTATION_NOT_COMPLETE", "Checklist completion is not evidenced as all terminal.", "unavailable"))
+        if completion.get("state") not in {"all_terminal", "implementation_terminal"}:
+            findings.append(_finding("IMPLEMENTATION_NOT_COMPLETE", "Implementation checklist completion is not evidenced as terminal.", "unavailable"))
+        if completion.get("state") == "implementation_terminal":
+            from commit_finalization import pending_commit_tasks, implementation_terminal
+            if (not pending_commit_tasks(facts.root, request.get("wave_id"))
+                    or not implementation_terminal(facts.root, request.get("wave_id"))):
+                findings.append(_finding("IMPLEMENTATION_NOT_COMPLETE", "Only explicitly typed commit-completion tasks may remain nonterminal.", "unavailable"))
         findings.extend(_evidence_findings(facts, completion.get("evidence_references", [])))
     elif target == "done":
+        from commit_finalization import completion_required, publication_authorized
+        if completion_required(facts.root, request.get("wave_id")) and not publication_authorized(facts.root):
+            findings.append(_finding("CANONICAL_FINALIZATION_REQUIRED", "Commit-backed Wave closure requires the bound Main finalization transaction.", "unavailable", recovery="resume"))
         gates = request.get("gate_results") or {}
         for required_gate in ("quality_gate", "ui_verification", "acceptance_gate"):
             if (gates.get(required_gate) or {}).get("result") != "passed":
@@ -886,6 +898,12 @@ def delivery_authorization(facts: ProjectFacts, operation_class: str, request_id
         "wave_id": facts.mission.get("active_wave"),
     }
     findings, checked, wave = _base_checks(facts, request)
+    from commit_finalization import pending, owned_scope, completed_metadata_degraded
+    if not owned_scope(facts.root):
+        if pending(facts.root):
+            findings.append(_finding("COMMIT_FINALIZATION_PENDING", "Bound wave finalization must resume before another mutation.", "unavailable", recovery="resume"))
+        elif completed_metadata_degraded(facts.root, facts.head):
+            findings.append(_finding("COMMIT_FINALIZATION_METADATA_DEGRADED", "The terminal closure needs a freshly approved exact-SHA metadata repair.", "unavailable", recovery="repair-metadata"))
     if require_implementing and wave is not None and wave.get("phase") != "implementing":
         # An implementing phase is the canonical record of the developer's explicit approval.
         findings.append(_finding("MUTATION_PHASE_BLOCKED", f"Active Wave is {wave.get('phase')}; implementation writes require implementing.", "fail", recovery="human_resolution"))

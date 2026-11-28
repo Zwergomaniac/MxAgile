@@ -427,6 +427,17 @@ def _classify_segment(root: Path, segment: str) -> str:
                 and Path(args[index + 3]).is_absolute() and Path(args[index + 3]).resolve() == root):
             return READ
         return CANONICAL_REPAIR
+    if head in {'python', 'python3', 'py'} and 'commit_finalization.py' in scripts:
+        tail = _finalization_arguments(root, [head, *args])
+        if tail is not None:
+            import commit_finalization
+            try:
+                request = commit_finalization.parse(tail)
+                if request.project_root.resolve() == root and request.action in {'status', 'checkpoint-preflight'}:
+                    return READ
+            except SystemExit:
+                pass
+        return BOUND_HEAD_TRANSITION
     if head in {'python', 'python3', 'py'} and 'head_transition.py' in scripts:
         return BOUND_HEAD_TRANSITION
     if head in {'python', 'python3', 'py'} and 'dependency_health.py' in scripts:
@@ -550,12 +561,19 @@ def _commit_critical_operation(payload: dict[str, Any]) -> str | None:
                 elif program == 'git' and verb not in {*GIT_CLASSES, 'ls-remote', 'notes', '--help'}:
                     # An unknown Git verb can be a commit-producing alias or plumbing command.
                     operations.add('COMMIT')
+            elif program in {'pwsh', 'powershell'}:
+                if (any(arg.replace('\\', '/').rsplit('/', 1)[-1] == 'Write-MxAgileEpochCheckpoint.ps1' for arg in args)
+                        and any(arg.lower() == '-finalizationid' for arg in args)):
+                    operations.add('COMMIT_METADATA')
             elif program in {'python', 'python3', 'py'}:
                 for index, arg in enumerate(args):
                     script = arg.replace('\\', '/').rsplit('/', 1)[-1]
                     tail = args[index + 1:]
-                    if script == 'head_transition.py' and any(action in tail for action in ('commit', 'repair-runtime')):
+                    if (script == 'head_transition.py' and any(action in tail for action in ('commit', 'repair-runtime'))
+                            or script == 'commit_finalization.py' and any(action in tail for action in ('prepare', 'execute', 'resume', 'resume-product', 'abort-product', 'cancel'))):
                         operations.add('COMMIT')
+                    elif script == 'commit_finalization.py' and 'repair-metadata' in tail:
+                        operations.add('COMMIT_METADATA')
                     elif script == 'mendix_commit_metadata.py' and any(a in {'complete', 'recover', 'push'} for a in tail):
                         operations.add('PUSH' if 'push' in tail else 'COMMIT_METADATA')
         return next((op for op in ('PUSH', 'COMMIT', 'COMMIT_METADATA') if op in operations), None)
@@ -731,6 +749,19 @@ def _controlled_update(facts, payload):
     return controlled_call(facts.root, args[1:])
 
 
+def _finalization_arguments(root, tokens):
+    if not tokens or any(token in {';', '&&', '||', '|', '&'} for token in tokens):
+        return None
+    program = _strip(tokens[0]).lower().replace('\\', '/').rsplit('/', 1)[-1].removesuffix('.exe')
+    args = [_strip(token) for token in tokens[1:]]
+    if args[:1] == ['-B']:
+        args = args[1:]
+    if (program not in {'python', 'python3', 'py'} or not args or not Path(args[0]).is_absolute()
+            or Path(args[0]).resolve() != root / '.mxagile/tools/control-plane/commit_finalization.py'):
+        return None
+    return args[1:]
+
+
 def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evidence: HostBoundaryEvidence | None = None) -> str | None:
     repair_active = bool(facts.canonical_repair and (
         facts.canonical_repair.get('state') not in doctor_repair.TERMINAL
@@ -783,6 +814,11 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
             from framework_update_recovery import verify_recovery_tools
             verify_recovery_tools(facts.root, facts.core_provenance)
             return doctor_repair.controlled_call(facts.root, args[1:])
+        if args and Path(args[0]).is_absolute() and Path(args[0]).resolve() == tools / 'control-plane/commit_finalization.py':
+            from framework_update_recovery import verify_recovery_tools
+            verify_recovery_tools(facts.root, facts.core_provenance)
+            import commit_finalization
+            return commit_finalization.controlled_call(facts.root, args[1:], evidence=evidence, payload=payload)
         if args and Path(args[0]).is_absolute() and Path(args[0]).resolve() == tools / 'control-plane/head_transition.py':
             try:
                 from framework_update_recovery import verify_recovery_tools
@@ -955,6 +991,15 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
             "recovery": "fix_candidate_payload",
             "prevalidation": preval,
         }
+    import commit_finalization
+    from project_compatibility import load_yaml
+    existing = root / relative
+    before = load_yaml(existing.read_text(encoding='utf-8-sig')) if existing.exists() else {}
+    after = load_yaml(candidate_bytes.decode('utf-8-sig'))
+    if (commit_finalization.task_completion_requires_finalization(relative, before, after)
+            and not commit_finalization.publication_authorized(root)):
+        return {'decision': 'deny', 'reason': 'CANONICAL_FINALIZATION_REQUIRED', 'recovery': 'finalize-wave',
+                'prevalidation': preval}
     return {"decision": "prevalidated", "target_path": relative, "prevalidation": preval,
             "candidate_fingerprint": "sha256:" + hashlib.sha256(candidate_bytes).hexdigest()}
 
@@ -981,6 +1026,10 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
         result.update({'decision': 'deny', 'reason': 'DIAGNOSTIC_CHILD_MUTATION_FORBIDDEN', 'recovery': 'inspect'})
     elif op_class == PUBLICATION and (repair_state := doctor_repair.status(root)) and (repair_state.get('state') not in doctor_repair.TERMINAL or repair_state.get('authorization_open') or repair_state.get('audit_status') == 'UNAVAILABLE'):
         result.update({'decision': 'deny', 'reason': 'CANONICAL_REPAIR_PUBLICATION_BLOCKED', 'recovery': 'inspect'})
+    elif op_class == PUBLICATION and __import__('commit_finalization').pending(root):
+        result.update(decision='deny', reason='COMMIT_FINALIZATION_PENDING', recovery='resume')
+    elif op_class == PUBLICATION and __import__('commit_finalization').completed_metadata_degraded(root):
+        result.update(decision='deny', reason='COMMIT_FINALIZATION_METADATA_DEGRADED', recovery='repair-metadata')
     elif op_class == PUBLICATION:
         # A human publication prompt is not a bypass for a blocked Doctor.
         try:
@@ -1001,6 +1050,14 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
         result.update({"decision": "allow", "reason": "not an enforced operation class"})
     else:
         try:
+            import commit_finalization
+            command = str((payload.get('tool_input') or {}).get('command') or '')
+            finalization_call = payload.get('tool_name') in SHELL_TOOLS and _finalization_arguments(root, _shell_tokens(command)) is not None
+            if not finalization_call:
+                if commit_finalization.pending(root):
+                    raise ValueError('COMMIT_FINALIZATION_PENDING')
+                if commit_finalization.completed_metadata_degraded(root):
+                    raise ValueError('COMMIT_FINALIZATION_METADATA_DEGRADED')
             facts = guard.load_project_facts(root)
             preval_outcome = _prevalidate_candidate(root, payload)
             if preval_outcome and preval_outcome["decision"] in {"deny", "allow"}:
@@ -1064,7 +1121,12 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                                 'BOUNDED_REPAIR_NOT_BLOCKED', 'BOUNDED_REPAIR_MULTIPLE_TARGETS', 'BOUNDED_REPAIR_CANDIDATE_INVALID',
                                 'STALE_BOUNDED_REPAIR_PLAN', 'BOUNDED_REPAIR_POSTCHECK_FAILED'}
             code = getattr(exc, 'code', None)
-            recovery_action = 'human_resolution' if code in resolution_codes else 'inspect'
+            if str(exc) in {'COMMIT_FINALIZATION_PENDING', 'COMMIT_FINALIZATION_METADATA_DEGRADED'}:
+                code = str(exc)
+                resolution_codes.add(code)
+            recovery_action = ('resume' if code == 'COMMIT_FINALIZATION_PENDING' else
+                               'repair-metadata' if code == 'COMMIT_FINALIZATION_METADATA_DEGRADED' else
+                               'human_resolution' if code in resolution_codes else 'inspect')
             if code == 'FRAMEWORK_SESSION_RESTART_REQUIRED':
                 recovery_action = 'restart'
             elif code == 'RESTART_RECOVERY_LOOP':

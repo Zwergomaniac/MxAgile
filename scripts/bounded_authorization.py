@@ -181,7 +181,7 @@ def propose(root, proposal):
     if not REQUIRED <= proposal.keys() or proposal['one_shot'] is not True:
         fail('AUTHORIZATION_PROPOSAL_INVALID')
     allowed = {'RUNTIME_COLLISION_REPAIR'} if _RUNTIME_STORE.get() is not None else {
-        'FRAMEWORK_UPDATE_COMPLETION', 'DOCTOR_REPAIR', 'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR'}
+        'FRAMEWORK_UPDATE_COMPLETION', 'DOCTOR_REPAIR', 'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR', 'MAIN_WAVE_FINALIZATION'}
     if proposal['operation_type'] not in allowed:
         fail('AUTHORIZATION_OPERATION_UNSUPPORTED')
     if set(proposal['allowed_paths']) != set(proposal['expected_path_hashes']):
@@ -254,7 +254,7 @@ def grant_main_commit(root, proposal_id, approval, validator):
         record = load(root, proposal_id)
         if (type(approval) is not MainCommitApproval or approval.proposal_id != proposal_id
                 or approval.proposal_hash != record['proposal_hash'] or not approval.authority_reference
-                or record['proposal']['operation_type'] not in {'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR'}
+                or record['proposal']['operation_type'] not in {'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR', 'MAIN_WAVE_FINALIZATION'}
                 or type(approval.execution_identity) is not ExecutionIdentity
                 or approval.execution_identity.execution_role != 'MAIN'
                 or approval.execution_identity.request.project_root != str(Path(root).resolve())

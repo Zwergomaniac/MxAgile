@@ -6,6 +6,12 @@
   "type": "object",
   "required": ["ID", "spec", "action"],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "required": ["completion_boundary"] },
+      "then": { "required": ["type"], "properties": { "type": { "const": "other" } } }
+    }
+  ],
   "properties": {
     "ID": {
       "type": "string",
@@ -47,6 +53,11 @@
     "detail": {
       "type": "string",
       "description": "Detailed implementation notes: what to build, constraints, considerations."
+    },
+    "completion_boundary": {
+      "type": "string",
+      "enum": ["COMMIT_METADATA_COMPLETE"],
+      "description": "Explicit metadata-only commit completion task. Remains nonterminal during verification; only canonical Main commit finalization may complete it after exact-SHA metadata succeeds. Never inferred from action prose."
     },
     "status": {
       "type": "string",

@@ -52,6 +52,12 @@ function Test-GenericInstallation {
         $projectionIo = Join-Path $mxagilePath 'tools/projection_io.py'
         Assert-Condition (Test-Path $projectionIo -PathType Leaf) "Bound recovery must receive its canonical projection_io dependency."
         Assert-Condition ((Get-FileHash $projectionIo).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot '../scripts/projection_io.py')).Hash) "Installed projection_io must match the canonical payload."
+        $finalizer = Join-Path $mxagilePath 'tools/control-plane/commit_finalization.py'
+        Assert-Condition (Test-Path $finalizer -PathType Leaf) 'Canonical Main finalization must be installed with the control plane.'
+        Assert-Condition ((Get-FileHash $finalizer).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot '../experiments/control-plane/commit_finalization.py')).Hash) 'Installed finalization must match the canonical source.'
+        $finalizerImport = 'import sys,json,pathlib; root=pathlib.Path(sys.argv[1]); sys.path[:0]=[str(root/".mxagile/tools/control-plane"),str(root/".mxagile/tools")]; import commit_finalization,framework_update_recovery; core=json.loads((root/".mxagile/state/core-provenance.json").read_text(encoding="utf-8-sig")); framework_update_recovery.verify_recovery_tools(root,core); assert callable(commit_finalization.checkpoint_preflight)'
+        & python -B -c $finalizerImport $projectRoot
+        Assert-Condition ($LASTEXITCODE -eq 0) 'Installed finalizer dependencies and provenance must verify together.'
 
         $waveReader = 'import sys,json; sys.path.insert(0,sys.argv[1]); from wave_ids import planned_wave_ids; print(json.dumps(sorted(planned_wave_ids("## Wave W18a - Fixture\n## Wave W18b - Fixture"))))'
         $waveIds = @(& python -B -c $waveReader (Join-Path $mxagilePath 'tools'))
