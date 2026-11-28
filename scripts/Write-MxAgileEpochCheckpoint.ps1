@@ -333,7 +333,7 @@ if (Test-Path -LiteralPath $configPath) {
 if ([string]::IsNullOrEmpty($MissionId)) {
     $MissionId = "MISSION-$(Get-Date -Format 'yyyy-MM-dd')"
 }
-$now     = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss'
+$now     = [DateTimeOffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
 $today   = Get-Date -Format 'yyyy-MM-dd'
 
 # YAML field helpers

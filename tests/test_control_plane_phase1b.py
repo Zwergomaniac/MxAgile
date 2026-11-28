@@ -394,7 +394,65 @@ class AuxiliaryScopeTests(Phase1BFixture):
         self.assertTrue(untouched.is_file())
         self.assertEqual(self.hook('Write', {'file_path': 'planning/tasks/TASK-001.yml'})['decision'], 'deny')
 
+    def test_real_epoch_writer_clears_auxiliary_interruption_with_aware_time(self):
+        from datetime import datetime
+        tools, compatibility, request = self.request()
+        helper = 'local_runtime_exclusions.py'
+        shutil.copy2(GUARD_DIR.parents[1] / 'scripts' / helper, tools / helper)
+        provenance_path = self.root / '.mxagile/state/core-provenance.json'
+        provenance = json.loads(provenance_path.read_bytes())
+        provenance['recovery_tools'][helper] = hashlib.sha256((tools / helper).read_bytes()).hexdigest()
+        provenance_path.write_text(json.dumps(provenance))
+        compatibility.reconcile_contract(self.root, apply_safe=True)
+        self.resync()
+        plan = compatibility.auxiliary_write_plan(self.root, request)
+        compatibility.apply_auxiliary_write(self.root, request, plan_hash=plan['plan_hash'],
+            human_reference=request['request_reference'], human_confirmed=True, run_id='RUN-AUXILIARY-FIXTURE')
+        before = compatibility.resync_preflight(self.root)
+        self.assertIn('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC', before['reason_codes'])
+        result = subprocess.run(['pwsh', '-NoProfile', '-File', str(tools / 'Write-MxAgileEpochCheckpoint.ps1'),
+            '-ProjectRoot', str(self.root), '-MissionId', before['mission_id'], '-Wave', before['wave_id'],
+            '-CurrentPhase', before['phase'], '-PreserveEvidence'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        epoch = compatibility.load_yaml((self.root / '.concord/context-epoch.yaml').read_text())
+        checkpoint = datetime.fromisoformat(epoch['repository']['checkpoint_time'].replace('Z', '+00:00'))
+        self.assertIsNotNone(checkpoint.tzinfo)
+        self.assertNotIn('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC', compatibility.resync_preflight(self.root)['reason_codes'])
+        facts = enforcement.guard.load_project_facts(self.root)
+        self.assertNotIn('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC',
+                         {f['code'] for f in enforcement.guard.delivery_authorization(facts, enforcement.DELIVERY_WRITE)['must_findings']})
 
+    def test_checkpoint_offsets_and_legacy_naive_require_fresh_migration(self):
+        _, compatibility, request = self.request()
+        compatibility.reconcile_contract(self.root, apply_safe=True)
+        self.resync()
+        plan = compatibility.auxiliary_write_plan(self.root, request)
+        compatibility.apply_auxiliary_write(self.root, request, plan_hash=plan['plan_hash'],
+            human_reference=request['request_reference'], human_confirmed=True, run_id='RUN-AUXILIARY-FIXTURE')
+        interruption_path = self.root / compatibility.AUXILIARY_INTERRUPT
+        interruption = json.loads(interruption_path.read_bytes())
+        interruption['interrupted_at'] = '2030-01-01T10:00:00+00:00'
+        interruption_path.write_text(json.dumps(interruption))
+        epoch_path = self.root / '.concord/context-epoch.yaml'
+        epoch = compatibility.load_yaml(epoch_path.read_text())
+        for timestamp, blocked, migration in (
+                ('2030-01-01T10:00:01Z', False, False),
+                ('2030-01-01T12:00:01+02:00', False, False),
+                ('2030-01-01T05:00:01-05:00', False, False),
+                ('2030-01-01T12:00:00+02:00', True, False),
+                ('2030-01-01T10:00:01', True, True)):
+            with self.subTest(timestamp=timestamp):
+                epoch['repository']['checkpoint_time'] = timestamp
+                self.write_yaml('.concord/context-epoch.yaml', epoch)
+                codes = compatibility.resync_preflight(self.root)['reason_codes']
+                self.assertEqual('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC' in codes, blocked)
+                self.assertEqual('EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED' in codes, migration)
+                findings = {f['code'] for f in enforcement.guard.delivery_authorization(
+                    enforcement.guard.load_project_facts(self.root), enforcement.DELIVERY_WRITE)['must_findings']}
+                self.assertEqual('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC' in findings, blocked)
+        epoch['repository']['checkpoint_time'] = '2030-01-01T10:00:02+00:00'
+        self.write_yaml('.concord/context-epoch.yaml', epoch)
+        self.assertNotIn('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC', compatibility.resync_preflight(self.root)['reason_codes'])
 
     def test_auxiliary_interrupt_requires_resync_without_completing_delivery(self):
         _, compatibility, request = self.request()

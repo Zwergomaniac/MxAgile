@@ -1,5 +1,35 @@
 [
   {
+    "File": "test-runtime-transition-recovery.ps1",
+    "Tier": 2,
+    "FastGate": false,
+    "NetworkRequired": false,
+    "RealMxcliRequired": false,
+    "CreatesSubprocesses": true,
+    "FilesystemFixture": true,
+    "UsesGit": true,
+    "UsesSharedCache": false,
+    "UsesFixedTempPath": false,
+    "ModifiesGlobalState": false,
+    "ParallelSafe": false,
+    "Reason": "Real Git runtime-collision prerequisite repair, canonical Epoch resync, protected preimages/receipts, exact next MAIN commit and negative authorization regressions; synthetic host evidence, not native acceptance."
+  },
+  {
+    "File": "test-commit-transaction.ps1",
+    "Tier": 2,
+    "FastGate": false,
+    "NetworkRequired": false,
+    "RealMxcliRequired": false,
+    "CreatesSubprocesses": true,
+    "FilesystemFixture": true,
+    "UsesGit": true,
+    "UsesSharedCache": false,
+    "UsesFixedTempPath": false,
+    "ModifiesGlobalState": false,
+    "ParallelSafe": false,
+    "Reason": "Disposable real Git/canonical Epoch commit transaction, synthetic host and note provider, exact SHA, failure/resume and metadata health regression; not native acceptance."
+  },
+  {
     "File": "test-reference-revision-bindings.ps1",
     "Tier": 1,
     "FastGate": false,

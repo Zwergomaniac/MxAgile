@@ -1500,6 +1500,19 @@ def apply_repair(root: Path, expected_hash: str, candidate_dir: Path | None = No
 CONTRACT_MIGRATION_VERSION = 'core-contract-reconciliation/1'
 
 
+def parse_checkpoint_time(value):
+    """Checkpoint instants require an explicit offset; legacy local time is not inferred."""
+    if not isinstance(value, str) or not re.fullmatch(
+            r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})', value):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return parsed.astimezone(datetime.timezone.utc) if parsed.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+
 
 
 def contract_migration_validator(schema: dict):
@@ -2159,9 +2172,11 @@ def resync_preflight(root: Path, mission_id: str = '', wave_id: str = '', phase:
             epoch_file = safe_file(root, '.concord/context-epoch.yaml')
             epoch = load_yaml(epoch_file.read_text(encoding='utf-8-sig')) if epoch_file else {}
             timestamp = (epoch.get('repository') or {}).get('checkpoint_time') if isinstance(epoch, dict) else None
-            checkpoint = datetime.datetime.fromisoformat(str(timestamp).replace('Z', '+00:00')) if timestamp else None
+            checkpoint = parse_checkpoint_time(timestamp)
+            if timestamp and checkpoint is None:
+                resume_reasons.append('EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED')
             interrupted = datetime.datetime.fromisoformat(interruption['interrupted_at'])
-            if checkpoint is None or checkpoint.tzinfo is None or checkpoint < interrupted:
+            if checkpoint is None or checkpoint <= interrupted:
                 resume_reasons.append('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC')
     except (ResolutionFailure, ValueError, TypeError, OSError, yaml.YAMLError):
         reasons.append('INVALID_AUXILIARY_INTERRUPT_OR_EPOCH')

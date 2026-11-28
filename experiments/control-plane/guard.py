@@ -268,7 +268,7 @@ def load_project_facts(project_root: str | Path) -> ProjectFacts:
     if facts.branch is None or facts.head is None:
         facts.load_issues.append("GIT_IDENTITY_UNAVAILABLE")
     transition_path = root / '.mxagile/state/runs/head-transition.json'
-    if os.path.lexists(transition_path):
+    if facts.head:
         if str(Path(__file__).resolve().parent) not in sys.path:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
         try:
@@ -353,7 +353,13 @@ def _lifecycle_integrity(facts: ProjectFacts) -> tuple[list[dict[str, str]], lis
             code = str(exc)
             findings.append(_finding(code, 'Framework recovery requires a confirmed new host session; an acknowledged-update loop requires framework inspection, not another restart.', 'unavailable', '.mxagile/state/runs/framework-update-recovery.json', 'inspect' if code != 'FRAMEWORK_SESSION_RESTART_REQUIRED' else 'restart'))
     if facts.head_transition and facts.head_transition.get('state') not in {'COMPLETED', 'ABORTED'}:
-        findings.append(_finding('HEAD_TRANSITION_INCOMPLETE', 'A bound HEAD transition is incomplete; inspect its receipt and use its exact resume/abort route.', 'fail', '.mxagile/state/runs/head-transition.json', 'resume'))
+        collision = bool(facts.head_transition.get('runtime_collisions'))
+        recovery = ('resume' if facts.head_transition.get('runtime_recovery', {}).get('lease_id')
+                    else 'human_resolution') if collision else 'resume'
+        findings.append(_finding('HEAD_TRANSITION_INCOMPLETE',
+            'A bound HEAD transition is incomplete; tracked runtime requires explicit bounded prerequisite repair before canonical resync.'
+            if collision else 'A bound HEAD transition is incomplete; inspect its receipt and use its exact resume/abort route.',
+            'fail', '.mxagile/state/runs/head-transition.json', recovery))
     if facts.canonical_repair:
         from doctor_repair import TERMINAL
         if facts.canonical_repair.get('state') not in TERMINAL or facts.canonical_repair.get('authorization_open'):
@@ -405,9 +411,13 @@ def _lifecycle_integrity(facts: ProjectFacts) -> tuple[list[dict[str, str]], lis
         findings.append(_finding('UPDATE_IDENTITY_NOT_OBSERVABLE', 'Historical update evidence cannot establish the current installation identity.', 'unavailable', '.mxagile/state/core-provenance.json', 'doctor'))
     if installed_at:
         installed_at = installed_at.replace(microsecond=0)
-    checkpoint_at = _parse_time((facts.context_epoch.get("repository") or {}).get("checkpoint_time"))
+    from project_compatibility import parse_checkpoint_time
+    checkpoint_value = (facts.context_epoch.get("repository") or {}).get("checkpoint_time")
+    checkpoint_at = parse_checkpoint_time(checkpoint_value)
+    if checkpoint_value and checkpoint_at is None:
+        findings.append(_finding('EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED', 'Checkpoint time has no trustworthy explicit timezone; write a fresh canonical checkpoint without inferring its old offset.', 'unavailable', '.concord/context-epoch.yaml', 'resync'))
     interrupted_at = _parse_time(facts.auxiliary_interruption.get('interrupted_at'))
-    if interrupted_at and (checkpoint_at is None or checkpoint_at < interrupted_at):
+    if interrupted_at and (checkpoint_at is None or checkpoint_at <= interrupted_at):
         findings.append(_finding('AUXILIARY_INTERRUPTION_REQUIRES_RESYNC', 'Independent user work interrupted the Delivery context; canonical re-sync is required before resume.', 'unavailable', '.mxagile/state/runs/auxiliary-interruption.json', 'resync'))
     if installed_at and (checkpoint_at is None or checkpoint_at < installed_at):
         findings.append(_finding("CONTEXT_STALE_AFTER_UPDATE", "The framework was updated after the last Context Epoch re-sync.", "unavailable", ".mxagile/state/core-provenance.json", "resync"))
@@ -586,11 +596,15 @@ def _recovery_plan(facts: ProjectFacts, findings: list[dict[str, str]]) -> dict[
     by_code = {f['code']: f for f in findings}
     primary = None
     blocker = None
-    for code in ('RESTART_RECOVERY_LOOP', 'PROJECTION_RECOVERY_REQUIRED', 'UPDATE_NOT_READY', 'FRAMEWORK_SESSION_RESTART_REQUIRED', 'MIGRATION_IN_PROGRESS', 'MIGRATION_PARTIAL', 'CONTRACT_IDENTITY_NOT_OBSERVABLE', 'CONTRACT_MIGRATION_REQUIRED', 'HUMAN_RESOLUTION_RECOVERY_REQUIRED', 'CONTRACT_MIGRATION_NEEDS_HUMAN', 'CONTRACT_MIGRATION_PENDING', 'CANONICAL_REPAIR_INCOMPLETE', 'CANONICAL_REPAIR_AUDIT_UNAVAILABLE', 'DOCTOR_BLOCKED', 'UPDATE_IDENTITY_NOT_OBSERVABLE'):
+    for code in ('RESTART_RECOVERY_LOOP', 'PROJECTION_RECOVERY_REQUIRED', 'UPDATE_NOT_READY', 'FRAMEWORK_SESSION_RESTART_REQUIRED', 'MIGRATION_IN_PROGRESS', 'MIGRATION_PARTIAL', 'CONTRACT_IDENTITY_NOT_OBSERVABLE', 'CONTRACT_MIGRATION_REQUIRED', 'HUMAN_RESOLUTION_RECOVERY_REQUIRED', 'CONTRACT_MIGRATION_NEEDS_HUMAN', 'CONTRACT_MIGRATION_PENDING', 'HEAD_TRANSITION_INCOMPLETE', 'CANONICAL_REPAIR_INCOMPLETE', 'CANONICAL_REPAIR_AUDIT_UNAVAILABLE', 'DOCTOR_BLOCKED', 'UPDATE_IDENTITY_NOT_OBSERVABLE'):
         if code in by_code:
             blocker = code
             primary = by_code[code].get('recovery') or 'inspect'
             break
+    runtime_prerequisite = bool(facts.head_transition.get('runtime_collisions')
+                                and not facts.head_transition.get('runtime_recovery', {}).get('lease_id'))
+    if blocker == 'HEAD_TRANSITION_INCOMPLETE' and runtime_prerequisite:
+        primary = 'propose_bounded_repair'
     decisions = [item for item in facts.doctor_diagnostics if item.get('repairability') == 'DECISION_REQUIRED']
     if blocker == 'DOCTOR_BLOCKED':
         from doctor_repair import proposal_available
@@ -612,7 +626,8 @@ def _recovery_plan(facts: ProjectFacts, findings: list[dict[str, str]]) -> dict[
     return {
         'primary_next_action': primary,
         'allowed_recovery_actions': allowed,
-        'blocked_recovery_actions': ['resync'] if findings and primary != 'resync' else [],
+        'blocked_recovery_actions': (['resync', 'resume'] if runtime_prerequisite
+                                     else ['resync'] if findings and primary != 'resync' else []),
         'reason_codes': [f['code'] for f in findings],
         'decision_references': [
             {key: item[key] for key in ('diagnostic_id', 'source_path', 'authority', 'category') if isinstance(item.get(key), str)}

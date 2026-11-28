@@ -998,7 +998,7 @@ try {
     Copy-Item -LiteralPath $doctorSource -Destination (Join-Path $destToolsDir "project_compatibility.py") -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'projection_io.py') -Destination (Join-Path $destToolsDir 'projection_io.py') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'local_runtime_exclusions.py') -Destination (Join-Path $destToolsDir 'local_runtime_exclusions.py') -Force
-    foreach ($boundedTool in @('execution_identity.py', 'bounded_authorization.py')) {
+    foreach ($boundedTool in @('execution_identity.py', 'protected_git.py', 'bounded_authorization.py', 'runtime_transition_recovery.py')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $boundedTool) -Destination (Join-Path $destToolsDir $boundedTool) -Force
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'wave_ids.py') -Destination (Join-Path $destToolsDir 'wave_ids.py') -Force
@@ -1143,7 +1143,9 @@ try {
                 ".mxagile/tools/project_compatibility.py",
                 ".mxagile/tools/local_runtime_exclusions.py",
                 ".mxagile/tools/execution_identity.py",
+                ".mxagile/tools/protected_git.py",
                 ".mxagile/tools/bounded_authorization.py",
+                ".mxagile/tools/runtime_transition_recovery.py",
                 ".mxagile/tools/git_index_integrity.py",
                 ".mxagile/tools/test_harness_cleanup.py",
                 ".mxagile/tools/mendix_merge_preflight.py",

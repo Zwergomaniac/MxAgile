@@ -743,6 +743,7 @@ class DisposableSelfUpdateTests(Phase1BFixture):
                              'scripts/wave_ids.py', 'scripts/framework_update_recovery.py', 'scripts/install-core.ps1',
                              'scripts/dependency_health.py', 'scripts/local_runtime_exclusions.py',
                              'scripts/execution_identity.py', 'scripts/bounded_authorization.py',
+                             'scripts/protected_git.py', 'scripts/runtime_transition_recovery.py',
                              'scripts/Write-MxAgileEpochCheckpoint.ps1', 'scripts/run_events.py',
                              'scripts/Register-MxAgileControlPlaneHook.ps1',
                              'scripts/update-transaction.ps1', 'scripts/setup-agent-system.ps1', 'scripts/project_compatibility.py',

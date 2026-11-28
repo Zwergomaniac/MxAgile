@@ -37,10 +37,13 @@ ueber den installierten, integritaetsgeprueften `head_transition.py` laufen:
 python -B "<absolute-project-root>\.mxagile\tools\control-plane\head_transition.py" --project-root "<absolute-project-root>" execute --run-id RUN-current-session -- pull --no-rebase
 ```
 
-Installation und kanonische Epoch-Provisionierung verwalten lokal im Git common-dir
-`info/exclude` ausschliesslich `/.concord/context-epoch.yaml` und
-`/.concord/delegation-handoffs/`. Kein Projekt-Commit, keine breite `.concord/`-Regel,
-kein automatisches Untracking oder Verbergen bewusst getrackter Projektartefakte.
+Installation, kanonische Epoch-Provisionierung und der autorisierte HEAD-Runner verwalten
+lokal im Git common-dir `info/exclude` die exakten Runtime-Ownership-Praefixe
+`/.concord/context-epoch.yaml`, `/.concord/delegation-handoffs/` und
+`/.mxagile/state/runs/`. Dadurch macht eine eingehende `.gitignore`-Aenderung lokale
+Controller-/Run-Belege nicht ploetzlich zu Produkt-Dirtiness. Kein Projekt-Commit,
+keine breite `.concord/`- oder `.mxagile/state/`-Regel, kein automatisches Untracking
+oder Verbergen bewusst getrackter Projektartefakte.
 Linked Worktrees teilen die lokale Exclusion, nicht ihre Epoch-Dateien. Bereits getrackte
 Runtime-Dateien werden als `TRACKED_RUNTIME` reportet und nicht stillschweigend migriert.
 
@@ -52,9 +55,13 @@ Der aktuelle Adapter hat **keinen PostToolUse-Hook**; rohe HEAD-Mutationen erhal
 `BOUND_HEAD_TRANSITION_REQUIRED`, nicht die Behauptung eines automatischen Post-Hooks.
 Unerwartete externe HEAD-Drift bleibt unveraendert `HEAD_STALE` und fail-closed.
 
-Receipt/Lock liegen ausschliesslich im gitignorierten, worktree-lokalen
-`.mxagile/state/runs/`; sie sind kein neues Mission-/Wave-Register und Audit ist niemals
-Lifecycle-Autoritaet. Unmerged Entries, Integrationsmarker, Fehler und Abbruch lassen die
+Das projizierte Receipt liegt im gitignorierten, worktree-lokalen
+`.mxagile/state/runs/`. Der Runner besitzt zusaetzlich geschuetzte Receipt-Kopien,
+Write-ahead-Preimages, unveraenderliche Receipt-Historie und seinen gemeinsamen
+Execute/Resume/Repair-Lock unter `mxagile-runtime-recovery/` im **worktree-spezifischen**
+Git Directory, nicht im gemeinsam genutzten Git common-dir. Runtime-Dateien selbst
+bleiben im Checkout; sie werden nicht in Git-Metadaten verschoben. Diese Belege sind
+kein neues Mission-/Wave-Register und Audit ist niemals Lifecycle-Autoritaet. Unmerged Entries, Integrationsmarker, Fehler und Abbruch lassen die
 Transition offen und finalisieren keinen Epoch. `RUNNING`/`TRANSITION_INCOMPLETE`
 blockieren normale Writes auch nach Rueckkehr zum alten HEAD. Gezielte Recovery erfolgt
 mit `resume --transition-id <receipt-id>` nur nach belegtem Git-Erfolg oder mit
@@ -71,6 +78,75 @@ schreiben den gueltigen Epoch ebenfalls nicht neu. Fehlende/abweichende Belege b
 Alte VERIFIED-Claims werden bei der Transition zu UNVERIFIED; FAILED/UNVERIFIED-Evidenz
 bleibt erhalten. Checkpoint-/Transition-Erfolg und Audit (`RECORDED`, `UNAVAILABLE`,
 `NOT_OBSERVABLE`) werden getrennt ausgegeben.
+
+### Tracked-Runtime-Kollision: explizite gebundene Voraussetzung-Reparatur
+
+`local_runtime_exclusions.py` ist die gemeinsame Ownership-Klassifikation fuer den
+lokalen Epoch, Delegation-Handoffs und das vorhandene lokale `.mxagile/state/runs/`
+Ledger. Lokales Aussehen allein ist keine Ownership: beispielsweise Screenshots,
+Produktartefakte und kanonische Mission-/Wave-Dateien werden nicht dadurch reparierbar.
+Prospektives Tracking wird vor dem Git-Aufruf inventarisiert, bei Merge/Pull auch im
+berechenbaren Merge-Tree. Sichere lokale Bytes, Dateimodus-Bits und eine vollstaendige
+Runtime-Datei-/Verzeichnisinventur werden vor der Integration an Transition, Base und
+Ziel gebunden. Die geschuetzte vollstaendige Inventur belegt auch vorher fehlende Dateien,
+die erst durch Merge-Verzeichnisumbenennungen entstehen; fehlende Dateien werden nicht
+aus fremden Inhalten rekonstruiert. Dateimodus-Bits sind kein vollstaendiges NTFS-ACL-Backup.
+Bereits vorher getrackte Runtime, unsichere Pfade/Dateitypen, Case-/Windows-Pfad-Aliase,
+Runtime-Container als Dateien, eingehende Lock-Dateien oder zu grosse Preimages blockieren
+**vor** der Integration; es wird keine fehlende Autoritaet geraten.
+
+Fuehrt ein belegter erfolgreicher Git-Aufruf erstmals zu getrackter Runtime, meldet
+`RESYNC_REQUIRED` die ausdrueckliche Ursache `TRACKED_RUNTIME_COLLISION`. Der Guard
+empfiehlt `propose_bounded_repair`/Human Resolution statt eines bereits unmoeglichen
+normalen Resume oder alleinigen Resync. Die fixe Capability heisst `repair-runtime`
+mit exakt einer Transition-ID; freie Pfade, Git-Argumente und Reparatur-Kommandos sind
+keine akzeptierten Parameter. Ausfuehrung erfordert eine aktuell attestierte MAIN
+Identity und eine typisierte explizite Host-Human-Freigabe. SUBAGENT, UNKNOWN,
+Agent-JSON und automatische Tool-Erfolgsmeldungen materialisieren keine Freigabe.
+Ohne echten Host-Adapter bleibt diese identity-abhaengige Capability UNAVAILABLE;
+synthetische Tests belegen keinen nativen Host-Support.
+
+Die Capability benutzt dieselbe One-shot-Autorisierung, fuer diesen Vorgang aber ihren
+worktree-spezifischen geschuetzten Git-dir-Store. Sie bindet Repository, Worktree,
+Branch, HEAD, Reflog, exakten Index, Pfade, Incoming-Blobs und Preimages. Nur die
+festgestellten Runtime-Indexeintraege werden entfernt. Vorhandene lokale Bytes werden
+exakt restauriert; vorher fehlende Runtime bleibt fehlend statt fremde Session-/Gate-
+Autoritaet zu importieren. Der aktive Controller-Receipt wird durch seinen eigenen
+Runner fortgeschrieben, nicht durch das historische Preimage zurueckgesetzt.
+Danach laeuft der vorhandene kanonische Epoch Writer gegen den belegten neuen HEAD.
+Produkt-Dirtiness, fremdes Staging, Index-/HEAD-Drift oder unpassende Belege bleiben
+blockierend. Runtime-Dirtiness auf genau den durch HEAD eingefuehrten Kollisionspfaden
+wird nicht mit Produkt-Dirtiness verwechselt; Git-Parents/Tree werden weiterhin unabhaengig
+attestiert. Lock/Lease und Write-ahead-Status erlauben Resume nach Unterbrechung zwischen
+Freigabe, Lease-Verbrauch, Index-Reparatur und Resync. Das Receipt bleibt auch nach
+kanonischem Postflight `RESYNC_REQUIRED`, bis der verbrauchte Lease und sein Abschluss
+reconciled sind; erst dann ist normale Mutation wieder moeglich. Bei bereits geschriebenem
+Checkpoint bzw. verbrauchtem Lease wird nur der fehlende Abschluss attestiert, kein neuer
+Epoch erfunden. Writer-Exit und redigierte Ausgabe bleiben als Fehlerdiagnostik erhalten.
+Abgeschlossene Wiederholung mutiert nichts.
+
+Die einzige Clean-State-Ausnahme ist die **exakte attestierte administrative
+Runtime-Indexloeschung**. Der Merge-HEAD bleibt erhalten; kein freier Reparatur-Commit
+ist Voraussetzung fuer Resync. Ein spaeterer normal autorisierter MAIN-Produktcommit
+uebernimmt diese Indexloeschungen ausdruecklich neben seinem exakten Produkt-Staging;
+Runtime-Dateien werden nicht wieder hinzugefuegt. Bereits exakt passende Produkt-Staging-
+Eintraege bleiben moeglich; fremdes Staging bleibt durch die normale Scope-Pruefung
+blockiert. Produkt-Scope und administrative Index-Delta bleiben im Commit-Proposal
+getrennt und gemeinsam an den aktuellen Index gebunden. Hat ein spaeterer externer HEAD
+die Runtime-Loeschungen bereits dauerhaft aufgenommen, wird die alte Delta nur nach
+belegtem aktuellem kanonischem Resync und vollstaendig fehlendem Runtime-Tracking in
+HEAD/Index als `retired` mit leeren Staging-Pfaden weitergegeben. Das alte Receipt wird
+nicht auf den neuen HEAD umgeschrieben; sein Recovery-Beleg bleibt im Folge-Proposal.
+
+Der originale fehlgeschlagene Receipt ist bytehashgebunden. Er, Preimages, Autorisierungs-Audit und jede
+Receipt-Revision bleiben erhalten. Abschluss hat `resolution: BOUNDED_RUNTIME_REPAIR`;
+das urspruengliche Failure wird nicht entfernt oder als normale erfolgreiche Transition
+uminterpretiert. Resync ist keine Gate-Erfuellung und hebt andere Blocker nicht auf.
+Ohne gueltigen Transition-Beleg/Preimage (etwa historische bereits getrackte Runtime),
+bei fremder Epoch-Aenderung ohne Trackingwechsel oder bei korrupter Scope-/Receipt-
+Autoritaet ist dieser Pfad **nicht** zulaessig: explizite gesonderte Ownership-/Human-
+Resolution bleibt notwendig. Diese allgemeineren Recovery-Klassen sind damit nicht
+als geschlossen behauptet.
 
 Framework-Updates behalten ihren kanonischen Update-/Restart-Recovery-Pfad;
 `head_transition.py` ist **kein** Ersatz fuer Update-Autorisierung, Contract Reload,

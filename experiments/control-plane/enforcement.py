@@ -148,12 +148,19 @@ def _persist_event(root: Path, result: dict[str, Any], payload: dict[str, Any], 
 
 def classify_path(root: Path, raw: str) -> str:
     path = Path(raw)
+    candidate = (path if path.is_absolute() else root / path).resolve()
+    if any(part.casefold() == 'mxagile-runtime-recovery' for part in candidate.parts):
+        from runtime_transition_recovery import directory
+        store = directory(root)
+        if candidate == store or store in candidate.parents:
+            return CANONICAL_REPAIR
     try:
-        relative = (path if path.is_absolute() else root / path).resolve().relative_to(root.resolve()).as_posix()
+        relative = candidate.relative_to(root.resolve()).as_posix()
     except (OSError, ValueError):
         return EXTERNAL_SIDE_EFFECT
     repair_path = relative.casefold() if os.name == 'nt' else relative
-    protected_stores = (doctor_repair.STORE, '.mxagile/state/runs/bounded-authorizations')
+    protected_stores = (doctor_repair.STORE, '.mxagile/state/runs/bounded-authorizations', '.git',
+                        '.mxagile/state/runs/head-transition.json', '.mxagile/state/runs/head-transition-checkpoint.json')
     if any(repair_path == store or repair_path.startswith(store + '/') for store in protected_stores):
         return CANONICAL_REPAIR
     for prefixes, op_class in PATH_CLASSES:
@@ -175,6 +182,8 @@ class HostBoundaryEvidence:
     classify_resource_ownership: Callable[[dict[str, Any]], str | None] | None = None
     # The provider must verify runtime role and exact call binding independently of stdin.
     attest_execution_identity: Callable[[Any], Any] | None = None
+    authorize_main_commit: Callable[[dict[str, Any], Any], Any] | None = None
+    authorize_runtime_repair: Callable[[dict[str, Any], Any], Any] | None = None
 
 
 OWNED_RESOURCES_PATH = ".mxagile/state/runs/owned-resources.json"
@@ -545,7 +554,7 @@ def _commit_critical_operation(payload: dict[str, Any]) -> str | None:
                 for index, arg in enumerate(args):
                     script = arg.replace('\\', '/').rsplit('/', 1)[-1]
                     tail = args[index + 1:]
-                    if script == 'head_transition.py' and 'commit' in tail:
+                    if script == 'head_transition.py' and any(action in tail for action in ('commit', 'repair-runtime')):
                         operations.add('COMMIT')
                     elif script == 'mendix_commit_metadata.py' and any(a in {'complete', 'recover', 'push'} for a in tail):
                         operations.add('PUSH' if 'push' in tail else 'COMMIT_METADATA')
@@ -722,7 +731,7 @@ def _controlled_update(facts, payload):
     return controlled_call(facts.root, args[1:])
 
 
-def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> str | None:
+def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evidence: HostBoundaryEvidence | None = None) -> str | None:
     repair_active = bool(facts.canonical_repair and (
         facts.canonical_repair.get('state') not in doctor_repair.TERMINAL
         or facts.canonical_repair.get('authorization_open')
@@ -779,7 +788,7 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any]) -> 
                 from framework_update_recovery import verify_recovery_tools
                 verify_recovery_tools(facts.root, facts.core_provenance)
                 import head_transition
-                return head_transition.controlled_call(facts.root, args[1:])
+                return head_transition.controlled_call(facts.root, args[1:], evidence=evidence, payload=payload)
             except (ValueError, OSError, subprocess.SubprocessError):
                 return None
         diagnostic = len(args) >= 2 and Path(args[0]).is_absolute() and Path(args[0]).resolve() == tools / 'control-plane/child_contract.py' and args[1] == 'diagnostic-handoff'
@@ -998,7 +1007,7 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                 result.update(preval_outcome)
             else:
                 with doctor_repair.execution_scope(root, run_id, identity):
-                    recovery = _controlled_recovery(facts, payload)
+                    recovery = _controlled_recovery(facts, payload, evidence)
                 if recovery:
                     op_class = {'human_resolution': HUMAN_RESOLUTION_WRITE, 'auxiliary_write': AUXILIARY_WRITE,
                                 'auxiliary_evidence_write': EVIDENCE_WRITE, 'update_discovery': UPDATE_DISCOVERY, 'dependency_health': UPDATE_DISCOVERY,
@@ -1064,6 +1073,34 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                 recovery_action = 'inspect'
             result.update({'decision': 'deny', 'reason': code if code in resolution_codes or isinstance(exc, doctor_repair.RepairError) else f'GUARD_UNAVAILABLE: {type(exc).__name__}',
                            'recovery': recovery_action})
+    if (result['decision'] == 'allow' and not result.get('controlled_recovery')
+            and payload.get('tool_name') == 'Bash' and op_class != READ):
+        from protected_git import affected, protected, TargetResolutionError
+        try:
+            raw_tokens = _shell_tokens(detail)
+            segments, current = [], []
+            for token in raw_tokens:
+                if token and all(char in ';&|<>\n' for char in token):
+                    if current:
+                        segments.append(current)
+                    current = []
+                else:
+                    current.append(_strip(token))
+            if current:
+                segments.append(current)
+            targets = set()
+            for tokens in segments:
+                resolved = affected(root, tokens)
+                if resolved is not None:
+                    if any(segment and segment[0].lower() in {'cd', 'pushd', 'env'} for segment in segments):
+                        raise TargetResolutionError('GIT_CONTEXT_NOT_BOUND')
+                    targets.update(resolved)
+                elif any(Path(token.replace('\\\\', '/')).name.lower() in {'git', 'git.exe'} for token in tokens):
+                    raise TargetResolutionError('GIT_CONTEXT_NOT_BOUND')
+            if any(protected(path) for path in targets):
+                result.update(decision='deny', reason='BOUND_HEAD_TRANSITION_AUTHORIZATION_REQUIRED', recovery='bounded_update_completion')
+        except (TargetResolutionError, OSError, ValueError) as exc:
+            result.update(decision='deny', reason=str(exc), recovery='inspect')
     if (result['decision'] == 'allow' and not result.get('controlled_recovery')
             and payload.get('tool_name') == 'Bash' and op_class == INTEGRATION_MUTATION
             and re.search(r'\bgit(?:\.exe)?\b.*\b(?:pull|merge|rebase|cherry-pick)\b', detail)):

@@ -15,7 +15,47 @@ from run_events import _FileLock
 
 BEGIN = '# BEGIN MXAGILE LOCAL CONCORD RUNTIME'
 END = '# END MXAGILE LOCAL CONCORD RUNTIME'
-PATTERNS = ('/.concord/context-epoch.yaml', '/.concord/delegation-handoffs/')
+OWNERS = (('.concord/context-epoch.yaml', 'epoch'),
+          ('.concord/delegation-handoffs/', 'handoff'),
+          ('.mxagile/state/runs/', 'runtime_ledger'))
+PATTERNS = tuple('/' + path for path, owner in OWNERS)
+
+
+def classification(relative: str) -> str | None:
+    if not isinstance(relative, str) or '\\' in relative or relative.startswith('/') or any(
+            part in {'', '.', '..'} for part in relative.split('/')):
+        return None
+    return next((owner for prefix, owner in OWNERS
+                 if relative == prefix or prefix.endswith('/') and relative.startswith(prefix)), None)
+
+
+def tracked_runtime(root: str | Path, ref: str | None = None) -> dict[str, dict]:
+    command = ['ls-tree', '-r', '-z', ref] if ref else ['ls-files', '--stage', '-z']
+    raw = subprocess.run(['git', '-C', str(root), *command], capture_output=True, check=True).stdout
+    result = {}
+    for entry in raw.split(b'\0'):
+        if not entry:
+            continue
+        metadata, name = entry.split(b'\t', 1)
+        path = name.decode('utf-8', errors='strict')
+        owner = classification(path)
+        normalized = '/'.join(part.split(':', 1)[0].rstrip(' .') for part in path.split('/'))
+        folded = normalized.casefold()
+        for prefix, _ in OWNERS:
+            canonical = prefix.rstrip('/')
+            owned = folded == canonical.casefold() or folded.startswith(canonical.casefold() + '/')
+            ancestor = canonical.casefold().startswith(folded + '/')
+            if ancestor or (owned and (normalized != path or owner is None or not prefix.endswith('/') and path != prefix)):
+                raise ValueError('RUNTIME_OWNERSHIP_UNSAFE')
+        if owner:
+            if path.endswith('.lock') or any(existing.casefold() == folded for existing in result):
+                raise ValueError('RUNTIME_OWNERSHIP_UNSAFE')
+            values = metadata.decode().split()
+            mode, blob = (values[0], values[2]) if ref else values[:2]
+            if mode not in {'100644', '100755'} or (not ref and values[2] != '0'):
+                raise ValueError('RUNTIME_OWNERSHIP_UNSAFE')
+            result[path] = {'owner': owner, 'mode': mode, 'blob': blob}
+    return result
 
 
 def configure(root: str | Path) -> dict:
@@ -51,8 +91,7 @@ def configure(root: str | Path) -> dict:
         updated = before + separator + block + after
         if updated != text:
             atomic_replace(target, updated.encode('utf-8'))
-        tracked = subprocess.run(['git', '-C', str(root), 'ls-files', '--', '.concord/context-epoch.yaml',
-                                  '.concord/delegation-handoffs/'], capture_output=True, text=True, check=True).stdout.splitlines()
+        tracked = sorted(tracked_runtime(root))
         for probe in ('.concord/context-epoch.yaml', '.concord/delegation-handoffs/HANDOFF-probe.json'):
             checked = subprocess.run(['git', '-C', str(root), 'check-ignore', '--no-index', '--quiet', '--', probe])
             if checked.returncode:

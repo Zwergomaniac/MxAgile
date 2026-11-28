@@ -6,6 +6,66 @@ one for developer confirmation. Applies to all agents on all platforms.
 This policy supplements but does not replace `policies/safety-rules.md`.
 All universal safety rules apply at all times.
 
+## Technical Execution Identity
+
+Local commit authority and final Mendix commit-metadata ownership belong exclusively to
+an attested **MAIN** execution. A **SUBAGENT** may implement/test within its handoff but
+must hand back changes: commit, push and final `mx_metadata` completion are denied.
+Working in the parent's working tree does not transfer the parent's authority. After
+handback, Main resumes integration with its own independently attested execution identity;
+a handback receipt never upgrades the Child's role.
+
+Commit-critical checks require a trusted runtime/host adapter to attest an explicit role,
+runtime and execution identity, and the exact project/run/session/tool-call/argument binding.
+Child evidence additionally binds its parent session and delegation. Technical `agent_type`
+may supplement this evidence but never determines the role. Display names, agent names,
+prompt text, model names, environment-only role flags and serialized tool-input declarations
+are not identity authority.
+
+Absent, malformed, stale or unattestable evidence yields `execution_identity = UNKNOWN`.
+UNKNOWN never inherits MAIN rights, including after human commit approval. Commit, final
+commit-metadata completion and push fail closed; ordinary read/implementation/test operations
+remain subject to their existing guards. No implicit Compatibility fallback grants Main.
+The standalone stdin hook currently has no trusted identity provider: its identity-dependent
+operations remain blocked until a supported host bridge is available.
+
+Attested Main is only a **local commit candidate**, not a scope/gate/lifecycle bypass.
+Existing deterministic staging, secrets, repository controls and mission authorization still
+apply. Push always has separate authority. A normal Main commit must use the bound lifecycle:
+commit → capture explicit SHA → attest expected HEAD transition → automatically reconcile
+Epoch → canonical mxcli metadata for that SHA → semantic validation → audit → next write.
+Native identity acceptance must remain `BLOCKED_NOT_OBSERVABLE` until directly observed;
+passing synthetic tests cannot promote it to PASS.
+
+`NATIVE_MAIN_SUBAGENT_IDENTITY_NOT_OBSERVABLE` describes unavailable identity evidence.
+`NATIVE_SUBAGENT_MODEL_UNAVAILABLE` describes a separate harness/model-routing failure
+(such as `No supported model available`), not a disproven role contract. Do not repair it by
+changing global model settings. Requested profile and actual spawned model must be observed
+separately before declaring HIGH/Opus or MID/Sonnet routing accepted.
+
+### Repairing post-completion mx_metadata degradation
+
+Fetch may degrade canonical Notes after a commit has completed. `resume` must not report
+`ALREADY_COMPLETED` solely from the old receipt when current metadata is incomplete.
+The auxiliary `MAIN_COMMIT_METADATA_REPAIR` operation requires a **new** typed MAIN scope
+approval through the existing commit-authorization mechanism. The original consumed commit
+lease remains unchanged. Repair binds that source proposal, lease, terminal original SHA
+result, mission, wave, phase and current HEAD, not a caller-supplied arbitrary commit list.
+
+Only canonical mxcli Notes for those explicit SHAs on `refs/notes/mx_metadata` are allowed.
+No commit, staging, HEAD/Epoch change, product writes or arbitrary Notes refs. Current local
+MPR changes and product staging are independently preserved for each attempt; the native
+producer derives ModelerVersion/MPRFormat from the specified historical commit, not a later
+live model. No agent version/format/`--force` fallback. Separate metadata-recovery history
+and audit identify `BOUNDED_METADATA_REPAIR`; original commit evidence is not replaced.
+An interrupted repair may resume its own new lease. Attested MAIN identity alone is not
+scope approval, and prior tool success is never a grant.
+
+Native producer tests prove historical-SHA metadata generation only; they cannot satisfy
+native MAIN/Subagent host-identity acceptance. Unreadable existing non-placeholder Notes
+that the canonical producer refuses to replace require explicit unresolved ownership
+reconciliation, not a fabricated PASS or automatic force overwrite.
+
 ## Three Operation Types
 
 ### LOCAL_CHECKPOINT_COMMIT
@@ -47,6 +107,14 @@ do not refuse it solely because normal Git writes are restricted. Generic
 workflow defaults must not make legitimate recovery impossible. Mandatory
 repository/compliance controls remain in force; unresolved conflicts require a
 specific escalation, not an invented permission.
+
+A HEAD-introduced tracked-runtime collision uses the explicitly authorized fixed
+`repair-runtime` prerequisite capability in `policies/lifecycle-resync.md`. It requires
+attested MAIN identity plus typed host Human approval; an autonomous product mission
+alone does not authorize untracking runtime. Its exact administrative index deletions
+are attested separately from product scope and carried into a later independently
+approved MAIN commit without staging local runtime bytes. Recovery preserves the merge
+HEAD, original failed receipt, preimages and explicit bounded-resolution evidence.
 
 Recovery grants no commit, push, destructive reset or history-rewrite authority.
 Unrelated changes must be preserved. A failed unlink, lock or partial abort never

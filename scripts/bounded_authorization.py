@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import copy
@@ -18,6 +19,36 @@ from run_events import _FileLock
 
 STORE = '.mxagile/state/runs/bounded-authorizations'
 ACTIVE = STORE + '/active.json'
+_RUNTIME_STORE = ContextVar('runtime_repair_authorization_store', default=None)
+
+
+@contextmanager
+def runtime_store(root):
+    root = Path(root).resolve()
+    if any(name in os.environ for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
+                                           'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES')):
+        fail('AUTHORIZATION_REPOSITORY_UNAVAILABLE')
+    if Path(git(root, 'rev-parse', '--show-toplevel').decode().strip()).resolve() != root:
+        fail('AUTHORIZATION_REPOSITORY_UNAVAILABLE')
+    directory = Path(git(root, 'rev-parse', '--absolute-git-dir').decode().strip())
+    safe_path(Path(directory.anchor), directory.relative_to(directory.anchor).as_posix())
+    safe_path(directory, 'mxagile-runtime-recovery')
+    token = _RUNTIME_STORE.set((str(root), directory / 'mxagile-runtime-recovery'))
+    try:
+        yield
+    finally:
+        _RUNTIME_STORE.reset(token)
+
+
+def _storage_root(root):
+    selected = _RUNTIME_STORE.get()
+    if selected is None:
+        return root
+    if selected[0] != str(Path(root).resolve()):
+        fail('AUTHORIZATION_REPOSITORY_UNAVAILABLE')
+    return selected[1]
+
+
 LIVE = {'HUMAN_AUTHORIZATION_PENDING', 'AUTHORIZED', 'EXECUTING', 'INCOMPLETE'}
 REQUIRED = {'proposal_id', 'operation_type', 'repository', 'worktree', 'branch', 'HEAD',
             'context_epoch', 'allowed_paths', 'expected_path_hashes', 'desired_staged_set',
@@ -82,18 +113,19 @@ def snapshot(root, paths):
 def _path(root, proposal_id):
     if not re.fullmatch(r'(?:BOP|REPAIR)-[a-f0-9]{32}', proposal_id or ''):
         fail('AUTHORIZATION_PROPOSAL_INVALID')
-    return safe_path(root, STORE + '/' + proposal_id + '.json')
+    return safe_path(_storage_root(root), STORE + '/' + proposal_id + '.json')
 
 
 @contextmanager
 def locked(root):
-    path = safe_path(root, STORE + '/transition.lock')
+    path = safe_path(_storage_root(root), STORE + '/transition.lock')
     path.parent.mkdir(parents=True, exist_ok=True)
-    if git(root, 'ls-files', '-z', '--', STORE):
-        fail('AUTHORIZATION_STORE_FOR_COMMIT')
-    ignored = subprocess.run(['git', '-C', str(root), 'check-ignore', '--quiet', '--', ACTIVE])
-    if ignored.returncode:
-        fail('AUTHORIZATION_STORE_NOT_IGNORED')
+    if _RUNTIME_STORE.get() is None:
+        if git(root, 'ls-files', '-z', '--', STORE):
+            fail('AUTHORIZATION_STORE_FOR_COMMIT')
+        ignored = subprocess.run(['git', '-C', str(root), 'check-ignore', '--quiet', '--', ACTIVE])
+        if ignored.returncode:
+            fail('AUTHORIZATION_STORE_NOT_IGNORED')
     with _FileLock(path, timeout=0.2):
         yield
 
@@ -113,18 +145,19 @@ def load(root, proposal_id):
 
 def _save(root, record, state, actor=None, result=None):
     path = _path(root, record['proposal']['proposal_id'])
-    if subprocess.run(['git', '-C', str(root), 'check-ignore', '--quiet', '--', str(path)]).returncode:
+    if _RUNTIME_STORE.get() is None and subprocess.run(
+            ['git', '-C', str(root), 'check-ignore', '--quiet', '--', str(path)]).returncode:
         fail('AUTHORIZATION_STORE_NOT_IGNORED')
     record['state'] = state
     record.setdefault('audit', []).append({'at': now().isoformat(), 'state': state, 'actor': actor, 'result': result})
     atomic_replace(_path(root, record['proposal']['proposal_id']), (json.dumps(record, indent=2) + '\n').encode())
     if state in LIVE:
-        atomic_replace(safe_path(root, ACTIVE), json.dumps({'proposal_id': record['proposal']['proposal_id']}).encode())
+        atomic_replace(safe_path(_storage_root(root), ACTIVE), json.dumps({'proposal_id': record['proposal']['proposal_id']}).encode())
     return record
 
 
 def active(root, *, already_locked=False):
-    path = safe_path(root, ACTIVE)
+    path = safe_path(_storage_root(root), ACTIVE)
     if not path.exists():
         return {}
     try:
@@ -147,7 +180,9 @@ def propose(root, proposal):
     proposal = copy.deepcopy(proposal)
     if not REQUIRED <= proposal.keys() or proposal['one_shot'] is not True:
         fail('AUTHORIZATION_PROPOSAL_INVALID')
-    if proposal['operation_type'] not in {'FRAMEWORK_UPDATE_COMPLETION', 'DOCTOR_REPAIR'}:
+    allowed = {'RUNTIME_COLLISION_REPAIR'} if _RUNTIME_STORE.get() is not None else {
+        'FRAMEWORK_UPDATE_COMPLETION', 'DOCTOR_REPAIR', 'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR'}
+    if proposal['operation_type'] not in allowed:
         fail('AUTHORIZATION_OPERATION_UNSUPPORTED')
     if set(proposal['allowed_paths']) != set(proposal['expected_path_hashes']):
         fail('AUTHORIZATION_SCOPE_MISMATCH')
@@ -204,8 +239,30 @@ def grant_human(root, proposal_id, approval, validator):
                                     'event_id': approval.event_id}, validator)
 
 
+@dataclass(frozen=True)
+class MainCommitApproval:
+    """Trusted host proof of existing autonomous mission/scope authority, not human consent."""
+    proposal_id: str
+    proposal_hash: str
+    authority_reference: str
+    execution_identity: object
 
 
+def grant_main_commit(root, proposal_id, approval, validator):
+    from execution_identity import ExecutionIdentity, summary
+    with locked(root):
+        record = load(root, proposal_id)
+        if (type(approval) is not MainCommitApproval or approval.proposal_id != proposal_id
+                or approval.proposal_hash != record['proposal_hash'] or not approval.authority_reference
+                or record['proposal']['operation_type'] not in {'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR'}
+                or type(approval.execution_identity) is not ExecutionIdentity
+                or approval.execution_identity.execution_role != 'MAIN'
+                or approval.execution_identity.request.project_root != str(Path(root).resolve())
+                or approval.execution_identity.request.run_id != record['proposal'].get('run_id')):
+            fail('MAIN_COMMIT_AUTHORITY_NOT_ATTESTED')
+        return _grant(root, record, {'kind': 'HOST_MAIN_COMMIT_DELEGATION',
+                                    'reference': approval.authority_reference,
+                                    'execution_identity': summary(approval.execution_identity)}, validator)
 
 
 def grant_own_repair(root, proposal_id, authority, validator, *, execution_identity=None):
