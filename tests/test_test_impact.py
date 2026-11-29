@@ -14,6 +14,28 @@ spec.loader.exec_module(impact)
 
 
 class ImpactTests(unittest.TestCase):
+    def test_human_entry_docs_select_their_command_and_normative_owners(self):
+        common = {'test-documentation-consistency.ps1', 'test-bootstrap-generic.ps1',
+                  'test-operating-mode-detection.ps1', 'test-capability-discovery-routing.ps1',
+                  'test-mission-completion.ps1'}
+        board = {'test_board_http.py', 'test-board-authority.ps1'}
+        for path, consumers, tier in (
+            ('README.md', common | board, 2), ('SETUP.md', common | board, 2),
+            ('docs/installation.md', common, 2),
+            ('docs/devboard.md', {'test-documentation-consistency.ps1'} | board, 1),
+        ):
+            with self.subTest(path=path):
+                plan = impact.select([path])
+                self.assertEqual(plan['unmapped'], [])
+                self.assertEqual(set(plan['suites']), consumers)
+                self.assertEqual(plan['tier'], tier)
+
+    def test_prose_docs_stay_narrow_and_unknown_paths_stay_blocked(self):
+        plan = impact.select(['docs/plain-prose-note.md'])
+        self.assertEqual(plan['tier'], 1)
+        self.assertEqual(plan['suites'], ['test-documentation-consistency.ps1'])
+        self.assertEqual(impact.select(['unclassified-file.md'])['unmapped'], ['unclassified-file.md'])
+
     def test_reality_wrappers_select_existing_python_matrices(self):
         for wrapper, consumer in (
             ('test-reference-revision-bindings.ps1', 'test_lifecycle_reality_contracts.py'),

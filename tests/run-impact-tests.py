@@ -232,6 +232,12 @@ RULES = (
     (("scripts/Register-MxAgileControlPlaneHook.ps1",), 2,
      ("test-control-plane-hook-registration.ps1", "test-control-plane-upgrade-from-baseline.ps1", "test_control_plane_phase1d.py")),
     (("tests/run-impact-tests.py", "tests/test_test_impact.py", "tests/test-impact-tiers.ps1", "tests/README.md"), 1, ("test_test_impact.py",)),
+    (("README.md", "SETUP.md"), 1, ("test-documentation-consistency.ps1",)),
+    (("README.md", "SETUP.md", "docs/installation.md"), 2, ("test-bootstrap-generic.ps1",)),
+    (("README.md", "SETUP.md", "docs/devboard.md"), 1,
+     ("test_board_http.py", "test-board-authority.ps1")),
+    (("README.md", "SETUP.md", "docs/installation.md"), 1,
+     ("test-operating-mode-detection.ps1", "test-capability-discovery-routing.ps1", "test-mission-completion.ps1")),
     # `specs/*` is the GitHub Spec Kit / engineering-traceability path of MxAgile development (specification, plan,
      # contracts, task record, reports). It is versioned documentation, never runtime or product payload, so it is
      # classified like documentation instead of being an unknown (fail-closed) path.
