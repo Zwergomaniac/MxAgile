@@ -103,6 +103,18 @@ class ImpactTests(unittest.TestCase):
                 self.assertEqual(set(plan['suites']), consumers)
                 self.assertEqual(plan['tier'], tier)
 
+    def test_committed_mocketeer_prompts_select_the_existing_product_contract_owners(self):
+        plan = impact.select(['products/MxMocketeer/suggested-prompts.md'])
+        self.assertEqual(plan['unmapped'], [])
+        self.assertEqual(plan['tier'], 2)
+        self.assertEqual(set(plan['suites']), {
+            'test-mocketeer-validation.ps1', 'test_mocketeer_skills.py',
+            'test-injection-contract.ps1', 'test-core-installer.ps1',
+            'test-business-flow-validation.py', 'test-cross-contract-drift.py',
+        })
+        unknown = impact.select(['products/MxMocketeer/unowned-prompts.md'])
+        self.assertEqual(unknown['unmapped'], ['products/MxMocketeer/unowned-prompts.md'])
+
     def test_prose_docs_stay_narrow_and_unknown_paths_stay_blocked(self):
         plan = impact.select(['docs/plain-prose-note.md'])
         self.assertEqual(plan['tier'], 1)

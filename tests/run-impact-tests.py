@@ -111,7 +111,7 @@ RULES = (
          ("test-platform-portability.ps1", "test-injection-contract.ps1", "test-core-installer.ps1",
             "test-mocketeer-validation.ps1", "test_mocketeer_skills.py")),
         (("products/MxMocketeer/README.md", "products/MxMocketeer/agent-builder-setup.md",
-            "products/MxMocketeer/future-plan-next-steps.md", "products/MxMocketeer/interaction-coverage-audit.md",
+            "products/MxMocketeer/suggested-prompts.md", "products/MxMocketeer/future-plan-next-steps.md", "products/MxMocketeer/interaction-coverage-audit.md",
             "products/MxMocketeer/knowledge-migration.md", "products/MxMocketeer/knowledge/*.txt",
             "products/MxMocketeer/tests/preservation-acceptance.md",
             "products/MxMocketeer/tests/test-mocketeer-validation.ps1",
