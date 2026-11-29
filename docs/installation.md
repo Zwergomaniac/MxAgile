@@ -1,99 +1,133 @@
-# Project Setup and Installation
+# MxAgile installieren und aktualisieren
 
-This guide explains how to set up a new or update an existing Mendix project with MxAgile.
+Diese Anleitung trennt **Distribution**, **installiertes Mendix-Projekt** und **aktive KI-Sitzung**. [README](../README.md) und [SETUP](../SETUP.md) erklären den Einstieg; [DevBoard](devboard.md) beschreibt die lokale Projektansicht. Die unten erhaltenen englischen Recovery-Details richten sich an fortgeschrittene Nutzer und Maintainer, nicht an den normalen ersten Start.
 
-## Public Bootstrap Entry Points
+## Voraussetzungen
 
-| Script | Purpose |
+- **PowerShell 7+ (`pwsh`)**. Windows PowerShell 5.x wird vom Setup ausdrücklich abgewiesen.
+- **Git**, um eine Distribution zu beziehen und bestehende Projekthistorie zu erhalten.
+- **Python mit pip**; für installierte Hilfsprogramme gelten die Abhängigkeiten in `.mxagile\tools\requirements.txt`.
+- Ein vorhandenes Mendix-Projekt mit **genau einer `.mpr` im Projektstamm**. Die App wird nicht durch das MxAgile-Setup erstellt.
+- Für spätere Modell-/Runtime-Arbeit: die zur Projekt-/Toolversion passenden Mendix-Voraussetzungen. Für MCP-Arbeit: eingerichteter KI-Host und aktuell geprüfte Projektbindung. Für Browserprüfung: erreichbare App und Browserwerkzeug.
+
+Vor Setup oder Update `git status` im Zielprojekt prüfen und vorhandene Arbeit sichern. **Keine Git-Historie löschen**, keine fremden Änderungen übernehmen und keine Host-Konfiguration entfernen, um eine Vorprüfung zu umgehen.
+
+## Öffentliche Setup-Einstiege
+
+| Skript | Zweck |
 |---|---|
-| `mxagile-setup.ps1` | **Canonical** generic setup — detects state, installs or updates |
-| `mxagile-setup-company-layer.ps1` | **Canonical** Company Layer setup — detects Core + Layer state independently |
-| `install-mxagile.ps1` | **Deprecated** — compatibility wrapper, delegates to `mxagile-setup.ps1` |
-| `install-mxagile-company-layer.ps1` | **Deprecated** — compatibility wrapper, delegates to `mxagile-setup-company-layer.ps1` |
+| `mxagile-setup.ps1` | Allgemeine Installation oder Core-Update nach Projekterkennung |
+| `mxagile-setup-company-layer.ps1` | Core und expliziten Company Layer getrennt erkennen/installieren/aktualisieren |
+| `install-mxagile.ps1` | **Deprecated**: Kompatibilitätswrapper |
+| `install-mxagile-company-layer.ps1` | **Deprecated**: Kompatibilitätswrapper |
 
-The setup scripts detect project state automatically:
+Die öffentlichen Skripte delegieren an `scripts\install-core.ps1`. Nutzer müssen dessen Verhalten nicht durch Kopieren oder manuelle Generator-/Init-Aufrufe nachbauen.
 
-- **FRESH PROJECT** → performs `INSTALL`
-- **EXISTING MXAGILE PROJECT** → performs `UPDATE`
+### Distribution beziehen und Ziel auswählen
 
-You do not need to decide whether to run an install or update script.
-
-## Prerequisites
-
-Before you begin, please ensure you have the following tools installed on your system:
-
-*   **Git:** For version control (required to acquire the MxAgile distribution).
-
-## Setup Process
-
-### Run the Setup Script
-
-Choose the setup script based on your requirements:
-
-*   **Generic Setup:** Use for general projects without specific company-layer requirements.
-    Uses the canonical Core URL (`https://github.com/Zwergomaniac/MxAgile.git`) by default.
-    ```powershell
-    .\mxagile-setup.ps1
-    ```
-
-*   **Company Layer Environment:** Independently detects MxAgile Core state and Company Layer
-    state, then performs the correct operation for each. The Company Layer Git source is
-    always explicit: pass `-CompanyLayerGitUrl <git-url>` (optional `-CompanyLayerRef`) or set
-    `MXAGILE_COMPANY_LAYER_URL`. There is no built-in default source.
-    ```powershell
-    .\mxagile-setup-company-layer.ps1 -CompanyLayerGitUrl "<git-url>"
-    ```
-
-Both scripts will:
-
-1.  **Detect project state:** Report `FRESH_PROJECT` or `EXISTING_MXAGILE_PROJECT`.
-2.  **Report selected operation:** `INSTALL` or `UPDATE` for Core (and Layer separately for Company Layer).
-3.  **Report protected state:** `.mxagile/layers/`, `.mxagile/state/`, `.mxagile/migration/` are never overwritten.
-4.  **Safety Check:** Validate that a single `.mpr` project file exists in the root.
-5.  **Install or Update:** Bootstrap MxAgile from scratch or synchronize an existing installation.
-6.  **Setup Agents:** Configure the agent system (platform projections for all supported agents).
-7.  **Layer Management:** (Company Layer script only) Install or update the Company Layer company layer.
-
-### Step 2: Synchronize Agent Environment
-
-**IMPORTANT:** If you make any changes to the `.mxagile/` directory, run the generator script to keep your agent configurations updated:
+Beziehe eine vom Projekt freigegebene MxAgile-Distribution separat, zum Beispiel einen Checkout dieses Repositorys. Wenn du noch keine Distribution hast, kannst du sie in einen **neuen, separaten Ordner** klonen (Pfad ersetzen):
 
 ```powershell
-.\scripts\generate-mxagile-platform-skills.ps1
+git clone "https://github.com/Zwergomaniac/MxAgile.git" "D:\Tools\MxAgile"
+Set-Location "D:\Tools\MxAgile"
 ```
 
-### Step 3: Initial Git Commit (Recommended)
+Für produktive Projekte den freigegebenen Branch/Tag verwenden, nicht automatisch einen experimentellen Stand. Wenn eine Distribution bereits bereitgestellt wurde, ist kein neuer Clone nötig. Starte im Distribution-Ordner und ersetze den Zielpfad:
 
-After the initialization is complete, it is highly recommended to initialize your own Git history:
-
-```bash
-# Remove the template's git history
-rmdir .git /s /q
-
-# Initialize your own repository
-git init
-git add .
-git commit -m "Initial commit: Set up MxAgile project structure"
+```powershell
+pwsh -NoProfile -File .\mxagile-setup.ps1 -ProjectRoot "D:\Mendix\MeineApp"
 ```
+
+**Nicht** das Framework-Repository als `ProjectRoot` verwenden. Der normale Zielordner enthält deine Mendix-`.mpr`. Das Setup verwendet die lokale Distribution, wenn es daraus gestartet wird; eine separat bereitgestellte Bootstrap-Datei kann stattdessen eine Git-Distribution beziehen.
+
+Eine lokale Distribution ausdrücklich auswählen (Bootstrap-Pfad und Beispiele anpassen):
+
+```powershell
+pwsh -NoProfile -File .\mxagile-setup.ps1 -ProjectRoot "D:\Mendix\MeineApp" -DistributionSource "D:\Tools\MxAgile"
+```
+
+Oder eine freigegebene Git-Quelle und Branch/Tag auswählen:
+
+```powershell
+pwsh -NoProfile -File .\mxagile-setup.ps1 -ProjectRoot "D:\Mendix\MeineApp" -DistributionSource "https://github.com/Zwergomaniac/MxAgile.git" -DistributionRef "main"
+```
+
+`-NonInteractive` ist für bewusst autorisierte Skript-/Testaufrufe ohne Bestätigungsdialog. Es erteilt weder zusätzliche Schreibrechte noch umgeht es Vorprüfungen. Die lokale Distribution kann uncommittierte Dateien enthalten; für reproduzierbare Integration eine saubere, bekannte Version verwenden.
+
+### Company Layer, optional
+
+**Core** liefert das Framework, **Company Layer** externe Firmenstandards, **Project Layer** die projektbezogene Arbeit. Ohne Firmen-Layer genügt das allgemeine Setup. Für eine explizite Git-Quelle:
+
+```powershell
+pwsh -NoProfile -File .\mxagile-setup-company-layer.ps1 -ProjectRoot "D:\Mendix\MeineApp" -CompanyLayerGitUrl "https://example.org/company-layer.git" -CompanyLayerRef "main"
+```
+
+Die Beispiel-URL ist zu ersetzen. Alternativ kann `MXAGILE_COMPANY_LAYER_URL` gesetzt sein. Es gibt keine implizite lokale Company-Layer-Quelle. Der kanonische Installer unterstützt auch ausdrücklich gewählte Local-Layer-Quellen; dieser fortgeschrittene Weg verwendet `-CompanyLayerSource` und `-CompanyLayerSourceType Local` am Installer und ist **nicht** ein zusätzlicher Parameter des öffentlichen Git-Layer-Bootstraps. Quelle und Layer-Anleitung zuerst prüfen.
+
+## Was das Setup tatsächlich einrichtet
+
+1. Projektroot und `.mpr` sowie vorhandenen Installations-/Updatezustand prüfen.
+2. Erforderliche lokale Werkzeuge und Grundordner initialisieren. Ein fehlendes `mxcli` wird über den kanonischen mxcli-Installer eingerichtet.
+3. Core-Payload und Hilfsprogramme, darunter `.mxagile\tools\serve_project_board.py`, installieren.
+4. Aus kanonischen Quellen Plattform-Skills/-Agenten und verwaltete Instruktionsblöcke erzeugen.
+5. Provenance und installationsgebundene Kompatibilitäts-/Doctor-Ergebnisse bereitstellen. Layer-Verarbeitung ist ein separater Schritt.
+
+Der Installer prüft die `.mpr`-Dateianzahl; das allein beweist keine Modellgültigkeit. Er erzeugt auch nicht schon ausgeführte Geschäftsprozesse, fertige Requirements oder bestandene Tests.
+
+### Python-Abhängigkeiten und MCP-Konfiguration
+
+Wenn Doctor oder Board ein fehlendes Python-Paket meldet, im **installierten Projektstamm** mit demselben ausgewählten Python ausführen:
+
+```powershell
+python -m pip install -r .\.mxagile\tools\requirements.txt
+```
+
+Nicht davon ausgehen, dass ein erfolgreich kopierter Payload alle Pakete oder Host-Fähigkeiten beweist. Das Setup prüft/initialisiert Abhängigkeiten nach seinem tatsächlichen Pfad; die Fehlermeldung und das installierte Manifest sind maßgeblich.
+
+MCP-Dateien wie `.mcp.json`, `.vscode\mcp.json` oder andere Host-Konfigurationen haben keinen allgemein garantierten Core-Produzenten. Wenn eine erforderliche Erstinitialisierung bereits vorhandene unbekannte Host-Konfiguration betreffen würde, stoppt das Setup mit `HOST_CONFIG_CONFLICT`. **Nicht löschen oder blind zusammenführen**: Eigentum und gewünschte Einrichtung mit dem Verantwortlichen klären. Auch ein konfigurierter MCP-Server ist erst nach aktueller Funktions-/Projektprobe nutzbar.
+
+### Ownership und projektspezifische Anpassung
+
+- Projektanforderungen, Specs, Tasks, Planung und Eingabe-Mockups bleiben projektbezogen und werden nicht pauschal ersetzt.
+- Vorhandene `AGENT.md`-Anweisungen erhalten; projektspezifische Regeln dort ergänzen.
+- Core-Dateien und Generated-Skills im Consumer nicht manuell ändern. Das normale Setup führt die kanonische Projektion aus.
+- Gemeinsame Plattformdateien enthalten verwaltete Blöcke; fremde Inhalte sind nicht pauschal Framework-Eigentum.
+- Core-Updates erhalten Company Layers und geschützte Projekt-/Migrationshistorie. Runtime-/Diagnoseberichte können gezielt aktualisiert werden; „erhalten“ heißt nicht, dass jede Zustandsdatei unverändert bleibt.
+
+Der [Ownership-Vertrag](injection-contract.md) ist die Detailreferenz. Einige ältere Tabellen nennen historische Produzenten; bei Fragen zu kopiertem Core-Payload gilt der aktuelle kanonische Installer zusammen mit dessen Tests, nicht eine pauschale Kopier-Anweisung.
+
+## Nach Installation: prüfen, arbeiten, Board öffnen
+
+Lies den gesamten Setup-Bericht. Starte eine frische KI-Sitzung im **Zielprojekt** und bitte um einen read-only Installations-/Health-Check. Bei laufenden Sitzungen nach Updates gelten die Re-Sync-/Restart-Hinweise unten. Fehlende oder blockierte Prüfung bleibt fehlend/blockiert, nicht PASS.
+
+Dann einen begrenzten fachlichen Auftrag formulieren, Quellen unter `input-resources\` bereitstellen und offene Entscheidungen klären lassen. Operating Mode und Freigaben bestimmen später den Modellweg; Setup-Erfolg erlaubt nicht automatisch Modellwrites.
+
+Zum DevBoard im installierten Projektstamm:
+
+```powershell
+python -B .\.mxagile\tools\serve_project_board.py --project-root . --port 0 --open
+```
+
+Ausgegebene URL verwenden, Terminal offen lassen und mit Strg+C beenden. Das ist **nicht der Mendix-Appstart**. [Vollständige Board-Anleitung](devboard.md).
+
+**Legacy:** Gesamtes Template kopieren, `.git` löschen, Core-Platzhalter global ersetzen oder `CLAUDE.md` nach separatem `mxcli init` manuell zusammensetzen ist nicht der aktuelle Standardweg.
+
 
 ---
 
 ## Core Update / Synchronization (existing MxAgile installations)
 
-Re-run the same setup script from the new distribution — it detects the existing installation and performs an `UPDATE` automatically:
+Aus der neuen, freigegebenen Distribution denselben Einstieg erneut mit **explizitem Zielprojekt** aufrufen:
 
 ```powershell
-# Generic Core update (detects existing installation, performs UPDATE)
-.\mxagile-setup.ps1
-
-# Company Layer environment update (detects Core + Layer independently, updates both)
-.\mxagile-setup-company-layer.ps1
+pwsh -NoProfile -File .\mxagile-setup.ps1 -ProjectRoot "D:\Mendix\MeineApp"
 ```
 
-The public entry points (`mxagile-setup.ps1`, `mxagile-setup-company-layer.ps1`) always select the
-correct operation. There is no separate update command.
+Für Core plus Company Layer wieder den Layer-Einstieg mit dessen expliziter Git-Quelle verwenden, wie oben gezeigt. Ein Core-Update aktualisiert die Framework-Installation im Consumer, nicht automatisch die fachliche App, alle Company Layers oder alle Projektartefakte. Das Zielprojekt behält seine eigene Git-Historie und seinen fachlichen Stand.
 
-Internally, `scripts/install-core.ps1` is the canonical installer invoked by all entry points.
+Ein Framework-Checkout auf neuerem HEAD ist noch kein Consumer-Update. Ebenso ist ein installierter neuer Core noch keine erfolgreiche Kompatibilitätsprüfung. Der Installer synchronisiert den Payload; der Ergebnis-/Recovery-Vertrag entscheidet über notwendige nächste Schritte.
+
+Intern bleibt `scripts\install-core.ps1` der kanonische Installer. Die folgenden fortgeschrittenen Details beschreiben den aktuellen Update-/Recovery-Vertrag, keinen allgemeinen Freibrief zur Reparatur oder Veröffentlichung.
 
 ### Update completion and running sessions
 

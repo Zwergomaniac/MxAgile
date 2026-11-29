@@ -1,89 +1,53 @@
-# Projekt-Setup nach Kopieren des Templates
+# MxAgile einrichten — Kurzweg
 
-Dieses Template in den Projektstamm kopieren und anschliessend die Platzhalter ersetzen.
-Nicht alle Werte stehen beim Anlegen sofort fest — die Tabelle zeigt wann sie typischerweise bekannt sind.
+Diese Anleitung gilt für ein **vorhandenes Mendix-Projekt**. Das Framework-Repository ist eine separate Distribution; kopiere nicht dessen gesamten Inhalt oder Git-Historie in deine App.
 
-## Platzhalter
+## 1. Voraussetzungen prüfen
 
-| Platzhalter | Beispiel (MyApp) | Bekannt ab | Beschreibung |
-|---|---|---|---|
-| `{Projektname}` | `MyApp` | Projektanlage | Anzeigename der App |
-| `{App}` | `My` | Company Layer Onboarding | Rollen-Praefix-Konfiguration des Company Layers |
-| `{APP}_` | `MY_` | Company Layer Onboarding | Rollen-Praefix (`{App}` in Grossbuchstaben + Unterstrich) |
-| `{Projektbeschreibung}` | _optional_ | Projektanlage | Kurzbeschreibung fuer `projekt.md`, falls verwendet |
-| `{STORYPREFIX}` | `MYAPP` | Projektanlage | Praefix fuer Requirement-IDs und Story-Spec-Dateinamen unter `planning/stories/` |
+- PowerShell **7+** (`pwsh`), Git sowie Python mit pip.
+- Ein Projektstamm mit genau einer Mendix-`.mpr`.
+- Für spätere KI-Arbeit ein geeigneter KI-Host; für MCP-Arbeit eine funktionierende, projektgebundene Verbindung.
+- Vor Änderungen vorhandene Arbeit sichern und den Git-Status prüfen. Git-Historie nicht löschen.
 
-## Betroffene Dateien
+## 2. Öffentliches Setup verwenden
 
-### Sofort ersetzbar (`{Projektname}`)
+Im Terminal der MxAgile-Distribution ausführen; Beispielpfad ersetzen:
 
-| Datei | Stelle |
-|---|---|
-| Company Layer Konfigurationsdateien (falls vorhanden, siehe Company Layer README) | App-Name-Konfiguration |
-
-### Nach Company Layer Onboarding (`{App}`, `{APP}_`)
-
-| Datei | Stelle |
-|---|---|
-| Company Layer Moduldateien (falls vorhanden, siehe Company Layer README) | Rollen-Schema, Agent-Regeln |
-| `.mxagile/agents/discovery-agent.md` | Rollen-Abgleich-Schritt |
-
-## Vorgehen
-
-1. **Template kopieren** — Gesamten Ordnerinhalt in den Mendix-Projektstamm kopieren
-2. **`projekt.md` befuellen** — Projektziel, Module, Stack, Sprint-Struktur eintragen
-3. **`{Projektname}` ersetzen** — Suche-und-Ersetze ueber die betroffene Datei
-4. **`{STORYPREFIX}` ersetzen** — Suche-und-Ersetze im gesamten `.mxagile/` Ordner sowie `planning/`
-5. **`mxcli init` ausfuehren** — Legt `.ai-context/skills/` und `AGENTS.md` an
-6. **CLAUDE.md reparieren** — siehe Abschnitt "Nach mxcli init" unten
-7. **Nach Company Layer Onboarding:** `{App}` und `{APP}_` in Company Layer Moduldateien und `discovery-agent.md` ersetzen (falls Company Layer konfiguriert)
-8. **Diese Datei loeschen** — `SETUP.md` wird im Projekt nicht mehr gebraucht
-
-## Nach `mxcli init` — CLAUDE.md und settings.json
-
-`mxcli init` ueberschreibt `CLAUDE.md` und `.claude/settings.json` mit eigenen Versionen.
-Das ist ein bekanntes Verhalten. Die mxcli-Versionen enthalten MDL-Syntax, Skills und
-mxcli-Befehle — aber NICHT die MxAgile-Sektionen aus dem Template.
-
-### Was verloren geht
-
-| Sektion | Zweck | Risiko wenn fehlend |
-|---|---|---|
-| `CONCORD SAFETY RULES` | Version-Control-Verbot, Destructive-Ops-Schutz | Agent koennte versehentlich git commit/push ausfuehren |
-| Tool-Routing-Order | SP-MCP → Concord → Maia → mx → manual | Agent nutzt suboptimale Wege zum Modell |
-| `.mxagile/` Referenzen | Orchestrator, Policies, Module | Agent kennt den MxAgile-Prozess nicht |
-| IDE-Control via Concord | run, build-errors, save-all, sync-files | Agent behauptet Studio-Pro-Steuerung sei unmoeglich |
-
-### Reparaturschritte
-
-**Option A — Template-CLAUDE.md wiederherstellen und mxcli-Teil anhaengen:**
-1. `CLAUDE.md` aus diesem Template erneut kopieren (sie liegt als Backup hier)
-2. Den mxcli-generierten Teil (alles ab `## Quick Start` oder `## MDL Commands`) aus der
-   ueberschriebenen Version herausnehmen und UNTEN an die Template-Version anhaengen
-3. MPR-Name und mxcli-Pfad im oberen Teil anpassen
-
-**Option B — MxAgile-Block in die mxcli-Version einfuegen:**
-1. Aus der Template-`CLAUDE.md` den Block von Zeilenanfang bis einschliesslich
-   `== CONCORD SAFETY RULES ==` kopieren
-2. Diesen Block OBEN in die mxcli-generierte `CLAUDE.md` einfuegen
-
-Option A ist sicherer — nichts geht verloren. Option B ist schneller.
-
-**`.claude/settings.json`** ist unkritisch — mxcli generiert sinnvolle Permissions.
-Pruefen ob `Bash(mxcli:*)` und `Bash(mxcli *)` enthalten sind, mehr ist nicht noetig.
-
-### Praevention
-
-Vor `mxcli init` eine Sicherungskopie anlegen:
+```powershell
+pwsh -NoProfile -File .\mxagile-setup.ps1 -ProjectRoot "D:\Mendix\MeineApp"
 ```
-cp CLAUDE.md CLAUDE.md.template-backup
+
+Installation und Core-Update werden erkannt. Alternative Git-/Local-Distributionen und optionale Company Layers beschreibt [Installation und Update](docs/installation.md).
+
+Lies das vollständige Ergebnis. Erfolgreich installierte Framework-Dateien beweisen noch keine Projektkompatibilität oder funktionierende MCP-Verbindung. Bei `HOST_CONFIG_CONFLICT` keine MCP-Datei löschen oder überschreiben: Eigentum und gewünschte Einrichtung erst klären. Fehlende Python-Abhängigkeiten mit dem ausgewählten Python anhand der installierten Requirements beheben, wie in der Detailanleitung beschrieben.
+
+## 3. Projekt und KI-Sitzung öffnen
+
+Öffne dein **installiertes Mendix-Projekt** im KI-Host und starte eine frische Sitzung. Bitte zunächst:
+
+```text
+Prüfe die MxAgile-Installation und den Projektzustand read-only.
+Zeige mir die Voraussetzungen und den nächsten sicheren Schritt.
 ```
-Nach `mxcli init` den MxAgile-Block aus dem Backup zurueckkopieren.
 
-## Tipp
+Projektspezifische Anweisungen gehören in `AGENT.md`; Kundenunterlagen und Mockups in `input-resources\`. Core, Company Layer und Generated-Dateien nicht per pauschalem Suche-und-Ersetze anpassen. Das Setup übernimmt Installer-/Generator-Schritte; separates `mxcli init` mit anschließender manueller `CLAUDE.md`-Reparatur ist **nicht** der normale MxAgile-Setupweg.
 
-Suche-und-Ersetze im gesamten `.mxagile/` Ordner reicht — die Platzhalter kommen nur dort vor.
-Fuer `{APP}_` auf Gross-/Kleinschreibung achten: `{APP}_` (gross) ist das Rollen-Praefix,
-`{App}` (mixed) ist der `CONST_UserroleAppname`-Wert.
+## 4. DevBoard starten
+
+Im Stamm des installierten Mendix-Projekts:
+
+```powershell
+python -B .\.mxagile\tools\serve_project_board.py --project-root . --port 0 --open
+```
+
+Der Server gibt seine lokale URL aus. Bei ausbleibendem Browserstart diese URL selbst öffnen. Terminal offen lassen, mit **Strg+C** beenden. Das Board liest Projektinformationen; es startet nicht die Mendix-App und erteilt keine Freigaben.
+
+## Weiter
+
+- [README: Gesamtbild, erster Auftrag, Werkzeuge und Artefaktkarte](README.md)
+- [Installation: Quellen, Updates, Ownership und Fehlerhilfe](docs/installation.md)
+- [DevBoard: Voraussetzungen, Bedienung und Grenzen](docs/devboard.md)
+
+**Legacy-Hinweis:** Die frühere Anleitung zum Kopieren des Templates, globalen Ersetzen von Platzhaltern und manuellen Zusammenfügen von Plattformdateien ist durch den kanonischen Setup-/Projektionsweg ersetzt. Company-Layer-spezifische Konfiguration erfolgt nach dessen eigener Anleitung, nicht durch Bearbeiten des allgemeinen Core.
 
 

@@ -1,360 +1,224 @@
-# MxAgile
+# MxAgile — Einstieg für Menschen
 
-MxAgile is a lifecycle-driven, agent-oriented Mendix development framework. Developers express desired outcomes in simple language — "Implement REQ-084", "Continue with the project" — and the framework handles repository orientation, lifecycle progression, implementation, verification, and acceptance.
+**MxAgile ist ein Werkzeugkasten und eine Arbeitsorganisation für KI-gestützte Mendix-Entwicklung.** Du beschreibst ein Ziel; eine aktive KI-Sitzung untersucht das Projekt, klärt Fragen, plant Änderungen, setzt freigegebene Arbeit um und sammelt Prüfnachweise.
 
-MxAgile is **platform-agnostic**: the same canonical source (`.mxagile/`) runs on Claude Code, GitHub Copilot, Grok, OpenCode, Hermes, and Codex.
+Es ist **kein fertiges Mendix-Produkt**, kein dauerhaft autonom laufender Entwicklungsserver und kein Ersatz für fachliche Entscheidungen, Freigaben oder Abnahmen. Werkzeuge und Automatisierung hängen von deiner Umgebung und dem verwendeten KI-Host ab; eine hinterlegte Regel beweist noch keine erfolgreiche Ausführung.
 
-## Why MxAgile
+**Dieses Repository entwickelt das Framework.** In deinem Mendix-Projekt installiert das Setup dessen Core und passende Agenten-Anleitungen. Projektanforderungen und Projektfortschritt gehören dagegen zu deinem Projekt, nicht zum Framework-Quellstand. Kopiere nicht einfach dieses ganze Repository in eine bestehende App.
 
-Without MxAgile, every AI-assisted Mendix session requires the developer to manually manage lifecycle phases, re-sync state after pauses, track what "done" really means at each level, and prompt each verification step individually.
+## Was bekommt mein Projekt?
 
-With MxAgile, the developer says:
+- Einen Ablauf von **Discovery** (verstehen) über **Refinement** (klären) bis zu Umsetzung und Prüfung.
+- Strukturierte **Requirements und Specifications**, Aufgaben, Checklisten und dokumentierte Entscheidungen.
+- Ein gespeichertes Arbeitsziel (**Mission**) und zusammenhängende Umsetzungspakete (**Waves**).
+- Regeln zur sicheren Wahl zwischen Studio-Pro-MCP, Concord MCP und `mxcli`.
+- Verarbeitung von Mockups und Design Contracts sowie Vergleiche mit der tatsächlichen Oberfläche.
+- Test Contracts, Verification Plans und **Evidence**: nachvollziehbare Belege statt bloßer „fertig“-Aussagen.
+- Ein Projektgedächtnis für spätere Sitzungen und ein lokales **DevBoard** zum Lesen des Projektstands.
+
+Drei Ebenen bleiben getrennt: **Core** liefert allgemeine Regeln, ein optionaler **Company Layer** Firmenstandards, der **Project Layer** deine Anforderungen, Entwürfe und Entscheidungen.
+
+## Quickstart: vom Setup zum ersten Auftrag
+
+### 1. Voraussetzungen und Installation
+
+Du brauchst **PowerShell 7+ (`pwsh`)**, Git, Python mit pip und ein vorhandenes Mendix-Projekt mit genau einer `.mpr` im Projektstamm. Für die KI-Arbeit brauchst du einen geeigneten KI-Host, etwa Copilot, Claude Code oder Codex. Für Modell-/Runtime-Arbeit kommen die projektgebundenen Mendix-Werkzeuge und deren Voraussetzungen hinzu; für Browserprüfungen eine laufende App und ein verfügbarer Browser-/Playwright-Zugang.
+
+Öffne ein Terminal in einer separat bereitgestellten MxAgile-Distribution. Ersetze den Beispielpfad durch dein Mendix-Projekt:
+
+```powershell
+pwsh -NoProfile -File .\mxagile-setup.ps1 -ProjectRoot "D:\Mendix\MeineApp"
+```
+
+Das Setup erkennt Installation oder Core-Update. Es richtet `mxcli` ein, wenn die Projekt-Binary fehlt, und erzeugt die MxAgile-Plattformanleitungen. Es garantiert **nicht** automatisch eine funktionierende MCP-Verbindung oder kompatible Projektartefakte. Lies das vollständige Ergebnis; bei Fehlern oder blockierender Kompatibilität nicht einfach mit Modelländerungen fortfahren.
+
+Für einen optionalen Company Layer ist `mxagile-setup-company-layer.ps1` der öffentliche Einstieg; dessen Git-Quelle muss ausdrücklich gewählt werden. Alternative Quellen, Layer-Setup, Python-Abhängigkeiten und Update-Hinweise: [Installation und Update](docs/installation.md). Die Wrapper `install-mxagile.ps1` und `install-mxagile-company-layer.ps1` sind **deprecated**; verwende die oben genannten Setup-Einstiege.
+
+### 2. Eine KI-Sitzung im Mendix-Projekt beginnen
+
+Öffne **dein installiertes Projekt**, nicht das Framework-Repo, im KI-Host. Starte nach dem Setup eine frische Sitzung und lasse die vorhandenen Projektanweisungen laden. MCP-Zugänge müssen entsprechend deinem Host eingerichtet und mit dem richtigen Projekt verbunden sein; siehe [Werkzeuge und Operating Mode](#werkzeuge-und-operating-mode).
+
+Beginne mit einem reinen Prüfauftrag:
 
 ```text
-"Implement REQ-084."
+Prüfe die MxAgile-Installation und den Projektzustand read-only.
+Zeige mir fehlende Voraussetzungen und den nächsten sicheren Schritt.
 ```
 
-The framework handles everything else: lifecycle re-sync, operating-mode detection, implementation checklist execution, checkpoint commits, verification campaigns, and the correct terminal boundary.
-
-## How It Works
-
-```mermaid
-flowchart TD
-    U[Developer request] --> M[Mission interpretation\nLifecycle re-sync]
-    M --> O[Operating-mode detection\nLIVE-SP-CURRENT / CLOSED-AUTONOM]
-    O --> L{Current phase?}
-    L -->|Discovery needed| D[Discovery\ndiscovery-agent + ui-agent]
-    L -->|Refinement needed| R[Refinement\nrefinement-agent]
-    L -->|Ready| RD[Ready gate\nDeveloper explicit approval]
-    RD --> I[Implementing\nimplementation-agent]
-    I --> C[Checkpoint commit\nif authorized]
-    C --> V[Verifying\nui-agent + acceptance-agent]
-    V --> G{Terminal-State Guard}
-    G -->|More waves / criteria remain| L
-    G -->|Human decision required| H[Human gate]
-    G -->|All criteria satisfied| DONE[MISSION_COMPLETE]
-```
-
-## Lifecycle
-
-The unit of progression is the **wave** — a planned implementation slice. Each wave traverses these phases, defined in `.mxagile/lifecycle.yaml`:
-
-```mermaid
-flowchart LR
-    DI[Discovery] --> RF[Refinement]
-    RF --> RD[Ready]
-    RD -->|Developer approval| IM[Implementing]
-    IM -->|Automatic transition| VY[Verifying]
-    VY --> DN((done))
-
-    VY -->|Defect| IM
-    VY -->|Spec issue| RF
-    IM -->|Missing context| DI
-    RF -->|Missing context| DI
-```
-
-| Phase | Purpose | Exit Gate |
-|---|---|---|
-| **Discovery** | Analyse all sources; classify evidence by level (static/model/runtime/browser) | gate-to-refinement |
-| **Refinement** | Resolve all DECISION REQUIRED items; produce Test Contracts | gate-to-ready |
-| **Ready** | Gate state — implementation checklist generated | Developer explicit approval |
-| **Implementing** | Execute checklist item by item via mxcli MDL | All items in terminal state |
-| **Verifying** | Quality-gate, UI fidelity, acceptance campaigns, acceptance gate | All four dimensions pass |
-
-Return routing is **scoped**: only affected stories return to earlier phases; unaffected stories remain CURRENT.
-
-## Core Concepts
-
-| Concept | Meaning |
-|---|---|
-| **Mission** | The developer's stated goal, persisted in `planning/mission/mission-state.yaml` |
-| **Lifecycle** | Ordered phases a wave traverses, defined in `.mxagile/lifecycle.yaml` |
-| **Wave** | A planned implementation slice; the unit of lifecycle progression |
-| **Working Tasks** | Implementation checklist items within the current wave |
-| **Requirement (REQ)** | `requirements/REQ-NNN.yml` — what the system must do |
-| **Spec (SPEC)** | `specs/SPEC-NNN.yml` — how a requirement is detailed |
-| **Decision (DEC)** | `planning/decisions/DEC-NNN.md` — resolved design decision |
-| **Test Contract (TC)** | WHAT must be proven for a requirement (produced in Refinement) |
-| **Verification Plan (VPL)** | WHICH evidence layers to run (produced at Verifying entry) |
-| **Evidence** | Classified proof: STATIC / MODEL / BUILD / RUNTIME / FRONTEND |
-| **Source mockups** | Immutable input from the customer or design tool (`input-resources/ui-ux/`) |
-| **Target mockup** | Refined acceptance target derived from source mockups |
-| **Acceptance** | Structured campaigns proving all requirement proof points |
-| **Core** | The `.mxagile/` framework payload — canonical agents, skills, policies, schemas |
-| **Company Layer** | An organizational extension added on top of Core (e.g. Company Layer standards) |
-| **Project Layer** | Project-specific artifacts: requirements, specs, tasks, decisions, mockups |
-
-## Autonomy Model
-
-MxAgile agents **may autonomously:**
-
-- Inspect repository and lifecycle state
-- Determine operating mode via `.mxagile/tools/check-studio-pro-status.ps1` — never by asking
-- Execute deterministic lifecycle work (discovery, refinement, implementation, verification)
-- Create authorized local checkpoint git commits (see `policies/commit-authority.md`)
-- Re-sync after phase transitions and continue into the next phase without user confirmation
-
-MxAgile agents **must stop at:**
-
-- Genuine product decisions (`DECISION_REQUIRED`)
-- Human acceptance boundaries (acceptance evidence prepared; awaiting approval)
-- Genuinely unsafe or destructive operations
-- Conditions blocking ALL remaining valid next actions
-
-**Local commit authority ≠ push authority.** MxAgile may create local commits when authorized. It never pushes to the remote repository autonomously.
-
-### Operating-Mode Detection
-
-Before any model mutation the agent runs `check-studio-pro-status.ps1` and classifies:
-
-| Mode | Meaning |
-|---|---|
-| `CLOSED-AUTONOM` | Studio Pro is closed — full autonomous model changes allowed |
-| `LIVE-SP-CURRENT` | Studio Pro has this project open — no model mutations; safe steps continue |
-| `LIVE-SP-OTHER` | Studio Pro open with a different project — proceed autonomously |
-| `AMBIGUOUS-SP-STATE` | Cannot determine state — question only if a mutation is needed |
-
-The agent **never asks the user** about operating mode before running the detection script.
-
-### Terminal-State Guard
-
-Before declaring "done" or "finished," the agent runs the Terminal-State Guard (`policies/mission-completion.md`). Only `MISSION_COMPLETE` permits an unqualified terminal report.
-
-**These are NOT mission complete:**
-
-| What happened | What it actually means |
-|---|---|
-| Implementation checklist empty | `WAVE_IMPLEMENTATION_COMPLETE` — enter Verifying next |
-| `mxcli check` passes | Technical gate — not verification or acceptance |
-| Wave report written | Acceptance evidence recorded — more waves may remain |
-| TODO list empty | Re-sync trigger — evaluate wave and mission next |
-
-## Developer UX
-
-MxAgile is designed so developers do not need lifecycle vocabulary.
-
-| Developer says | MxAgile handles |
-|---|---|
-| `"Check this project."` | `skills/system-check.md` — read-only health report |
-| `"Implement REQ-084."` | Lifecycle re-sync → discovery/refinement if needed → ready gate → implementation → checkpoint commit → verification campaigns → acceptance → terminal-state guard |
-| `"Implement REV-014."` | Same, across all waves in the revision scope; wave transitions are automatic |
-| `"Continue with the project."` | Reads `mission-state.yaml` + `process-state.yaml` → determines next deterministic action |
-| `"Only implement the model changes."` | Explicit scope boundary honored; stops at `REVISION_IMPLEMENTATION_COMPLETE` |
-| `"Verify the current implementation."` | Enters Verifying: quality-gate, UI fidelity, acceptance campaigns |
-| `"Show me what is blocking the next step."` | Lifecycle re-sync → identifies gate failures or blockers → reports them |
-
-## Quick Start
-
-**Prerequisites:** PowerShell 5.1+ (PowerShell 7+ recommended); `mxcli.exe` in the project directory or on PATH.
-
-**Fresh install (new Mendix project):**
-
-```powershell
-.\mxagile-setup.ps1 -ProjectRoot "path\to\your\project"
-```
-
-**Company Layer:**
-
-```powershell
-.\mxagile-setup-company-layer.ps1 -ProjectRoot "path\to\your\project" -CompanyLayerGitUrl "<git-url>"
-```
-
-`mxagile-setup.ps1` auto-detects project state and performs either a fresh INSTALL or a Core UPDATE.
-
-> `install-mxagile.ps1` and `install-mxagile-company-layer.ps1` are deprecated wrappers that delegate to the scripts above.
-
-**Typical developer prompts after setup:**
+Der [System-Check](.mxagile/skills/system-check.md) untersucht Einrichtung und Kompatibilität, repariert aber nichts automatisch. Danach kannst du beispielsweise sagen:
 
 ```text
-"Check this project."
-"Implement REQ-084."
-"Implement REV-014."
-"Continue with the project."
-"Verify the current implementation."
-"Show me what is blocking the next step."
+Kunden sollen Bestellungen anlegen und anzeigen können.
+Untersuche zuerst das Projekt und die Quellen; kläre offene Fragen vor der Umsetzung.
 ```
 
-## Repository Structure
+Für spätere Sitzungen: „Setze den vorhandenen Auftrag fort“ oder „Zeige mir die Blockaden“. Neue fachliche Ziele und Umsetzung brauchen die entsprechenden Freigaben.
 
-```
-.mxagile/               # Framework-owned — canonical agents, skills, policies, schemas
-  agents/               #   8 specialist agents
-  skills/               #   12 reusable procedures
-  policies/             #   44 behavioral contracts
-  schemas/              #   19 artifact schemas
-  lifecycle.yaml        #   Machine-readable lifecycle state machine
-  orchestrator.md       #   Narrative lifecycle expansion
-  GLOSSARY.yaml         #   Canonical terminology
+### 3. Das lokale DevBoard öffnen
 
-.claude/agents/         # GENERATED — Claude Code agent projections
-.claude/skills/         # GENERATED — Claude Code skill projections
-.github/skills/         # GENERATED — GitHub Copilot skill projections
-.agents/skills/         # GENERATED — Codex skill projections
-.grok/skills/           # GENERATED — Grok skill projections
-.opencode/skills/       # GENERATED — OpenCode skill projections
-
-requirements/           # Project-owned — REQ-NNN.yml requirement artifacts
-specs/                  # Project-owned — SPEC-NNN.yml specification artifacts
-planning/               # Project-owned — waves, checklists, decisions, task artifacts
-  decisions/            #   DEC-NNN resolved design decisions
-  checklists/           #   W*-implementation-checklist.yaml per wave
-  test-contracts/       #   TC-NNN.yaml — WHAT to prove (produced in Refinement)
-  wave-reports/         #   Acceptance evidence per wave
-  ui-inventory/         #   UI field inventory and parity comparison
-  parity/               #   UI parity comparison results (planning/parity)
-  evidence/             #   Promoted screenshots and evidence manifests
-    screenshots/        #   Git-tracked promoted screenshots (planning/evidence/screenshots)
-    manifests/          #   Wave evidence manifests
-  mission/              #   mission-state.yaml — durable mission contract
-  lifecycle/            #   process-state.yaml — canonical Git-tracked lifecycle state
-
-input-resources/        # Project-owned — source mockups, requirements documents
-  ui-ux/                #   Source mockups (immutable customer input)
-
-.concord/               # Gitignored — ephemeral session cache; temporary screenshots
-  scratch/              #   process-state.yaml session cache only
-  screenshots/          #   Temporary screenshots (promote to planning/evidence/ to persist)
-
-scripts/                # Installer, lifecycle, and utility scripts
-tests/                  # Tier 0/1/2 test suite
-docs/                   # Reference documentation
-
-.env.mendix             # NEVER committed — contains database credentials and secrets
-```
-
-**Ownership summary:**
-
-| Owner | Paths |
-|---|---|
-| Framework Core | `.mxagile/` |
-| Generated projections | `.claude/`, `.github/`, `.agents/`, `.grok/`, etc. |
-| Company Layer | `.mxagile/layers/<layer-name>/` |
-| Project artifacts | `requirements/`, `specs/`, `planning/`, `input-resources/` |
-| Gitignored / ephemeral | `.concord/`, `.env.mendix` |
-
-## Skills and Agents
-
-**Skills** are reusable procedural capabilities invoked by agents and developers.
-
-| Skill | Purpose |
-|---|---|
-| `discovery` | Systematic analysis of all sources before refinement/implementation |
-| `refinement` | Clarify open points, contradictions, and missing business rules |
-| `gate-to-refinement` | Verify Discovery is complete before Refinement begins |
-| `gate-to-ready` | Verify Refinement is complete; generate implementation checklist |
-| `quality-gate` | Technical validation: mxcli check, lint, Docker build, runtime reachability |
-| `test-contract` | Derive TC-NNN (WHAT to prove) from requirement acceptance criteria |
-| `verification-plan` | Derive VPL-NNN (WHICH evidence layers) from a Test Contract |
-| `test-generate` | Generate concrete test steps (HOW) from a Verification Plan |
-| `visual-verification` | Playwright-based UI and parity verification |
-| `brownfield-adoption` | Reverse-engineer an existing Mendix project into MxAgile spec files |
-| `migration` | Convert legacy DFC-AI artifacts to canonical MxAgile format |
-| `system-check` | Read-only installation health report |
-
-**Agents** are role-oriented execution contracts.
-
-| Agent | Phase(s) | Role |
-|---|---|---|
-| `discovery-agent` | Discovery | Systematic source analysis; produces story specs and UI inventory |
-| `ui-agent` | Discovery + Verifying | Mockup analysis, generation, and visual parity verification |
-| `refinement-agent` | Refinement | Resolves open decisions; derives Test Contracts |
-| `implementation-agent` | Implementing | Executes checklist items via mxcli MDL |
-| `acceptance-agent` | Verifying | Runs REQUIREMENT, ROLE, and RISK_CHANGE_IMPACT campaigns |
-| `maintainer` | Maintenance | Inspects, diagnoses, and migrates MxAgile installations |
-| `migration-agent` | Pre-lifecycle | Non-destructive DFC-AI → MxAgile migration |
-| `mocketeer-agent` | Bridge | Design Contract intake from MxMocketeer |
-
-## Verification and Acceptance
-
-These completion levels are ordered and non-synonymous:
-
-```
-IMPLEMENTATION_CHANGE_COMPLETE  →  checklist item done
-WAVE_IMPLEMENTATION_COMPLETE    →  all checklist items terminal (triggers Verifying automatically)
-VERIFICATION_COMPLETE           →  all campaigns and evidence complete
-ACCEPTANCE_COMPLETE             →  acceptance gate passed; wave report written
-USER_MISSION_COMPLETE           →  all mission criteria satisfied (permits terminal report)
-```
-
-**Verification covers four dimensions per wave:**
-1. **Quality gate:** `mxcli check`, `mxcli lint`, Docker build, APPLICATION_REACHABLE
-2. **UI fidelity:** UI-Agent parity report across 7 dimensions
-3. **Acceptance campaigns:** REQUIREMENT, ROLE, and RISK_CHANGE_IMPACT per Test Contract
-4. **Acceptance gate:** all campaigns pass, no open DECISION_REQUIRED, all GAPs classified
-
-Evidence is classified by layer (STATIC / MODEL / BUILD / RUNTIME / FRONTEND) and security dimension (VISIBILITY / ACCESSIBILITY / AUTHORIZATION / DATA_SCOPE).
-
-## Project/Release Completion Checkpoint
-
-When all authorized Feature Waves reach `done`, MxAgile does not immediately return MISSION_COMPLETE. Instead, it evaluates whether the integrated product has reached a coherent delivery boundary and offers the developer a holistic review before new scope is selected.
-
-The completion levels extend through:
-
-```
-ACCEPTANCE_COMPLETE               →  wave done; acceptance gate passed
-FEATURE_SCOPE_COMPLETE            →  all authorized waves done AND Feature-Scope Completeness Check passed
-PROJECT_RELEASE_CHECKPOINT_PENDING →  coherent boundary reached; checkpoint must be evaluated
-PROJECT_RELEASE_REVIEW_COMPLETE   →  selected review executed; release-readiness result available
-USER_MISSION_COMPLETE             →  all mission criteria satisfied (permits terminal report)
-```
-
-**Feature-Scope Completeness Check** prevents false completion: if backend logic exists but no reachable UI surface exposes it to a user, the wave is not complete regardless of the checklist state.
-
-**Developer offer (non-technical language):**
-
-> "The planned Feature Scope is complete. Before we continue, I can review the project as a whole. Choose: Quick Health Check / Integrated Product Review / Release Readiness Review / Skip."
-
-**Review profiles:**
-
-| Profile | Scope |
-|---|---|
-| Quick Health Check | Cross-wave regression, open blockers, obvious gaps |
-| Integrated Product Review | UI/UX parity, functional parity, role coverage, test automation discovery |
-| Release Readiness Review | Full integrated review plus NFR, privacy, deployment, governance |
-
-**Terminal-State Guard check:** After all Feature Waves are `done`, the guard fires `PROJECT_RELEASE_CHECKPOINT_REQUIRED` if no checkpoint decision has been recorded. This blocks MISSION_COMPLETE until the developer either accepts or declines the review. The decision is persisted in `planning/mission/mission-state.yaml` so the offer is not repeated.
-
-Full contract: `.mxagile/policies/project-release-checkpoint.md`
-
-## Updating MxAgile
-
-`mxagile-setup.ps1` detects project state and performs the correct operation automatically.
-
-**On update, the installer:**
-- Preserves all project-owned artifacts (requirements, specs, planning, mockups)
-- Preserves Company Layers (updated independently via `update-layer.ps1`)
-- Retires stale framework-owned files and re-installs the current Core payload
-- Re-runs `apply-project-agent-instructions.ps1` and `generate-mxagile-platform-skills.ps1`
-- Writes `core-provenance.json` with version and commit identity
-
-**After changing canonical `.mxagile/` sources** (skills, agents, policies), regenerate platform projections:
+Wechsle im Terminal in den Stamm deines **installierten Mendix-Projekts**:
 
 ```powershell
-.\scripts\generate-mxagile-platform-skills.ps1
-.\scripts\apply-project-agent-instructions.ps1
+python -B .\.mxagile\tools\serve_project_board.py --project-root . --port 0 --open
 ```
 
-### Reconciliation
+`--port 0` wählt einen freien Port. Das Terminal zeigt `MxAgile Board: http://127.0.0.1:<Port>/`. `--open` versucht den Browser zu öffnen; falls das nicht klappt, öffne die ausgegebene URL selbst. Lass das Terminal während des Betriebs offen; **Strg+C** beendet den Server.
 
-When a Core update or phase return encounters in-progress lifecycle work:
+Das DevBoard ist lokal und **read-only gegenüber Projektartefakten**. Es startet nicht die Mendix-App, erteilt keine Freigaben und ist weder das externe Epics Board noch eine Control Plane. Es zeigt operative Projekt-/Lifecycle-Daten, keine vollständige strategische Roadmap oder projektübergreifende Portfolioverwaltung. Fehlende Daten sind nicht automatisch PASS oder FAIL.
 
-- **Discovery Reconciliation:** Existing evidence is assessed for reuse. Static evidence (mockup-derived) may be marked REUSABLE; browser evidence may need re-collection. This process uses **conservative evidence reuse** — only evidence that conflicts with changed sources is invalidated.
-- **Refinement Reconciliation:** Existing decisions and Test Contracts are assessed. Only decisions affected by source changes need revisiting.
+Voraussetzungen, Ansichten, Refresh, Grenzen und Fehlerhilfe: [DevBoard-Anleitung](docs/devboard.md).
 
-Full contract: `.mxagile/policies/reconciliation.md`
+## Ein Auftrag von Anfang bis Ende
 
-## Documentation Map
+Beispiel: **„Kunden sollen Bestellungen anlegen und anzeigen können.“**
 
-| Document | Audience | Purpose |
-|---|---|---|
-| **README.md** | Everyone | Start here — product overview, quick start, developer UX |
-| **ARCHITECTURE.md** | Developers | Technical architecture and component relationships |
-| **docs/architecture.md** | Developers | Detailed architecture diagrams and ownership tables |
-| **docs/installation.md** | Developers | Installation and Core update guide |
-| **docs/schemas.md** | Framework developers | Artifact schema contract (REQ/SPEC/TASK) |
-| **docs/injection-contract.md** | Framework developers | Artifact ownership contract |
-| **.mxagile/orchestrator.md** | Agents | Canonical lifecycle orchestration behavior |
-| **.mxagile/lifecycle.yaml** | Agents | Machine-readable lifecycle state machine |
-| **.mxagile/policies/** | Agents | Behavioral contracts (44 policies) |
-| **.mxagile/skills/** | Agents | Reusable execution procedures (12 skills) |
-| **.mxagile/agents/** | Agents | Specialist role definitions (8 agents) |
+1. **Discovery:** Die KI liest das vorhandene Modell, Anforderungen und Mockups. Gibt es bereits Kunden, Bestellungen und passende Seiten? Sie hält Ergebnisse und fehlende Informationen fest.
+2. **Refinement:** Du klärst beispielsweise, ob Kunden nur eigene Bestellungen sehen dürfen. Daraus entstehen Requirement, Spec und ein **Test Contract**: Was muss nachher nachgewiesen werden?
+3. **Ready:** Zusammengehörige Änderungen werden als Wave mit Tasks und Checkliste geplant. Gates prüfen Voraussetzungen; die Umsetzung benötigt Entwicklerfreigabe.
+4. **Implementing:** Der Agent bestätigt den aktuellen Auftrag, Projektstand und erlaubten Werkzeugweg. Er ändert Datenmodell, Zugriffsregeln, Abläufe und Seiten in ihrer Abhängigkeitsreihenfolge. Laufzeitfeedback hilft bei der Entwicklung, ist aber noch keine formale Abnahme.
+5. **Verifying:** Ein **Verification Plan** bestimmt die nötigen Nachweise. Modell-/Konsistenzprüfung, erforderlicher Build, Runtime-/Browserprüfungen, Rollenprüfungen und Mockup-Vergleich werden getrennt ausgewertet.
+6. **Evidence und Abnahme:** Ergebnisse, offene Lücken und relevante Screenshots werden gespeichert. Nutzerentscheidungen und erforderliche fachliche Abnahme bleiben ausdrücklich; ein gültiges Modell reicht nicht für „fertig“.
+7. **Git:** Ein separat erlaubter lokaler Commit hält einen geprüften oder klar als Zwischenstand beschriebenen Umfang fest. Ein Checkpoint kann auch vor der formalen Verifikation liegen; er ersetzt sie nicht. **Push braucht immer eine eigene ausdrückliche Erlaubnis.**
+
+Bei fehlendem Kontext oder Fehlern geht nur betroffene, noch laufende Arbeit in die nötige frühere Phase zurück. Eine bereits abgeschlossene Wave bleibt historisch erhalten; spätere Änderungen oder Reparaturen werden als neue Wave geplant.
+
+## Werkzeuge und Operating Mode
+
+| Bestandteil | Wofür er zuständig ist |
+|---|---|
+| **MxAgile** | Prozessregeln, Zuständigkeiten, Freigaben und Nachweise |
+| **Main Agent** | Aktive KI-Sitzung: Auftrag einordnen, Lifecycle führen, Ergebnisse integrieren |
+| **Subagent** | Begrenzter Worker mit eigenem Auftrag; kein selbstständiger Lifecycle-/Publikationsverantwortlicher |
+| **Skill** | Wiederverwendbare Arbeitsanleitung, nicht selbst ein laufender Dienst |
+| **MCP-Server** | Werkzeug-/Capability-Schnittstelle, über die der KI-Host Funktionen aufrufen kann |
+| **Studio-Pro-MCP** | Zugang zu Fähigkeiten des geöffneten Studio-Pro-Projekts |
+| **Concord MCP** | Konkreter Integrationsweg für Mendix-Fähigkeiten und Wissen; nicht gleichbedeutend mit MCP allgemein |
+| **mxcli** | Projektgebundenes Kommandozeilenwerkzeug für Mendix-Inspektion, Modellarbeit und Runtime-Funktionen entsprechend seiner Version |
+| **Mendix Studio Pro** | Mendix-Entwicklungsumgebung mit geöffnetem Modell |
+| **Lokale Mendix-Runtime** | Laufende Anwendung für Entwicklungsfeedback und funktionale Prüfung |
+| **Browser / Playwright** | Beobachtung und Tests der erreichbaren Anwendung aus Nutzersicht |
+| **MxMocketeer** | Design-/Mockup-Arbeit mit eingebettetem Design Contract; MxAgile übernimmt den fachlichen Handoff |
+| **DevBoard** | Lesende Darstellung von Projektartefakten und zugehörigen Statusinformationen |
+
+Vor Modelländerungen bestimmt der Agent den **Operating Mode** anhand der tatsächlichen Umgebung und der exakten Projektidentität:
+
+- **Dieses Projekt ist geöffnet (`LIVE-SP-CURRENT`):** Studio-Pro-MCP ist bevorzugt. Concord MCP kommt nur als bestätigter Fallback mit geeigneter Fähigkeit und korrekter Projektbindung infrage. Externe `mxcli`-Modelländerungen sind in diesem Modus verboten.
+- **Dieses Projekt ist geschlossen (`CLOSED-AUTONOM`) oder Studio Pro hat ein anderes Projekt geöffnet (`LIVE-SP-OTHER`):** `mxcli` kann verwendet werden, wenn Binary, Fähigkeiten, Auftrag und Gates passen. Das fremde Projekt bleibt unangetastet.
+- **Zustand unklar:** Sichere Lese-, Analyse- oder andere nicht konfliktträchtige Arbeit kann weitergehen. Vor der konkreten Modelländerung wird erneut geprüft; bleibt die Zuordnung unklar, wird gezielt geklärt.
+
+**Verfügbar ist nicht autorisiert.** Ein Servername in einer Konfiguration beweist weder Gesundheit noch Projektbindung. Eine nicht verfügbare MCP-Route bei geöffnetem Projekt erlaubt keinen stillen Wechsel zu externen Modellwrites. Auch ein gültiger Operating Mode ersetzt keine Mission, Wave oder Freigabe.
+
+Maßgeblich sind [Operating Mode](.mxagile/policies/operating-mode.md), [Toolkonflikte](.mxagile/policies/tool-instruction-conflict.md) und [projektgebundene Runtime-Auflösung](.mxagile/policies/local-runtime-profile.md). MCP-Konfiguration und beobachtete Fähigkeiten hängen vom Host ab; Core überschreibt unbekannte Host-Konfiguration nicht nach Vermutung.
+
+## Wie die Arbeit geordnet bleibt
+
+- **Mission:** dein gespeichertes aktuelles Ziel einschließlich Umfang und Abschlusskriterien. Eine Mission kann mehrere Waves umfassen.
+- **Wave:** ein zusammenhängendes, sinnvoll prüfbares und wiederaufnehmbares Ergebnis; keine beliebige Anzahl Dateien und kein lokaler Sprint.
+- **Task:** eine konkrete begrenzte Änderung mit Abhängigkeiten und passender Prüfung.
+- **Gate:** Nachweis-/Entscheidungspunkt für den nächsten Schritt, nicht bloß ein angehaktes TODO.
+
+Der **Main Agent** führt Prozess und Integration. Subagents können begrenzte Teilaufträge bearbeiten und liefern Ergebnisse zurück; sie dürfen weder Commit-/Push-Rechte noch finale Metadaten- oder Lifecycle-Ownership vom Elternagenten übernehmen. Parallelität benötigt unabhängigen Umfang und sichere Trennung von gemeinsamem Zustand. Nicht jeder Auftrag erfordert Subagents; tatsächliche Unterstützung wird im jeweiligen Host geprüft.
+
+Nach Pausen vergleicht der Agent Mission, Wave-Plan, Prozessstand, Tasks und Evidence erneut. Einzelne Statusfelder oder Board-Anzeigen reichen nicht als Abschlussbeweis. Details: [Implementierungssteuerung](.mxagile/policies/implementation-control.md), [Delegation](.mxagile/policies/agent-delegation.md), [Re-Sync](.mxagile/policies/lifecycle-resync.md).
+
+## Mockups und MxMocketeer
+
+Mockups zeigen nicht nur Farben, sondern auch Felder, Navigation, Rollen und Interaktionszustände. Kunden-Mockup und Anforderungsdokument sind wichtige fachliche Quellen; Widersprüche werden nach der festgelegten Quellenautorität geklärt, nicht still erraten.
+
+- **Source Mockup:** ursprüngliche Eingabe; nach Annahme unveränderlich.
+- **Target Mockup:** aktuell verbindliches Vergleichsziel (active acceptance target), anfangs gegebenenfalls identisch mit der Quelle.
+- **Revision:** nachvollziehbare neue Version. Ein Vorschlag ist nicht automatisch akzeptiert; eine neue Zielversion braucht ausdrückliche Entwicklerentscheidung.
+- **Design Contract:** strukturierte Anforderungen, Rollen, Regeln und Zustände, beispielsweise als JSON im MxMocketeer-HTML.
+- **UI Inventory:** erfasste Bildschirm-/Feldinformationen und ihre Bindung an das aktive Ziel.
+- **Parity:** Soll-Ist-Vergleich mit der tatsächlichen Mendix-Oberfläche.
+
+Die MxMocketeer-Brücke liest Contracts, prüft Änderungen und leitet betroffenen Umfang an die bestehenden MxAgile-Prozesse weiter. Sie macht aus einem neuen HTML nicht automatisch einen akzeptierten Projektstand. Eine neue Revision kann Specs, Planung und Nachweise beeinflussen; unveränderte Bereiche werden nicht pauschal neu gebaut.
+
+**Ein funktionierendes HTML-Mockup beweist keine funktionierende Mendix-Seite.** Mockup-Laufzeit und Consumer-Laufzeit werden getrennt nachgewiesen. Siehe [MxMocketeer](products/MxMocketeer/README.md), [Quellenautorität](.mxagile/policies/source-priority.md), [Mockup-Lifecycle](.mxagile/policies/mockup-lifecycle.md) und [Design-Contract-Intake](.mxagile/policies/design-contract-intake.md).
+
+## Verification, Evidence und „fertig“
+
+| Prüfung | Was sie belegt — und was nicht |
+|---|---|
+| Struktur-/Syntaxprüfung | Lesbare, passende Struktur; noch kein ausgeführtes Verhalten |
+| Mendix-/mxcli-Modellcheck und Lint | Modellreferenzen, Konsistenz oder Qualitätsbefunde im geprüften Umfang |
+| Docker Check | Mendix-Konsistenzprüfung im dafür vorgesehenen Toolpfad; **kein Docker-Build** |
+| Build | Erzeugbarkeit der Anwendung für die geprüfte Umgebung; noch keine vollständigen Nutzertests |
+| Runtime-Start | Startversuch und Laufzeitstatus; Erreichbarkeit muss separat bestätigt werden |
+| HTTP-Erreichbarkeit | Anwendung antwortet; noch kein Nachweis eines vollständigen Bestellablaufs |
+| Browser-/Rollenprüfungen | Fachliche Abläufe, positive und negative Rechte sowie Datenumfang |
+| Visuelle Parität | Übereinstimmung mit dem aktiven Mockup-Ziel |
+| Fachliche Abnahme | Erfüllung der vereinbarten Anforderungen und erforderlichen menschlichen Entscheidungen |
+
+Der Runtime-Vertrag bevorzugt lokale Ausführung. Docker wird nach tatsächlichem Prüfbedarf eingesetzt; Playwright benötigt eine erreichbare App, nicht zwingend Docker. Befehle müssen zur ausgewählten Toolversion passen.
+
+**Nicht ausgeführt ist nicht PASS. Technisch gültig ist nicht automatisch fachlich fertig.** Nach Änderungen kann alte Evidence veraltet sein. Discovery Reconciliation und Refinement Reconciliation prüfen vorhandene Ergebnisse gezielt auf weitere Gültigkeit; **conservative evidence reuse** bedeutet Wiederverwendung nur mit passender Quellen-/Kontextgrundlage, nicht pauschales Löschen oder blindes Beibehalten.
+
+Vor einer Abschlussmeldung prüft der **Terminal-State Guard** Auftrag, verbleibende Arbeit und erforderliche Nachweise. Nach abgeschlossenem Feature-Umfang (`FEATURE_SCOPE_COMPLETE`) kann der **Project/Release Completion Checkpoint** eine zusätzliche Gesamtprüfung anbieten: Quick Health Check, Integrated Product Review oder Release Readiness Review. Du kannst das Angebot gemäß Vertrag annehmen oder ablehnen; ein Wave-Abschluss ist keine automatische Release-Freigabe.
+
+Details: [Test Contracts](.mxagile/skills/test-contract.md), [Verification Plans](.mxagile/skills/verification-plan.md), [Runtime-Strategie](.mxagile/policies/runtime-strategy.md), [Evidence](.mxagile/policies/evidence-contract.md), [Abschluss](.mxagile/policies/mission-completion.md), [Project/Release Checkpoint](.mxagile/policies/project-release-checkpoint.md).
+
+## Git, Notes, Updates und Projektgedächtnis
+
+Ein **lokaler Git-Checkpoint** speichert einen begrenzten Arbeitsstand. Commit-Freigabe, ausführende Identität, Repository-Regeln und Gates müssen passen; Main ist nicht allein aufgrund seines Namens commitberechtigt. **Local commit authority ist keine push authority.** Ein blockierter Recovery-/Lifecycle-Stand kann Git-Schritte verhindern; eine Nutzerzustimmung ersetzt keine fehlenden technischen Voraussetzungen.
+
+Mendix-Metadaten-Notes ergänzen Commits unter `refs/notes/mx_metadata`. Sie sind keine fachliche Abnahme. Ein **Context Epoch** beschreibt vereinfacht, auf welcher aktuellen Projekt-/HEAD-Grundlage die Sitzung arbeitet. Nach Updates oder HEAD-Wechseln muss diese Grundlage erneut abgeglichen werden. Die Details der aktuellen Commit-/Recovery-Verträge gehören nicht in den Quickstart: [Commit Authority](.mxagile/policies/commit-authority.md), [Re-Sync](.mxagile/policies/lifecycle-resync.md), [Kompatibilität und Recovery](.mxagile/policies/project-compatibility.md).
+
+Core-Updates erfolgen über das Setup aus der gewählten Distribution. Sie ersetzen Framework-Payload und erzeugte Projektionen, erhalten aber Projektanforderungen, Planung, Mockups und geschützte Historie. Company Layers werden getrennt verwaltet. **Aktueller Core bedeutet nicht automatisch kompatibles oder fertiges Projekt.** Ergebnisbericht und Session-Re-Sync/gegebenenfalls Neustart beachten: [Installation und Update](docs/installation.md).
+
+Bestehende Projekte lassen sich über [Brownfield Adoption](.mxagile/skills/brownfield-adoption.md) erschließen. [Migration](.mxagile/skills/migration.md) behandelt Legacy-Artefakte; das ist ein eigener, bewusst beauftragter Vorgang, kein pauschales Überschreiben alter Projektarbeit.
+
+## Artefaktkarte: wo finde ich was?
+
+**Pfade relativ zu deinem installierten Projekt.** „Bei Nutzung“ bedeutet: Der Ablauf erzeugt diese Unterlagen erst bei entsprechendem Auftrag; ein frisches Setup enthält nicht schon fertige Anforderungen, Gates oder Prüfergebnisse. Pfade werden hier wie im Schema-Vertrag notiert, Windows-Terminalbefehle oben verwenden Backslashes.
+
+| Ort | Inhalt / Entstehung |
+|---|---|
+| `AGENT.md` | Projektanweisungen; vorhandenen Inhalt erhalten und hier projektspezifisch ergänzen |
+| `.mxagile/`, `.mxagile/policies/` | Installierter Framework-Core und Detailregeln; im Consumer nicht manuell pflegen |
+| `.mxagile/orchestrator.md`, `.mxagile/lifecycle.yaml` | Ablaufbeschreibung und Phasendefinition, nicht der aktuelle Projektstatus |
+| `.mxagile/tools/` | Installierte Hilfsprogramme, einschließlich Board-Launcher |
+| `.mxagile/layers/` | Optional installierte Company Layers |
+| `.mcp.json`, `.vscode/mcp.json` oder Host-Konfiguration | Host-/projektspezifische MCP-Einrichtung; keine garantierte Core-generierte Verbindung |
+| `requirements/`, `specs/` | Angelegte Grundordner; bei Nutzung `REQ-NNN.yml` und `SPEC-NNN.yml` |
+| `input-resources/ui-ux/` | Eingabeordner für Mockup-Dateien oder Bundles |
+| `planning/target-mockups/` | Bei Nutzung Zielentwürfe; akzeptierte Bundle-Revisionen unter `_history/REV-NNN/` |
+| `planning/ui-inventory/` | Bei UI-Arbeit Bildschirm-/Feldinventare |
+| `planning/decisions/` | Bei Nutzung kanonische `DEC-NNN.yml`; ältere Projekte können Legacy-Formate behalten |
+| `planning/execution-waves.md` | Bei Planung Ergebnisumfang und Abhängigkeiten der Waves |
+| `planning/tasks/`, `planning/checklists/` | Task-Grundordner; bei Nutzung Tasks und Wave-Checklisten |
+| `planning/mission/mission-state.yaml` | Bei aktiver Mission Ziel, Umfang und Blockaden |
+| `planning/lifecycle/process-state.yaml` | Bei registrierten Waves aktueller Phasen-/Gate-Stand |
+| `planning/test-contracts/` | Bei Refinement Test Contracts; nicht bloß Testskripte |
+| `planning/parity/`, `planning/wave-reports/` | Bei Prüfung Soll-Ist-Berichte und Wave-Ergebnisse |
+| `planning/evidence/` | Dauerhafte Prüfnachweise; übernommene Screenshots in `planning/evidence/screenshots/` sind Git-tracked |
+| `.concord/` | Temporäre lokale Sitzungs-/Screenshotdaten (gitignored); nicht der kanonische Mission-/Wave-Stand |
+| `<Projektname>.mpr` | Eigentliches Mendix-Modell, nicht die Planungsdokumentation |
+
+Secrets, etwa Zugangsdaten in `.env.mendix`, niemals committen. Generated-Plattformdateien enthalten MxAgile-Projektionen; nicht mit frei editierbaren Projektanweisungen verwechseln. Der [Ownership-Vertrag](docs/injection-contract.md) beschreibt die Grenzen.
+
+## Documentation Map: gezielt weiterlesen
+
+Die Links führen zur Dokumentation dieser Distribution. Ein Consumer erhält nicht zwingend das komplette `docs/`- oder `products/`-Verzeichnis; dort liegen die installierten Detailverträge unter `.mxagile/`.
+
+| Thema | Einstieg / Vertiefung |
+|---|---|
+| Nutzer-Quickstart | Diese README und [SETUP](SETUP.md) |
+| Installation, Update und Fehlerhilfe | [Installation](docs/installation.md) |
+| Lokales DevBoard | [DevBoard](docs/devboard.md) |
+| Operating Mode und Werkzeuge | [Routing-Vertrag](.mxagile/policies/operating-mode.md), [Capabilities](docs/capabilities.md) |
+| Mockups / MxMocketeer | [Produktüberblick](products/MxMocketeer/README.md), [Mockup-Lifecycle](.mxagile/policies/mockup-lifecycle.md) |
+| Planning / Lifecycle / Delegation | [Orchestrator](.mxagile/orchestrator.md), [Wave-/Task-Steuerung](.mxagile/policies/implementation-control.md), [Delegation](.mxagile/policies/agent-delegation.md) |
+| Verification und Evidence | [Test Contract](.mxagile/skills/test-contract.md), [Evidence-Vertrag](.mxagile/policies/evidence-contract.md) |
+| Git / Commit / Recovery | [Commit Authority](.mxagile/policies/commit-authority.md), [Recovery](.mxagile/policies/project-compatibility.md) |
+| Company Layer | [Installation](docs/installation.md), [Layer-Architektur](ARCHITECTURE.md) |
+| Externes Epics Board, optional | [Board-/Backlog-Vertrag](.mxagile/policies/backlog-sync.md) — kein automatischer Scope-Import |
+| Framework-Maintainer | [Contributing](CONTRIBUTING.md), [Architektur](ARCHITECTURE.md), [Detaildiagramme](docs/architecture.md), [Schemas](docs/schemas.md), [Ownership](docs/injection-contract.md) |
+| Board-Technik und Belege | [Status-Inventar](docs/project-status-inventory.md), [Security-Entscheidungen](docs/board-security-decisions.md) |
+| Entwürfe / zukünftige Funktionen | [Board-Redesign-Plan](docs/board-redesign-plan.md), [Redesign-Entwurf](docs/board-redesign-implementation-contract.md), [experimentelle Control Plane](docs/experimental-control-plane.md) — keine vollständige Funktionszusage |
+
+**Stand und Grenzen:** Installierte Werkzeuge und lesbare Verträge sind nicht dasselbe wie tatsächlich in deinem Host verifizierte Fähigkeiten. Entwurfsdokumente können inzwischen umgesetzte Teilstücke neben offenen Zielen enthalten; ihr eigener Status und die aktuelle Implementierung zählen. Horizons, Roadmap-Milestones, Epics ohne Wave-ID und strategische Initiativen sind hier **Framework-Follow-up**, keine zugesagte aktuelle DevBoard-Funktion. Historische nicht beobachtbare Writer-Ausführungen bleiben unbekannt, nicht nachträglich PASS.
+
+### Nur für Framework-Entwicklung
+
+Canonical-Agenten-/Skill-Quellen liegen in `.mxagile/`; Plattformprojektionen sind generiert. Nach einer autorisierten Quelländerung im **Framework-Repo** verwendet der Maintainer `scripts/generate-mxagile-platform-skills.ps1` und die kanonische Instruktionsprojektion. Im Consumer übernimmt das normale Setup diese Arbeit; keine manuelle Suche-und-Ersetze-Reparatur in Core- oder Generated-Dateien.
