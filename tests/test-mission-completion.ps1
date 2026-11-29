@@ -405,8 +405,8 @@ Assert-FileContains "N2: operating-mode: detection before asking user" `
 Assert-FileContains "N3: operating-mode: CLOSED-AUTONOM autonomous continuation" `
     $OperatingMode '(?i)(CLOSED.AUTONOM|CLOSED_AUTONOM)'
 
-Assert-FileContains "N4: orchestrator: operating mode detection is mandatory before Lifecycle work" `
-    $OrchestratorMd '(?i)(Betriebsmodus.*PFLICHT|operating mode.*mandatory|PFLICHT.*Betriebsmodus)'
+Assert-FileContains "N4: orchestrator: operating mode is mandatory before tool routing, after recovery/freshness" `
+    $OrchestratorMd '(?s)Operating Mode Discovery \(vor Toolroute, nach Recovery/Freshness\).*?-ResolveOperatingMode.*?`operating_mode`, `tool_authority`.*?sind verbindlich'
 
 Write-Host ""
 

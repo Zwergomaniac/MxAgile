@@ -50,7 +50,7 @@ Write-Host ""
 Write-Host "TEST A: FRAMEWORK_CHANGE classification happens before any action" -ForegroundColor Cyan
 Assert-FileContains "A.1 ownership-guard.md defines FRAMEWORK_CHANGE classification" $OwnerPol 'FRAMEWORK_CHANGE Classification'
 $orchestratorContent = Get-Content -LiteralPath $Orchestrator -Raw -ErrorAction SilentlyContinue
-$orientationOffset = $orchestratorContent.IndexOf('## ORIENTATION Check (vor FRAMEWORK_CHANGE)', [System.StringComparison]::Ordinal)
+$orientationOffset = $orchestratorContent.IndexOf('## ORIENTATION Check (vor FRAMEWORK_CHANGE, nach SessionStart-Checks)', [System.StringComparison]::Ordinal)
 $frameworkChangeOffset = $orchestratorContent.IndexOf('## FRAMEWORK_CHANGE Detection', [System.StringComparison]::Ordinal)
 $startupResyncOffset = $orchestratorContent.IndexOf('## Startup Re-Sync', [System.StringComparison]::Ordinal)
 Assert-True "A.2 orchestrator checks orientation first, then framework ownership before lifecycle work" `

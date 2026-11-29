@@ -14,6 +14,28 @@ spec.loader.exec_module(impact)
 
 
 class ImpactTests(unittest.TestCase):
+    def test_reality_wrappers_select_existing_python_matrices(self):
+        for wrapper, consumer in (
+            ('test-reference-revision-bindings.ps1', 'test_lifecycle_reality_contracts.py'),
+            ('test-reality-tooling.ps1', 'test_reality_tooling.py'),
+            ('test-reality-resource-ownership.ps1', 'test_reality_resource_ownership.py'),
+        ):
+            with self.subTest(wrapper=wrapper):
+                plan = impact.select([str(Path('tests') / wrapper)])
+                self.assertEqual(plan['unmapped'], [])
+                self.assertEqual(plan['suites'], [consumer])
+                self.assertEqual(plan['tier'], 1)
+
+    def test_identity_authorization_mapping_preserves_doctor_consumers(self):
+        for path in ('scripts/execution_identity.py', 'scripts/bounded_authorization.py',
+                     'tests/test_execution_identity.py', 'tests/test-execution-identity.ps1'):
+            with self.subTest(path=path):
+                plan = impact.select([path])
+                self.assertEqual(plan['unmapped'], [])
+                for consumer in ('test-execution-identity.ps1', 'test_doctor_bounded_repair.py',
+                                 'test_invalid_reference_repair.py', 'test-core-installer.ps1'):
+                    self.assertIn(consumer, plan['suites'])
+
     def test_unmapped_path_blocks_fast_gate_without_starting_release(self):
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('run-impact-tests.py')),
                                  '--paths', '__unmapped_reality_regression__', '--tier', 'fast'],

@@ -131,7 +131,7 @@ Write-Host "`n[5] TRANSITION: active_target transition documented"
 # The transition: old active = false, new = true (atomic)
 # Must be done by create_revision.py only
 $revSchemaContent = ReadFile (Join-Path $RepoRoot '.mxagile/schemas/revision.schema.json')
-Assert ($revSchemaContent -match 'create_revision') 'revision schema references create_revision.py for atomic transition'
+Assert ($revSchemaContent -match 'cross-document transition' -and $revSchemaContent -match 'JSON Schema cannot enforce that atomic transition' -and $policyMockupLifecycle -match 'create_revision\.py') 'schema states cross-document limitation and lifecycle policy binds the atomic transition helper'
 
 # Template: revision template must say DO NOT CREATE MANUALLY
 $revTemplate = ReadFile (Join-Path $RepoRoot '.mxagile/templates/generic/revisions/template.yaml')

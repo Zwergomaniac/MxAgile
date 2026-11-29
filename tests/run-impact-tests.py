@@ -19,6 +19,8 @@ RULES = (
     (('scripts/protected_git.py', 'tests/test_bounded_authorization.py', 'tests/test_bound_update_completion.py'), 1, ('test_bounded_authorization.py', 'test_bound_update_completion.py')),
     (('scripts/execution_identity.py', 'tests/test_execution_identity.py', 'tests/test-execution-identity.ps1', 'experiments/control-plane/enforcement.py', '.mxagile/policies/commit-authority.md'), 1, ('test-execution-identity.ps1', 'test_control_plane_phase1d.py')),
     (("tests/test-reference-revision-bindings.ps1",), 1, ("test_lifecycle_reality_contracts.py",)),
+    (("tests/test-reality-tooling.ps1",), 1, ("test_reality_tooling.py",)),
+    (("tests/test-reality-resource-ownership.ps1",), 1, ("test_reality_resource_ownership.py",)),
     (("scripts/execution_identity.py", "scripts/bounded_authorization.py", "tests/test_execution_identity.py", "tests/test-execution-identity.ps1"),
      2, ("test-execution-identity.ps1", "test_doctor_bounded_repair.py", "test_invalid_reference_repair.py", "test-core-installer.ps1")),
     (("scripts/create_revision.py", ".mxagile/policies/spa-mockup-bundle.md", "tests/test-spa-bundle-revision.ps1"),

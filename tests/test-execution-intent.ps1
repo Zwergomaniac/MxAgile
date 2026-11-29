@@ -52,7 +52,7 @@ Write-Host '=== LIVE-SP Routing Regression Tests ==='
 
 # R1: Same-project LIVE-SP plus healthy MCPs routes without a mode prompt.
 Write-Host '--- R1: Concord terminal + same-project LIVE-SP ---'
-Assert-Contains 'R1.1 mode is detected before tool selection' $orchestrator '(?i)Betriebsmodus.*ermitteln.*PFLICHT|Mode detection must happen before'
+Assert-Contains 'R1.1 mode is detected before tool selection, after recovery/freshness' $orchestrator '(?s)Operating Mode Discovery \(vor Toolroute, nach Recovery/Freshness\).*?Einmal den bestehenden C2-Resolver nutzen:.*?-ResolveOperatingMode.*?`operating_mode`, `tool_authority`.*?sind verbindlich'
 Assert-Contains 'R1.2 LIVE-SP route prefers Studio Pro MCP' $routePolicy 'LIVE-SP-CURRENT.*Studio-Pro-MCP first'
 Assert-Contains 'R1.3 Concord fallback requires a successful probe' $routePolicy '(?s)Concord MCP is the existing fallback\s+only after a successful read-only call'
 Assert-Contains 'R1.3 Concord fallback requires project binding' $modePolicy 'exact binding to the current project'

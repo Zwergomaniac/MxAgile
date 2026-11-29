@@ -62,7 +62,7 @@ Assert ($orch -match 'ORIENTATION Check.*\r?\n.*\r?\n.*FRAMEWORK_CHANGE|ORIENTAT
 # ──────────────────────────────────────────────────────────────
 Write-Host "`n[C] Managed block: orientation reference"
 Assert ($apply -match 'user-orientation\.md') 'C1: managed block startup references user-orientation.md'
-Assert ($apply -match 'user-orientation\.md`; orientation never\s+blocks') 'C2: managed block states orientation never blocks the substantive request'
+Assert ($apply -match 'user-orientation\.md`; after recovery, never blocks requests') 'C2: managed block states orientation never blocks the substantive request after recovery'
 
 # ──────────────────────────────────────────────────────────────
 # D  NO-GATE guarantee
