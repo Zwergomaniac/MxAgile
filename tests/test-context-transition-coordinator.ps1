@@ -334,6 +334,18 @@ try {
 # --- Test 7: evidence states survive (FAILED/UNVERIFIED preserved) ---
 $tempDir3 = New-TempGitRepo
 try {
+    $processPath3 = Join-Path $tempDir3 'planning\lifecycle\process-state.yaml'
+    $processBefore3 = @"
+schema_version: 1
+waves:
+  W01:
+    phase: implementing
+    gates:
+      quality_gate:
+        result: failed
+"@
+    [System.IO.File]::WriteAllText($processPath3, $processBefore3, [System.Text.UTF8Encoding]::new($false))
+    $missionPath3 = Join-Path $tempDir3 'planning\mission\mission-state.yaml'
     $null = Write-TestCheckpoint -TempDir $tempDir3
 
     # Pre-compaction checkpoint
@@ -357,6 +369,26 @@ try {
         [System.IO.File]::WriteAllText($cpPath3, $cpContent3, [System.Text.UTF8Encoding]::new($false))
     }
 
+    $eventTool3 = Join-Path $ScriptDir 'scripts\run_events.py'
+    $auditRequestPath3 = Join-Path $tempDir3 'history-authority-probe.json'
+    foreach ($eventType3 in @('lifecycle_resync_started', 'lifecycle_resync_completed')) {
+        $auditRequest3 = @{
+            event_type = $eventType3
+            run_id = 'RUN-0123456789ab'
+            mission_id = 'MISSION-HISTORY-ONLY'
+            wave_id = 'W99'
+            actor = 'lifecycle_resync'
+            host = 'mxagile'
+            payload = @{ current_phase = 'done'; mission_status = 'complete'; gate_results = @{ quality_gate = 'passed' } }
+        }
+        [System.IO.File]::WriteAllText($auditRequestPath3, ($auditRequest3 | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+        & python -B $eventTool3 --project-root $tempDir3 append --request $auditRequestPath3 | Out-Null
+        Assert-True "3-7 audit: valid $eventType3 accepted as evidence" `
+            ($LASTEXITCODE -eq 0) 'Audit probe was not accepted by the canonical event validator'
+    }
+    $checkpointBefore3 = & (Join-Path $ScriptDir 'scripts\Read-MxAgileEpochCheckpoint.ps1') -ProjectRoot $tempDir3
+    $canonicalHeadBefore3 = (& git -C $tempDir3 rev-parse HEAD | Out-String).Trim()
+
     # Run post-compaction resync
     $postResult3 = & $postResyncScript -ProjectRoot $tempDir3
 
@@ -372,9 +404,56 @@ try {
         (-not [string]::IsNullOrEmpty($postResult3.MissionObjective)) `
         "Mission objective lost after resync"
 
-    Assert-True "3-7e: uninstalled legacy project has empty run history" `
-        ($postResult3.RunHistoryState -eq 'EMPTY' -and @($postResult3.UnresolvedRuns).Count -eq 0) `
-        "Expected empty non-authoritative history, got: $($postResult3.RunHistoryState)"
+    $auditRead3 = & python -B $eventTool3 --project-root $tempDir3 read
+    $auditReadExit3 = $LASTEXITCODE
+    $auditHistory3 = (($auditRead3 -join "`n") | ConvertFrom-Json)
+    $auditPairs3 = @($auditHistory3.events | Group-Object run_id)
+    $validPairs3 = ($auditPairs3.Count -gt 0 -and $auditHistory3.total_valid -eq @($auditHistory3.events).Count)
+    foreach ($pair3 in $auditPairs3) {
+        $pairEvents3 = @($pair3.Group | Sort-Object sequence)
+        if ($pairEvents3.Count -ne 2 -or $pairEvents3[0].event_type -ne 'lifecycle_resync_started' -or
+            $pairEvents3[1].event_type -ne 'lifecycle_resync_completed' -or
+            $pairEvents3[0].sequence -ge $pairEvents3[1].sequence -or
+            @($pairEvents3 | Where-Object { $_.actor -ne 'lifecycle_resync' -or $_.host -ne 'mxagile' }).Count -ne 0) {
+            $validPairs3 = $false
+        }
+    }
+    Assert-True "3-7e: AVAILABLE represents validated complete audit pairs" `
+        ($postResult3.RunHistoryState -eq 'AVAILABLE' -and $auditReadExit3 -eq 0 -and $validPairs3) `
+        "Expected validated lifecycle audit pairs, got: $($postResult3.RunHistoryState)"
+
+    Assert-True "3-7f: valid audit has no unresolved, invalid or partial history" `
+        (@($postResult3.UnresolvedRuns | Where-Object { $null -ne $_ }).Count -eq 0 -and
+         $postResult3.InvalidRunEventLines -eq 0 -and $postResult3.PartialRunEventTails -eq 0 -and
+         $auditHistory3.invalid_lines -eq 0 -and $auditHistory3.partial_tail_files -eq 0) `
+        'Validated audit was unresolved, corrupt or partial'
+
+    $claim3 = @($auditHistory3.events | Where-Object { $_.run_id -eq 'RUN-0123456789ab' -and $_.event_type -eq 'lifecycle_resync_completed' })
+    Assert-True "3-7g: valid diagnostic completion claims remain present" `
+        ($claim3.Count -eq 1 -and $claim3[0].payload.current_phase -eq 'done' -and
+         $claim3[0].payload.mission_status -eq 'complete' -and $claim3[0].payload.gate_results.quality_gate -eq 'passed') `
+        'The non-authoritative completion probe was absent or rejected rather than reconciled'
+
+    Assert-True "3-7h: audit cannot create mission or wave authority" `
+        ($postResult3.CanonicalRunState.PSObject.Properties.Name -contains 'mission_id' -and
+         $postResult3.CanonicalRunState.PSObject.Properties.Name -contains 'wave_phase' -and
+         $postResult3.CanonicalRunState.head -eq $canonicalHeadBefore3 -and
+         [string]::IsNullOrEmpty($postResult3.CanonicalRunState.mission_id) -and
+         [string]::IsNullOrEmpty($postResult3.CanonicalRunState.wave_id) -and
+         [string]::IsNullOrEmpty($postResult3.CanonicalRunState.wave_phase) -and
+         -not (Test-Path -LiteralPath $missionPath3)) `
+        'Audit history invented canonical authority instead of re-reading project state'
+
+    Assert-True "3-7i: audit grants no completion and preserves checkpoint state" `
+        ($checkpointBefore3.Valid -and $checkpointBefore3.MissionStatus -eq 'active' -and
+         $postResult3.MissionId -eq $checkpointBefore3.MissionId -and
+         $postResult3.MissionStatus -eq $checkpointBefore3.MissionStatus -and
+         $postResult3.CurrentPhase -eq $checkpointBefore3.CurrentPhase -and $postResult3.CurrentPhase -ne 'done') `
+        'Diagnostic lifecycle completion was promoted to mission or phase completion'
+
+    Assert-True "3-7j: audit cannot fulfill gates or publish done lifecycle state" `
+        ([System.IO.File]::ReadAllText($processPath3) -ceq $processBefore3) `
+        'Audit changed the authoritative implementing lifecycle or failed quality gate'
 
 } finally {
     Remove-Item -Recurse -Force $tempDir3 -ErrorAction SilentlyContinue
