@@ -22,9 +22,10 @@ def _transition():
 def directory(root):
     transition = _transition()
     root = Path(root).resolve()
-    if Path(transition._git_bytes(root, 'rev-parse', '--show-toplevel').decode().strip()).resolve() != root:
+    fields = transition._git_bytes(root, 'rev-parse', '--show-toplevel', '--absolute-git-dir').decode().splitlines()
+    if len(fields) != 2 or Path(fields[0]).resolve() != root:
         raise ValueError('RUNTIME_REPAIR_REPOSITORY_NOT_BOUND')
-    git_dir = Path(transition._git_bytes(root, 'rev-parse', '--absolute-git-dir').decode().strip())
+    git_dir = Path(fields[1])
     safe_path(Path(git_dir.anchor), git_dir.relative_to(git_dir.anchor).as_posix())
     return safe_path(git_dir, 'mxagile-runtime-recovery')
 
@@ -179,8 +180,7 @@ def _product_clean(root, paths):
     for entry in raw.split(b'\0'):
         if entry and (len(entry) < 4 or os.fsdecode(entry[3:]) not in paths):
             raise ValueError('RUNTIME_REPAIR_PRODUCT_DIRTY')
-    markers = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')
-    if any((root / _transition().git(root, 'rev-parse', '--git-path', marker)).exists() for marker in markers):
+    if any(path.exists() for path in _transition()._git_operation_paths(root)):
         raise ValueError('RUNTIME_REPAIR_GIT_OPERATION_IN_PROGRESS')
 
 

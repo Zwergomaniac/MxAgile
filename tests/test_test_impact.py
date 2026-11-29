@@ -14,6 +14,79 @@ spec.loader.exec_module(impact)
 
 
 class ImpactTests(unittest.TestCase):
+    @staticmethod
+    def runner_fixture(root, body):
+        (root / 'run-all-tests.ps1').write_bytes(Path(__file__).with_name('run-all-tests.ps1').read_bytes())
+        (root / 'test-fixture.ps1').write_text(body, encoding='utf-8')
+        (root / 'test-inventory.json').write_text(json.dumps([{
+            'File': 'test-fixture.ps1', 'Tier': 0, 'FastGate': True,
+            'NetworkRequired': False, 'RealMxcliRequired': False,
+        }]), encoding='utf-8')
+        return ['pwsh', '-NoProfile', '-File', str(root / 'run-all-tests.ps1')]
+
+    def test_runner_streams_output_before_child_suite_completes(self):
+        with tempfile.TemporaryDirectory(prefix='mxagile-runner-stream-') as directory:
+            root = Path(directory)
+            command = self.runner_fixture(root, "Write-Output 'EARLY-FIXTURE-PROGRESS'\n"
+                "$deadline = [DateTime]::UtcNow.AddSeconds(30)\n"
+                "while (-not (Test-Path (Join-Path $PSScriptRoot 'acknowledged'))) {\n"
+                "  if ([DateTime]::UtcNow -ge $deadline) { throw 'Parent never received live progress' }\n"
+                "  Start-Sleep -Milliseconds 50\n}\n"
+                "[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'completed'), 'done')\nWrite-Output 'LATE-FIXTURE-PROGRESS'\n")
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                prefix = []
+                for line in process.stdout:
+                    prefix.append(line)
+                    if 'EARLY-FIXTURE-PROGRESS' in line:
+                        self.assertFalse((root / 'completed').exists(), 'Runner buffered progress until suite completion')
+                        (root / 'acknowledged').write_text('received', encoding='utf-8')
+                        break
+                else:
+                    self.fail('Runner never emitted child progress: ' + ''.join(prefix))
+                remaining, _ = process.communicate(timeout=30)
+                self.assertEqual(process.returncode, 0, ''.join(prefix) + remaining)
+                self.assertIn('LATE-FIXTURE-PROGRESS', remaining)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+
+    def test_streaming_runner_preserves_failed_and_incomplete_results(self):
+        for body, expected_exit, expected_state in (
+                ("Write-Output '[SKIP] unavailable fixture'\n", 2, 'INCOMPLETE'),
+                ("Write-Output 'failing fixture'\nexit 7\n", 1, 'FAIL')):
+            with self.subTest(state=expected_state), tempfile.TemporaryDirectory(prefix='mxagile-runner-result-') as directory:
+                command = self.runner_fixture(Path(directory), body)
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
+                self.assertIn(expected_state, result.stdout)
+
+    def test_gate_checks_its_contract_before_expensive_consumers_without_duplicate_execution(self):
+        import io
+        from unittest import mock
+        for contract_fails in (True, False):
+            with self.subTest(contract_fails=contract_fails), tempfile.TemporaryDirectory(prefix='mxagile-contract-first-') as directory:
+                executed = []
+                def discover(_directory, *, pattern):
+                    def consumer():
+                        executed.append(pattern)
+                        if pattern == 'test_test_impact.py' and contract_fails:
+                            raise AssertionError('Synthetic gate-contract failure')
+                    return unittest.TestSuite([unittest.FunctionTestCase(consumer)])
+                plan = {'tier': 1, 'unmapped': [], 'suites': ['test_alpha_expensive.py', 'test_test_impact.py']}
+                with mock.patch.object(impact, 'ROOT', Path(directory)), \
+                        mock.patch.object(impact, 'select', return_value=plan), \
+                        mock.patch.object(impact.subprocess, 'run'), \
+                        mock.patch.object(impact.unittest.defaultTestLoader, 'discover', side_effect=discover), \
+                        mock.patch.object(sys, 'argv', ['run-impact-tests.py', '--paths', 'tests/fixture.py']), \
+                        mock.patch.object(sys, 'path', list(sys.path)), \
+                        mock.patch.object(sys, 'stdout', io.StringIO()), \
+                        mock.patch.object(sys, 'stderr', io.StringIO()):
+                    result = impact.main()
+                self.assertEqual(result, 1 if contract_fails else 0)
+                self.assertEqual(executed, ['test_test_impact.py'] + ([] if contract_fails else ['test_alpha_expensive.py']))
+
     def test_human_entry_docs_select_their_command_and_normative_owners(self):
         common = {'test-documentation-consistency.ps1', 'test-bootstrap-generic.ps1',
                   'test-operating-mode-detection.ps1', 'test-capability-discovery-routing.ps1',

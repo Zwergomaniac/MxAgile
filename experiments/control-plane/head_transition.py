@@ -36,13 +36,24 @@ def git(root, *args, env=None):
 
 
 def identity(root):
-    return {'project_root': str(root), 'git_dir': git(root, 'rev-parse', '--absolute-git-dir'),
-            'branch': git(root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'head': git(root, 'rev-parse', 'HEAD')}
+    fields = git(root, 'rev-parse', '--absolute-git-dir', '--abbrev-ref', 'HEAD').splitlines()
+    if len(fields) != 2:
+        raise TransitionError('GIT_IDENTITY_NOT_OBSERVABLE')
+    return {'project_root': str(root), 'git_dir': fields[0],
+            'branch': fields[1], 'head': git(root, 'rev-parse', 'HEAD')}
+
+
+def _git_operation_paths(root):
+    markers = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')
+    args = tuple(arg for marker in markers for arg in ('--git-path', marker))
+    paths = _git_bytes(root, 'rev-parse', *args).decode().splitlines()
+    if len(paths) != len(markers):
+        raise TransitionError('GIT_OPERATION_PATHS_NOT_OBSERVABLE')
+    return [Path(root) / path for path in paths]
 
 
 def unsettled(root):
-    markers = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')
-    return bool(git(root, 'status', '--porcelain', '--untracked-files=all')) or any((root / git(root, 'rev-parse', '--git-path', p)).exists() for p in markers)
+    return bool(git(root, 'status', '--porcelain', '--untracked-files=all')) or any(path.exists() for path in _git_operation_paths(root))
 
 
 def status(root):
@@ -63,7 +74,7 @@ def status(root):
         if (value['schema_version'] != 1 or value['operation'] not in OPERATIONS
                 or not re.fullmatch(r'HEADTX-[a-f0-9]{32}', value['transition_id'])
                 or value['base']['project_root'] != str(root)
-                or value['base']['git_dir'] != identity(root)['git_dir']
+                or value['base']['git_dir'] != git(root, 'rev-parse', '--absolute-git-dir')
                 or value['state'] not in TERMINAL | COMMIT_STATES | {'RUNNING', 'RESYNC_REQUIRED', 'TRANSITION_INCOMPLETE'}):
             raise ValueError('Invalid HEAD transition binding')
         return value

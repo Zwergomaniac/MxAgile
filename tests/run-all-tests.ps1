@@ -162,9 +162,13 @@ foreach ($testFile in $testsToRun) {
     $startTime = Get-Date
     $skippedCount = 0
     try {
-        $output = @(& pwsh -NoProfile -NonInteractive -File $testFile.FullName 2>&1)
+        $output = [System.Collections.Generic.List[string]]::new()
+        & pwsh -NoProfile -NonInteractive -File $testFile.FullName 2>&1 | ForEach-Object {
+            $line = "$_"
+            $output.Add($line)
+            Write-Host $line
+        }
         $exitCode = $LASTEXITCODE
-        foreach ($line in $output) { Write-Host "$line" }
         $skippedCount = @($output | Where-Object { "$_" -match '^\s*(?:SKIP(?:PED)?\s*[:\[]|\[SKIP(?:PED)?\])' }).Count
     } catch {
         Write-Error ('Terminating error in ' + $testFile.Name + ': ' + ($_ | Out-String))

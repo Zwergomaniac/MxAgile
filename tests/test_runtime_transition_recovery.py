@@ -549,3 +549,53 @@ class RuntimeTransitionRecoveryTests(GuardFixture):
                              'tool_name': 'Bash', 'tool_input': {'action': 'repair-runtime'}})
             self.assertEqual(_git(self.root, 'write-tree'), index)
             self.assertEqual((self.root / 'payload.txt').read_text(), 'baseline\n')
+
+    def test_git_operation_markers_are_batched_but_remain_fresh(self):
+        real_run = transition.subprocess.run
+        with mock.patch.object(transition.subprocess, 'run', wraps=real_run) as calls:
+            self.assertFalse(transition.unsettled(self.root))
+        queries = [call for call in calls.call_args_list if '--git-path' in call.args[0]]
+        self.assertEqual(len(queries), 1)
+        for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'):
+            path = self.root / _git(self.root, 'rev-parse', '--git-path', name)
+            with self.subTest(marker=name):
+                path.write_text(_git(self.root, 'rev-parse', 'HEAD') + '\n')
+                try:
+                    self.assertTrue(transition.unsettled(self.root))
+                finally:
+                    path.unlink()
+                self.assertFalse(transition.unsettled(self.root))
+
+    def test_runtime_directory_identity_is_one_fresh_bound_query(self):
+        import runtime_transition_recovery as recovery
+        with mock.patch.object(transition, '_git_bytes', wraps=transition._git_bytes) as queries:
+            path = recovery.directory(self.root)
+        self.assertEqual(queries.call_count, 1)
+        self.assertEqual(path, self.root / '.git/mxagile-runtime-recovery')
+        with mock.patch.object(transition, '_git_bytes', return_value=b'other-root\nother-git-dir\n'):
+            with self.assertRaisesRegex(ValueError, 'RUNTIME_REPAIR_REPOSITORY_NOT_BOUND'):
+                recovery.directory(self.root)
+
+    def test_batched_identity_observes_new_head_branch_and_detached_state(self):
+        before = transition.identity(self.root)
+        _git(self.root, 'commit', '--allow-empty', '-m', 'fresh identity')
+        _git(self.root, 'branch', '-m', 'fresh-batched-branch')
+        current = transition.identity(self.root)
+        self.assertNotEqual(current['head'], before['head'])
+        self.assertEqual(current['branch'], 'fresh-batched-branch')
+        _git(self.root, 'checkout', '--detach')
+        detached = transition.identity(self.root)
+        self.assertEqual(detached['branch'], 'HEAD')
+        self.assertEqual(detached['head'], current['head'])
+        with mock.patch.object(transition, 'git', return_value='only-one-field'):
+            with self.assertRaisesRegex(transition.TransitionError, 'GIT_IDENTITY_NOT_OBSERVABLE'):
+                transition.identity(self.root)
+
+    def test_batched_marker_query_rejects_malformed_results_and_git_overrides(self):
+        import os
+        with mock.patch.object(transition, '_git_bytes', return_value=b'only-one-path\n'):
+            with self.assertRaisesRegex(transition.TransitionError, 'GIT_OPERATION_PATHS_NOT_OBSERVABLE'):
+                transition._git_operation_paths(self.root)
+        with mock.patch.dict(os.environ, {'GIT_DIR': str(self.root / '.git')}):
+            with self.assertRaisesRegex(transition.TransitionError, 'GIT_CONTEXT_NOT_BOUND'):
+                transition._git_operation_paths(self.root)

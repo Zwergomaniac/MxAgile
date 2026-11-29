@@ -355,13 +355,17 @@ def main() -> int:
         print("Full Regression: REQUIRED (unmapped paths); use --tier release")
         return 2
     sys.path.insert(0, str(ROOT / "tests"))
-    python_suite = unittest.TestSuite()
-    for name in plan["suites"]:
-        if name.endswith(".py"):
-            python_suite.addTests(unittest.defaultTestLoader.discover(str(ROOT / "tests"), pattern=name))
+    python_names = [name for name in plan["suites"] if name.endswith(".py")]
+    # A broken gate contract must fail before costly consumers, not after them.
+    python_groups = [["test_test_impact.py"]] if "test_test_impact.py" in python_names else []
+    python_groups.append([name for name in python_names if name != "test_test_impact.py"])
     started = time.perf_counter()
-    if python_suite.countTestCases() and not unittest.TextTestRunner(verbosity=2).run(python_suite).wasSuccessful():
-        return 1
+    for names in python_groups:
+        python_suite = unittest.TestSuite()
+        for name in names:
+            python_suite.addTests(unittest.defaultTestLoader.discover(str(ROOT / "tests"), pattern=name))
+        if python_suite.countTestCases() and not unittest.TextTestRunner(verbosity=2).run(python_suite).wasSuccessful():
+            return 1
     for name in plan["suites"]:
         if name.endswith(".ps1"):
             tick = time.perf_counter()
