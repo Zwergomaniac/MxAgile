@@ -3,6 +3,24 @@
 Stand: 2026-11-15. Repository: MxAgile, Branch `experiment/control-plane-sak-principles`.
 Ausgangscommit: `8ac37a7ac74476c417d0f562ccaf6444f5c8bfa0`.
 
+## Konsolidierungs-Reconciliation vom 2026-11-30
+
+Die folgenden neuen Befunde sind getrennt von den historischen A1–O-/Consumer-FW-Zahlen
+zu behandeln; sie erhöhen nicht rückwirkend deren FIXED-Zähler.
+
+| Befund | Evidence / aktueller Vertrag | Klassifikation und Grenze |
+|---|---|---|
+| Project-bound mxcli update intent | Consumer meldete PATH-/GitHub-Discovery statt der projektgebundenen Update-Authority; [Update-Vertrag](../.mxagile/policies/update-contract.md), [Dependency-Health](../scripts/dependency_health.py) und installierter `update-mxcli.ps1` sind maßgeblich | REPORTED_ROUTING_EVENT; nicht ohne reproduzierte aktuelle Host-/Adapter-Evidence als neuer Core-Defekt erklären. Keine globale Discovery als Ersatz für die projektgebundene Authority. |
+| FINDING-024: installierbarer kontrollierter Pin | [framework_update_recovery.py](../scripts/framework_update_recovery.py) prüft exakte Ref-Spitze und peeled Tag-Commit; [Update-Vertrag](../.mxagile/policies/update-contract.md) fordert stabilen neutralen Ref | CONFIRMED_CONTRACT_LIMITATION; create-once Distribution-Tag hält Freigabe- und installierbaren Pin identisch. Keine Lockerung der Ref-Prüfung und kein automatischer Push. |
+| Candidate Source-/Publication-Hygiene | Vollständiger aktueller Tree und neu veröffentlichte Objekte wurden vor Tag-Push geprüft; synthetische Company-/Consumer-/Role-/Namespace-Negativfälle bleiben abweisend | CONFIRMED_PUBLICATION_OBLIGATION; aktuelle Anonymisierung und historische Repository-Sanitization sind getrennte Tracks. Alte öffentliche Historie wird nicht als bereinigt ausgegeben. |
+| Delegation HEAD witness | [Originaltest](../tests/test-agent-delegation-results.ps1) reproduzierte `ATOMIC_REPLACE_GIT_WITNESS_UNAVAILABLE`; Git-Fixture war unborn. Initialcommit der Requirements liefert den tatsächlichen Witness | FIXTURE_ROOT_CAUSE_CONFIRMED; Originaltest frisch 32/32 PASS, benachbarte Delegation 61/61 PASS. Keine Runtime-, Assertion- oder Timeout-Abschwächung. Historischer Impact-FAIL bleibt historisch FAIL. |
+| Mendix merge / Unit identity | Externes Consumer-Symptom berichtet; [Mendix-Merge-Safety-Baseline](mendix-merge-safety-baseline.md) bleibt maßgeblich | FRAMEWORK_CAUSE_UNPROVEN; benötigt ursprüngliche Merge-Evidence, Toolversionen, Input-/Output-Identitäten und reproduzierbare Kausalkette. Keine Vermutung als bestätigten Framework-Defekt zählen. |
+| EXPENSIVE_GATE_PRECONDITIONS_NOT_FRONTLOADED | Frühere breite Fehlversuche wurden ohne ausreichende API-/Adapter-/Safety-Vorprüfung gestartet | CONFIRMED_TEST_HARNESS_FINDING; künftig statische/API-Prüfung → Adapter-/Contract-Prüfung → fokussierte Regression → Safety/Preconditions → Fast → konsolidierter Impact → Full zuletzt. Kein gesonderter Performance-Optimierungsstrang. |
+
+Ein lokaler konsolidierter Main-Pin, fokussierte PASS-Evidence oder ein kontrollierter
+Distribution-Tag ersetzen keine vollständige Release-Evidence. Neue umfangreiche Gates
+werden erst auf einem bewusst eingefrorenen konsolidierten Pin angesetzt.
+
 ## Auftrag und Grenzen
 
 Dieser Sweep setzt bestätigte Frameworklücken um; ein Handoff gilt nicht als Umsetzung.

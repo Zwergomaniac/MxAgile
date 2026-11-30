@@ -104,4 +104,7 @@ Role names in a Design Contract express business/test identity; they are not ins
 Load `assets/golden-mockup.txt` only when mockup generation needs a concrete example,
 visual calibration, or a Golden Mockup check. Generation alone does not require the
 asset if the inline guidance and confirmed inputs suffice. Never load it during
-session bootstrap or Discovery. The example is not business authority.
+session bootstrap or Discovery. The example is not business authority. Revision 3 is
+an explicitly partial calibration fixture: it classifies every visible control,
+retains known static defects and open questions, and materializes consumer debt.
+Do not copy its defects or promote its STATIC_ONLY evidence to functional/runtime PASS.

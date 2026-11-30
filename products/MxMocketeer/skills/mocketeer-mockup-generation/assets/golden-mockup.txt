@@ -16,15 +16,15 @@
     "schema_version": "1.0",
     "mockup": {
       "id": "MOCKUP-SITE-REGISTRY",
-      "revision": 2,
-      "previous_revision": 1,
+      "revision": 3,
+      "previous_revision": 2,
       "title": "Site Registry — golden reference",
       "language": "en",
-      "updated_at": "2026-10-05",
+      "updated_at": "2026-11-26",
       "lifecycle_status": "REFINED_TARGET",
       "refinement_status": "PROPOSED",
       "active_target": false,
-      "change_scope": "Added ROLE-DEPTMGR; added maturity assessment block; added structured FLOW-001 with FLOWSTEP-NNN steps"
+      "change_scope": "Capability-aware source classification and consumer verification debt; expose existing Edit/role-guard defects without adding business behavior or resolving open authority"
     },
     "revision_history": [
       {
@@ -38,18 +38,34 @@
         "date": "2026-10-05",
         "author": "MxMocketeer",
         "change_scope": "Added ROLE-DEPTMGR; maturity assessment; structured FLOW-001 with 5 FLOWSTEP-NNN steps"
+      },
+      {
+        "revision": 3,
+        "date": "2026-11-26",
+        "author": "MxMocketeer fixture maintenance",
+        "change_scope": "Static control inventory, explicit known defects and concrete runtime debt; no new business rules or runtime acceptance"
       }
     ],
     "preservation": {
-      "result": "VERIFIED",
-      "checked_at": "revision:2",
+      "result": "PARTIAL",
+      "status": "UNKNOWN",
+      "checked_at": "revision:3",
+      "functional_delta": [
+        {"source_id": "FLOW-001", "classification": "UNKNOWN", "authority_refs": []},
+        {"source_id": "FLOWSTEP-001", "classification": "UNKNOWN", "authority_refs": []},
+        {"source_id": "FLOWSTEP-002", "classification": "UNKNOWN", "authority_refs": []},
+        {"source_id": "FLOWSTEP-003", "classification": "UNKNOWN", "authority_refs": []},
+        {"source_id": "FLOWSTEP-004", "classification": "UNKNOWN", "authority_refs": []},
+        {"source_id": "FLOWSTEP-ERR", "classification": "UNKNOWN", "authority_refs": []}
+      ],
+      "functional_baseline_note": "Revision 2 source is not supplied with this standalone asset. IDs and legacy intent remain, but functional preservation is not independently attested. No historical VERIFIED claim is promoted to PASS.",
       "preserved": ["SCREEN-001", "ROLE-MANAGER", "ROLE-VIEWER", "REQ-001", "REQ-002", "REQ-003", "DEC-001"],
       "changed": ["mockup.change_scope", "roles[]", "flows[]", "assessment"],
       "removed": []
     },
     "revision_delta": {
-      "revision": 2,
-      "previous_revision": 1,
+      "revision": 3,
+      "previous_revision": 2,
       "affected_ids": ["ROLE-DEPTMGR", "FLOW-001", "FLOWSTEP-001", "FLOWSTEP-002", "FLOWSTEP-003", "FLOWSTEP-004", "FLOWSTEP-ERR"],
       "effects": [
         {
@@ -210,7 +226,70 @@
           "Search filters without page reload",
           "Modal dialog keeps list visible during create/edit"
         ],
-        "responsive_intent": "Card grid adapts to narrow viewports; table view on wide screens"
+        "responsive_intent": "Card grid adapts to narrow viewports; table view on wide screens",
+        "interaction_states": [
+          {"state_id": "STATE-LIST", "name": "Site list", "effects": []},
+          {"state_id": "STATE-CREATE", "name": "Create dialog", "effects": [
+            {"effect_id": "EFF-SITE-CREATE", "required_action": "NEW_IMPLEMENTATION", "entity": "Site (business object candidate)", "operation": "CREATE", "scope": "all sites", "source_ids": ["REQ-002", "DEC-001"], "direct_effects": ["Prototype appends a fictional site to the in-memory list"], "dependent_effects": [], "history_audit": "UNKNOWN: no domain audit requirement confirmed", "undo": "UNKNOWN: no domain undo requirement confirmed", "derived_calculations": [], "affected_screens": ["SCREEN-001"], "affected_states": ["STATE-LIST", "STATE-CREATE-ERROR"], "status": "OPEN"}
+          ]},
+          {"state_id": "STATE-CREATE-ERROR", "name": "Required-name validation", "effects": []}
+        ],
+        "actions": [
+          {
+            "action_id": "ACT-ROLE-PREVIEW", "control_id": "role", "screen_ref": "SCREEN-001", "state_refs": ["STATE-LIST"], "trigger": "change", "actors": ["ROLE-MANAGER", "ROLE-VIEWER", "ROLE-DEPTMGR"], "scope": "fictional prototype role preview only", "preconditions": ["Synthetic preview; not an application role-switch permission"], "permission_refs": [], "validation": [], "effect_refs": [], "req_refs": ["REQ-001"], "decision_refs": [], "classification": "UI_ONLY",
+            "persistence": {"mode": "NONE", "reason": "Only preview selection changes"}, "history": {"mode": "NONE", "reason": "No persisted preview history"}, "undo": {"mode": "NONE", "reason": "Select the prior preview role"}, "success": "List visibility rerenders", "failure": "No application authorization is established", "negative_behavior": "Preview selection must never count as consumer security evidence", "navigation_targets": [],
+            "static_review": {"result": "NOT_DERIVABLE", "revision": 3, "reviewed_paths": ["#role", "roleEl.addEventListener('change', render)"], "evidence_refs": ["SOURCE-GOLDEN-R3"]},
+            "implementation_evidence": {"handler": "render", "called_functions": ["isManager", "isDeptMgr"], "input_ids": ["role", "search"], "binding_source": "roleEl.addEventListener('change', render)", "role_guard": "Preview harness only; application permission is not derived", "effect_sources": {}}
+          },
+          {
+            "action_id": "ACT-SITE-SEARCH", "control_id": "search", "screen_ref": "SCREEN-001", "state_refs": ["STATE-LIST"], "trigger": "input", "actors": ["ROLE-MANAGER", "ROLE-VIEWER", "ROLE-DEPTMGR"], "scope": "current prototype list; Department Manager scope unresolved Q-002", "preconditions": ["List rendered"], "permission_refs": [], "validation": [], "effect_refs": [], "req_refs": ["REQ-001"], "decision_refs": [], "classification": "UI_ONLY",
+            "persistence": {"mode": "NONE", "reason": "Search filters mock memory only"}, "history": {"mode": "NONE", "reason": "No query history"}, "undo": {"mode": "NONE", "reason": "Clear or change the query"}, "success": "Matching site names or empty feedback", "failure": "Domain visibility remains unverified", "negative_behavior": "Filtering must not grant access to forbidden sites", "navigation_targets": [],
+            "static_review": {"result": "STATIC_SUSPICIOUS", "revision": 3, "reviewed_paths": ["#search", "render: sites.filter"], "evidence_refs": ["SOURCE-GOLDEN-R3", "Q-002"]},
+            "implementation_evidence": {"handler": "render", "called_functions": ["isManager", "isDeptMgr"], "input_ids": ["search", "role"], "binding_source": "searchEl.addEventListener('input', render)", "role_guard": "Visibility is prototype-only; Q-002 remains open", "effect_sources": {}}
+          },
+          {
+            "action_id": "ACT-SITE-CREATE-OPEN", "control_id": "site-create-button", "screen_ref": "SCREEN-001", "state_refs": ["STATE-LIST", "STATE-CREATE"], "trigger": "click", "actors": ["ROLE-MANAGER"], "scope": "all sites", "preconditions": ["Manager preview selected"], "permission_refs": ["PERM-001"], "validation": [], "effect_refs": [], "req_refs": ["REQ-002"], "decision_refs": ["DEC-001"], "classification": "UI_ONLY",
+            "persistence": {"mode": "NONE", "reason": "Opening dialog does not save a site"}, "history": {"mode": "NONE", "reason": "No domain mutation"}, "undo": {"mode": "NONE", "reason": "Cancel closes dialog"}, "success": "Dialog opens and name receives focus", "failure": "Button is hidden, but callback has no role guard", "negative_behavior": "Viewer must not open creation by directly invoking a hidden control", "navigation_targets": ["modal"],
+            "static_review": {"result": "STATIC_DEFECT", "revision": 3, "reviewed_paths": ["#site-create-button", "createBtn click callback"], "evidence_refs": ["SOURCE-GOLDEN-R3", "GAP-004"]},
+            "implementation_evidence": {"handler": "anonymous createBtn click callback", "called_functions": [], "input_ids": ["role", "site-name"], "binding_source": "createBtn.addEventListener('click', () =>", "role_guard": "MISSING: hiding is not a callback guard", "effect_sources": {}}
+          },
+          {
+            "action_id": "ACT-SITE-NAME-INPUT", "control_id": "site-name", "screen_ref": "SCREEN-001", "state_refs": ["STATE-CREATE", "STATE-CREATE-ERROR"], "trigger": "input", "actors": ["ROLE-MANAGER"], "scope": "all sites", "preconditions": ["Create dialog open"], "permission_refs": ["PERM-001"], "validation": ["BR-001: required name checked on submit"], "effect_refs": [], "req_refs": ["REQ-002"], "decision_refs": ["DEC-001"], "classification": "UI_ONLY",
+            "persistence": {"mode": "NONE", "reason": "Native input holds unsaved draft"}, "history": {"mode": "NONE", "reason": "No domain mutation"}, "undo": {"mode": "NONE", "reason": "Cancel resets draft"}, "success": "Draft name available to submit callback", "failure": "Missing name produces inline validation on Save", "negative_behavior": "Typing is not persistence or permission evidence", "navigation_targets": [],
+            "static_review": {"result": "NOT_DERIVABLE", "revision": 3, "reviewed_paths": ["#site-name", "site-form submit callback"], "evidence_refs": ["SOURCE-GOLDEN-R3"]},
+            "implementation_evidence": {"handler": "native HTML input read by submit callback", "called_functions": [], "input_ids": ["site-name"], "role_guard": "Submission guard is missing; see GAP-004", "validation": "if (!name)", "effect_sources": {}}
+          },
+          {
+            "action_id": "ACT-SITE-REGION-INPUT", "control_id": "site-region", "screen_ref": "SCREEN-001", "state_refs": ["STATE-CREATE"], "trigger": "change", "actors": ["ROLE-MANAGER"], "scope": "all sites", "preconditions": ["Create dialog open"], "permission_refs": ["PERM-001"], "validation": [], "effect_refs": [], "req_refs": ["REQ-002"], "decision_refs": ["DEC-001"], "classification": "UI_ONLY",
+            "persistence": {"mode": "NONE", "reason": "Native select holds unsaved draft"}, "history": {"mode": "NONE", "reason": "No domain mutation"}, "undo": {"mode": "NONE", "reason": "Cancel resets draft"}, "success": "Selected region available to submit callback", "failure": "No separate region validation confirmed", "negative_behavior": "Selecting is not a committed domain effect", "navigation_targets": [],
+            "static_review": {"result": "NOT_DERIVABLE", "revision": 3, "reviewed_paths": ["#site-region", "site-form submit callback"], "evidence_refs": ["SOURCE-GOLDEN-R3"]},
+            "implementation_evidence": {"handler": "native HTML select read by submit callback", "called_functions": [], "input_ids": ["site-region"], "role_guard": "Submission guard is missing; see GAP-004", "effect_sources": {}}
+          },
+          {
+            "action_id": "ACT-SITE-CANCEL", "control_id": "cancel-btn", "screen_ref": "SCREEN-001", "state_refs": ["STATE-CREATE", "STATE-CREATE-ERROR"], "trigger": "click", "actors": ["ROLE-MANAGER"], "scope": "all sites", "preconditions": ["Dialog open"], "permission_refs": ["PERM-001"], "validation": [], "effect_refs": [], "req_refs": ["REQ-002"], "decision_refs": ["DEC-001"], "classification": "UI_ONLY",
+            "persistence": {"mode": "NONE", "reason": "Cancel never appends a site"}, "history": {"mode": "NONE", "reason": "No domain mutation"}, "undo": {"mode": "NONE", "reason": "Draft is reset without save"}, "success": "Dialog closes; draft/error reset", "failure": "No consumer cancel behavior observed", "negative_behavior": "Cancel, Escape and backdrop close must not create a site", "navigation_targets": ["list"],
+            "static_review": {"result": "NOT_DERIVABLE", "revision": 3, "reviewed_paths": ["#cancel-btn", "closeDialog", "modal click and document Escape callbacks"], "evidence_refs": ["SOURCE-GOLDEN-R3"]},
+            "implementation_evidence": {"handler": "closeDialog", "called_functions": [], "input_ids": ["site-form", "name-error"], "binding_source": "document.getElementById('cancel-btn').addEventListener('click', closeDialog)", "role_guard": "Only resets prototype draft; no application authorization", "effect_sources": {}}
+          },
+          {
+            "action_id": "ACT-SITE-SAVE", "control_id": "site-save-button", "screen_ref": "SCREEN-001", "state_refs": ["STATE-CREATE", "STATE-CREATE-ERROR"], "trigger": "submit", "actors": ["ROLE-MANAGER"], "scope": "all sites", "preconditions": ["Create dialog open"], "permission_refs": ["PERM-001"], "validation": ["BR-001: trimmed name must be non-empty"], "effect_refs": ["EFF-SITE-CREATE"], "req_refs": ["REQ-002"], "decision_refs": ["DEC-001"], "classification": "FUNCTIONAL",
+            "persistence": {"mode": "MOCK_MEMORY", "save_mode": "explicit submit", "trigger": "submit", "consequence": "Append to sites array only; reload loses data"}, "history": {"mode": "UNKNOWN", "reason": "Domain audit/history not confirmed or implemented"}, "undo": {"mode": "UNKNOWN", "reason": "Domain undo not confirmed or implemented"}, "success": "Site appended; dialog closes; list rerenders", "failure": "Empty name gives inline error; role guard missing", "negative_behavior": "Viewer/Department Manager submission must never create a site", "navigation_targets": ["list"],
+            "static_review": {"result": "STATIC_DEFECT", "revision": 3, "reviewed_paths": ["#site-save-button", "site-form submit callback"], "evidence_refs": ["SOURCE-GOLDEN-R3", "GAP-004"]},
+            "implementation_evidence": {"handler": "anonymous site-form submit callback", "called_functions": ["closeDialog", "render"], "input_ids": ["site-name", "site-region", "role"], "binding_source": "formEl.addEventListener('submit', e =>", "role_guard": "MISSING: no isManager check in submit callback", "validation": "if (!name)", "feedback": "nameErr.textContent = 'Site name is required (BR-001).'", "persistence": "sites.push", "history": "NOT_IMPLEMENTED", "undo": "NOT_IMPLEMENTED", "effect_sources": {"EFF-SITE-CREATE": "sites.push({ name, region, status: 'Active', dept: region.replace(' Region','') });"}}
+          },
+          {
+            "action_id": "ACT-SITE-EDIT", "control_id": "UNASSIGNED-DYNAMIC-EDIT", "screen_ref": "SCREEN-001", "state_refs": ["STATE-LIST"], "trigger": "click", "actors": ["ROLE-MANAGER"], "scope": "all sites", "preconditions": ["Manager preview selected"], "permission_refs": [], "validation": [], "effect_refs": [], "req_refs": ["REQ-002"], "decision_refs": ["DEC-001"], "classification": "FUNCTIONAL",
+            "persistence": {"mode": "UNKNOWN", "reason": "Edit is an unimplemented visible stub"}, "history": {"mode": "UNKNOWN", "reason": "No implementation or confirmed domain audit contract"}, "undo": {"mode": "UNKNOWN", "reason": "No implementation or confirmed domain undo contract"}, "success": "NOT_IMPLEMENTED", "failure": "Visible Edit button has no handler or stable instance ID", "negative_behavior": "Do not reclassify this broken business control as intentionally inert without authority", "navigation_targets": [],
+            "static_review": {"result": "STATIC_DEFECT", "revision": 3, "reviewed_paths": ["render: manager-only Edit button template"], "evidence_refs": ["SOURCE-GOLDEN-R3", "GAP-005"]},
+            "implementation_evidence": {"handler": "MISSING", "called_functions": [], "input_ids": [], "role_guard": "isManager controls visibility only", "effect_sources": {}}
+          },
+          {
+            "action_id": "ACT-CONTEXT-TOGGLE", "control_id": "business-context-toggle", "screen_ref": "SCREEN-001", "state_refs": ["STATE-LIST"], "trigger": "click", "actors": ["ROLE-MANAGER", "ROLE-VIEWER", "ROLE-DEPTMGR"], "scope": "fictional prototype context footer only", "preconditions": ["Prototype loaded"], "permission_refs": [], "validation": [], "effect_refs": [], "req_refs": ["REQ-001"], "decision_refs": [], "classification": "UI_ONLY",
+            "persistence": {"mode": "NONE", "reason": "Native details disclosure only"}, "history": {"mode": "NONE", "reason": "No domain mutation"}, "undo": {"mode": "NONE", "reason": "Toggle closed"}, "success": "Native details opens or closes", "failure": "No runtime observation supplied", "negative_behavior": "Footer disclosure grants no authority", "navigation_targets": [],
+            "static_review": {"result": "NOT_DERIVABLE", "revision": 3, "reviewed_paths": ["details.spec-footer > summary"], "evidence_refs": ["SOURCE-GOLDEN-R3"]},
+            "implementation_evidence": {"handler": "native HTML details/summary", "called_functions": [], "input_ids": [], "role_guard": "Prototype context only", "effect_sources": {}}
+          }
+        ]
       }
     ],
     "flows": [
@@ -269,7 +348,7 @@
         "error_paths": ["FLOWSTEP-ERR"]
       }
     ],
-    "_flows_note": "Mermaid diagrams are generated on demand from steps[] — never stored here. Run: python scripts/mermaid_generator.py <html_path> FLOW-001",
+    "_flows_note": "Mermaid diagrams derive from steps[] and are not canonical. Optional execution-capable harnesses may use mermaid_generator.py; M365 source review never requires Python, shell or a browser.",
     "permissions": [
       {
         "id": "PERM-001",
@@ -348,16 +427,38 @@
       }
     ],
     "assessment": {
-      "assessed_revision": 2,
-      "assessed_at": "2026-10-05",
+      "assessed_revision": 3,
+      "assessed_at": "2026-11-26",
+      "functional_verification": {
+        "static_contract_verification": "STATIC_DEFECT",
+        "mockup_runtime_verification": "NOT_OBSERVABLE",
+        "consumer_runtime_verification": "NOT_VERIFIED",
+        "evidence_level": "STATIC_ONLY",
+        "contract_completeness": "INCOMPLETE",
+        "observations": [],
+        "static_findings": [
+          {"action_ref": "ACT-SITE-CREATE-OPEN", "result": "STATIC_DEFECT", "blocking": true, "reason": "Hidden creation control callback does not check the selected role"},
+          {"action_ref": "ACT-SITE-SAVE", "result": "STATIC_DEFECT", "blocking": true, "reason": "Submit callback lacks role authorization; memory append is not consumer persistence"},
+          {"action_ref": "ACT-SITE-EDIT", "result": "STATIC_DEFECT", "blocking": true, "reason": "Visible repeated Edit stub has no handler or stable instance ID; no authority for intentional inertness"},
+          {"source_id": "FLOW-001", "result": "STATIC_DEFECT", "blocking": true, "reason": "Legacy creation flow references read-only REQ-003 instead of confirmed creation REQ-002; reconcile rather than infer authority"}
+        ],
+        "required_consumer_verification": [
+          {"action_ref": "ACT-SITE-SAVE", "role_ref": "ROLE-MANAGER", "scope": "all sites", "state_ref": "STATE-CREATE", "effect_ref": "EFF-SITE-CREATE", "expected_effect": "Confirmed REQ-002 creation persists once and appears in list; prototype memory is insufficient", "required_layers": ["MODEL", "RUNTIME", "FRONTEND"], "flow_ref": "FLOW-001", "negative_proofs": ["Cancel/Escape/backdrop do not create a site"]},
+          {"action_ref": "ACT-SITE-SAVE", "role_ref": "ROLE-MANAGER", "scope": "all sites", "state_ref": "STATE-CREATE-ERROR", "effect_ref": "EFF-SITE-CREATE", "expected_effect": "BR-001 rejects blank name without domain mutation", "required_layers": ["MODEL", "RUNTIME", "FRONTEND"], "error_path_ref": "FLOWSTEP-ERR"},
+          {"action_ref": "ACT-SITE-SAVE", "role_ref": "ROLE-VIEWER", "scope": "all sites", "state_ref": "STATE-CREATE", "effect_ref": "EFF-SITE-CREATE", "expected_effect": "PERM-002 denies direct creation invocation and produces no domain effect", "required_layers": ["MODEL", "RUNTIME", "FRONTEND"]},
+          {"action_ref": "ACT-SITE-SAVE", "role_ref": "ROLE-DEPTMGR", "scope": "scope unresolved Q-002; creation denied by declared cannot", "state_ref": "STATE-CREATE", "effect_ref": "EFF-SITE-CREATE", "expected_effect": "Creation cannot be authorized by preview visibility; resolve Q-002 before scoped access proofs", "required_layers": ["MODEL", "RUNTIME", "FRONTEND"]},
+          {"action_ref": "ACT-SITE-EDIT", "role_ref": "ROLE-MANAGER", "scope": "all sites", "state_ref": "STATE-LIST", "effect_ref": null, "expected_effect": "Reconcile confirmed DEC-001 edit intent and requirement/permission bindings before implementation; missing handler is blocking", "required_layers": ["MODEL", "RUNTIME", "FRONTEND"]},
+          {"action_ref": "ACT-SITE-SEARCH", "role_ref": "ROLE-DEPTMGR", "scope": "unresolved Q-002", "state_ref": "STATE-LIST", "effect_ref": null, "expected_effect": "Resolve data-scope authority, then prove list/search cannot expose out-of-scope data", "required_layers": ["MODEL", "RUNTIME", "FRONTEND"]}
+        ]
+      },
       "assessed_by": "MxMocketeer",
       "prototype_readiness": "PROTOTYPE_READY",
       "development_handoff_readiness": "REFINEMENT_REQUIRED",
-      "prototype_readiness_reason": "Main workflow is clickable; two roles functional; mock data visible.",
-      "handoff_readiness_reason": "GAP-001 blocks handoff: Department Manager data scope unknown. Q-001 (delete vs. deactivate) blocks handoff.",
+      "prototype_readiness_reason": "Enough confirmed context to discuss this deliberately partial source example. HTML behavior is not runtime-verified; Edit and callback-role defects are explicitly blocking.",
+      "handoff_readiness_reason": "NOT READY: open Q-001/Q-002, static Edit/role-guard/reference defects, incomplete functional authority and unattested previous-revision preservation. Consumer runtime debt remains explicit.",
       "dimensions": [
         {"id": "DIM-PURPOSE_SCOPE",           "status": "SUFFICIENT", "notes": "Goal, actors, and MVP scope confirmed by stakeholder"},
-        {"id": "DIM-FUNCTIONAL_COVERAGE",     "status": "SUFFICIENT", "notes": "Create and view flows clickable; edit flow stubbed"},
+        {"id": "DIM-FUNCTIONAL_COVERAGE",     "status": "PARTIAL", "notes": "Source classified; Edit lacks handler, create/save lack callback role guards, runtime not observed"},
         {"id": "DIM-BUSINESS_RULES",          "status": "PARTIAL",    "notes": "BR-001 confirmed; delete/deactivate rule open (Q-001)"},
         {"id": "DIM-ROLES_CAPABILITIES",      "status": "PARTIAL",    "notes": "Manager and Observer confirmed; Department Manager data scope UNKNOWN (GAP-001)"},
         {"id": "DIM-DATA_SEMANTICS",          "status": "SUFFICIENT", "notes": "Site entity and status field semantics clear"},
@@ -397,6 +498,15 @@
           "suggested_interview_focus": "Should sites be permanently deleteable, or only set to Inactive?",
           "resolution_state": "OPEN",
           "source_refs": []
+        },
+        {
+          "id": "GAP-004", "dimension": "DIM-SECURITY_PRIVACY", "category": "STATIC_FUNCTIONAL_DEFECT", "description": "Create/open and save callbacks lack role guards", "why_it_matters": "Hiding a control does not enforce confirmed create restrictions", "priority": "HIGH", "blocking": true, "blocks_handoff": true, "affected_elements": ["ACT-SITE-CREATE-OPEN", "ACT-SITE-SAVE", "PERM-002"], "suggested_interview_focus": "Preserve confirmed creation restrictions; verify real consumer access separately", "resolution_state": "OPEN", "source_refs": ["SRC-001"]
+        },
+        {
+          "id": "GAP-005", "dimension": "DIM-FUNCTIONAL_COVERAGE", "category": "STATIC_FUNCTIONAL_DEFECT", "description": "Edit is a visible unhandled control with no stable instance ID", "why_it_matters": "A broken control cannot count as functioning or intentionally inert without authority", "priority": "HIGH", "blocking": true, "blocks_handoff": true, "affected_elements": ["ACT-SITE-EDIT", "DEC-001"], "suggested_interview_focus": "Reconcile existing edit intent and missing requirement/permission/effect bindings", "resolution_state": "OPEN", "source_refs": ["SRC-001"]
+        },
+        {
+          "id": "GAP-006", "dimension": "DIM-DEVELOPMENT_HANDOFF", "category": "REFERENCE_CONFLICT", "description": "Legacy creation flow references read-only REQ-003 instead of creation REQ-002", "why_it_matters": "Conflicting traceability must not generate consumer verification authority", "priority": "HIGH", "blocking": true, "blocks_handoff": true, "affected_elements": ["FLOW-001", "REQ-002", "REQ-003"], "suggested_interview_focus": "Reconcile legacy flow and revision-effect references against confirmed requirement intent", "resolution_state": "OPEN", "source_refs": ["SRC-001"]
         },
         {
           "id": "GAP-003",
@@ -472,7 +582,7 @@
         <h1>Site Registry</h1>
         <p>Golden Reference Mockup &mdash; <em>All data is fictional</em></p>
       </div>
-      <select id="role" aria-label="Active role" title="Switch role to see permission differences">
+      <select id="role" data-mx-action="ACT-ROLE-PREVIEW" aria-label="Active role" title="Switch role to see permission differences">
         <option value="manager">Site Manager</option>
         <option value="viewer">Observer (read-only)</option>
         <option value="deptmgr">Department Manager (scope open)</option>
@@ -485,12 +595,15 @@
       <ul>
         <li>Open: Which sites can a Department Manager see? (Q-002)</li>
         <li>Open: Can sites be deleted or only deactivated? (Q-001)</li>
+        <li>Static defect: create/save callbacks lack role guards; Edit has no handler (GAP-004/005).</li>
+        <li>Static conflict: legacy creation-flow requirement references need reconciliation (GAP-006).</li>
+        <li>Evidence: STATIC_ONLY; mockup runtime NOT_OBSERVABLE; consumer runtime NOT_VERIFIED.</li>
       </ul>
     </div>
 
     <div class="toolbar">
-      <input id="search" type="search" placeholder="Search sites&hellip;" aria-label="Search sites">
-      <button id="site-create-button" class="btn-primary"
+      <input id="search" data-mx-action="ACT-SITE-SEARCH" type="search" placeholder="Search sites&hellip;" aria-label="Search sites">
+      <button id="site-create-button" data-mx-action="ACT-SITE-CREATE-OPEN" class="btn-primary"
               data-mx-req="REQ-002" data-mx-decision="DEC-001" data-mx-role="ROLE-MANAGER">
         Add Site
       </button>
@@ -499,7 +612,7 @@
     <section id="list" class="grid" aria-live="polite" aria-label="Site list"></section>
 
     <details class="spec-footer">
-      <summary>Business context (spec footer)</summary>
+      <summary id="business-context-toggle" data-mx-action="ACT-CONTEXT-TOGGLE">Business context (spec footer)</summary>
       <p>
         <strong>Requirements:</strong> REQ-001 (view/filter — all roles), REQ-002 (create — Manager only), REQ-003 (read-only for Observer).<br>
         <strong>Decision DEC-001:</strong> Modal dialog — list stays visible.<br>
@@ -518,13 +631,13 @@
 
       <div class="field">
         <label for="site-name">Name <span aria-hidden="true" style="color:#b00020">*</span></label>
-        <input id="site-name" type="text" autocomplete="off" aria-required="true" placeholder="Enter site name">
+        <input id="site-name" data-mx-action="ACT-SITE-NAME-INPUT" type="text" autocomplete="off" aria-required="true" placeholder="Enter site name">
         <div id="name-error" class="error-msg" aria-live="polite" role="alert"></div>
       </div>
 
       <div class="field">
         <label for="site-region">Region</label>
-        <select id="site-region">
+        <select id="site-region" data-mx-action="ACT-SITE-REGION-INPUT">
           <option>Northern Region</option>
           <option>Southern Region</option>
           <option>Eastern Region</option>
@@ -533,14 +646,14 @@
       </div>
 
       <div class="dialog-actions">
-        <button type="button" class="btn-secondary" id="cancel-btn">Cancel</button>
-        <button type="submit" class="btn-primary">Save</button>
+        <button type="button" class="btn-secondary" id="cancel-btn" data-mx-action="ACT-SITE-CANCEL">Cancel</button>
+        <button type="submit" class="btn-primary" id="site-save-button" data-mx-action="ACT-SITE-SAVE">Save</button>
       </div>
     </form>
   </div>
 
   <script>
-    // Mock data — all fictional (MOCKUP-SITE-REGISTRY, revision 2)
+    // Mock data — all fictional (MOCKUP-SITE-REGISTRY, revision 3); known defects are explicit, not runtime PASS.
     let sites = [
       { name: 'Northgate Site', region: 'Northern Region', status: 'Active', dept: 'Northern' },
       { name: 'Westshore Site', region: 'Western Region',  status: 'Active', dept: 'Western'  },
@@ -575,7 +688,7 @@
           <span class="badge">${s.status}</span>
           <h2>${s.name}</h2>
           <p>${s.region}</p>
-          ${isManager() ? '<div class="actions"><button class="btn-secondary" type="button">Edit</button></div>' : ''}
+          ${isManager() ? '<div class="actions"><button class="btn-secondary" type="button" data-mx-action="ACT-SITE-EDIT" title="Known static defect: no Edit handler or stable instance ID">Edit (not implemented)</button></div>' : ''}
           ${isDeptMgr() ? '<p style="font-size:.8em;color:#888;margin-top:6px">Scope: open question (ASSUM-001)</p>' : ''}
         </article>
       `).join('');

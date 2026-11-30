@@ -177,6 +177,49 @@ class FunctionalContractTests(unittest.TestCase):
         cls.verifier = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.verifier)
 
+    def test_golden_source_classifies_controls_and_retains_blocking_debt(self):
+        import json
+        html = (SKILL_ROOT / 'mocketeer-mockup-generation/assets/golden-mockup.txt').read_text(encoding='utf-8')
+        source = self.verifier.Source(html)
+        self.assertEqual(len(source.contracts), 1)
+        contract = json.loads(''.join(source.contracts[0]))
+        actions = self.verifier.actions(contract)
+        by_id = {item['action_id']: item for item in actions}
+        declared = set(by_id)
+        self.assertEqual(declared, set(re.findall(r'data-mx-action="([^"]+)"', html)))
+        for _, control in source.controls:
+            self.assertIn(control.get('data-mx-action'), declared)
+        revision = contract['mockup']['revision']
+        for item in actions:
+            self.assertEqual(item['static_review']['revision'], revision)
+            for field in ('control_id', 'screen_ref', 'state_refs', 'actors', 'scope', 'permission_refs',
+                          'preconditions', 'validation', 'effect_refs', 'persistence', 'history', 'undo',
+                          'success', 'failure', 'negative_behavior', 'navigation_targets', 'implementation_evidence'):
+                self.assertIn(field, item)
+        self.assertEqual(by_id['ACT-SITE-EDIT']['static_review']['result'], 'STATIC_DEFECT')
+        self.assertNotEqual(by_id['ACT-SITE-EDIT']['classification'], 'INTENTIONALLY_INERT')
+        self.assertEqual(by_id['ACT-SITE-SAVE']['static_review']['result'], 'STATIC_DEFECT')
+        evidence = contract['assessment']['functional_verification']
+        self.assertEqual((evidence['static_contract_verification'], evidence['mockup_runtime_verification'],
+                          evidence['consumer_runtime_verification'], evidence['evidence_level']),
+                         ('STATIC_DEFECT', 'NOT_OBSERVABLE', 'NOT_VERIFIED', 'STATIC_ONLY'))
+        debts = evidence['required_consumer_verification']
+        for action, role in (('ACT-SITE-SAVE', 'ROLE-MANAGER'), ('ACT-SITE-SAVE', 'ROLE-VIEWER'),
+                             ('ACT-SITE-SAVE', 'ROLE-DEPTMGR'), ('ACT-SITE-EDIT', 'ROLE-MANAGER')):
+            self.assertTrue(any(item['action_ref'] == action and item['role_ref'] == role for item in debts))
+        self.assertEqual({q['id'] for q in contract['open_questions']}, {'Q-001', 'Q-002'})
+        self.assertNotEqual(contract['assessment']['development_handoff_readiness'], 'HANDOFF_READY')
+
+    def test_golden_reference_checker_never_promotes_partial_example_to_ready(self):
+        html = (SKILL_ROOT / 'mocketeer-mockup-generation/assets/golden-mockup.txt').read_text(encoding='utf-8')
+        report = self.verifier.inspect_contract(html)
+        self.assertFalse(report['handoff_ready'])
+        self.assertEqual(report['static_contract_verification'], 'STATIC_DEFECT')
+        self.assertEqual(report['mockup_runtime_verification'], 'NOT_OBSERVABLE')
+        self.assertEqual(report['consumer_runtime_verification'], 'NOT_VERIFIED')
+        self.assertTrue(report['issues'])
+        self.assertTrue(report['required_consumer_verification'])
+
     @staticmethod
     def fixture(revision=1):
         import json

@@ -77,6 +77,35 @@ never replace Company Layer provenance. Unknown prior product identity remains u
 
 ---
 
+### Controlled Candidate Distribution and Publication Hygiene
+
+A controlled consumer approval must identify one full commit and a stable, neutral
+Distribution Ref. Prepare a create-once tag such as `consumer-candidate-<sha8>` for
+that exact commit; never move, force-update or delete it. Git tags alone do not prove
+server-enforced immutability. Publishing a tag is a separate Distribution action and
+requires explicit human push approval; preparing it locally does not authorize a push.
+
+The canonical `framework_update_recovery.py` path requires the requested commit to
+be the current tip of the explicit ref. Use `refs/tags/<tag>` for tags and compare an
+annotated tag's peeled commit, not its tag-object SHA. A moving branch can cease to
+address an approved historical pin; do not bypass the exact-tip check to recover it.
+Before handoff, verify `ref -> approved commit` and canonical read-only `check` and
+`preflight`. The consumer must still produce and approve its own current `plan_hash`.
+
+Before publication, audit the complete current distribution tree, including examples,
+fixtures, negative-test labels and generated projections, for excluded real customer
+or project references. Use synthetic names without removing forbidden categories or
+weakening assertions. Keep a private restricted-name audit outside published sources
+when real excluded words cannot appear in those sources; synthetic literal guards
+alone do not recognize arbitrary real names. Audit newly reachable commits, trees,
+blobs and tag metadata too. Stop if publication would newly expose problematic private
+history. Already public historical content remains a separately declared hygiene track;
+a sanitized current tree is not a claim of sanitized repository history.
+
+Controlled update eligibility is not complete Framework release certification.
+Unrun Impact/Full/Release gates and native MPR acceptance remain NOT RUN or PENDING;
+no candidate ref changes the semantics of `CAP_UPDATE_READY`.
+
 ## 3. Distribution vs Consumer Ownership
 
 The following scripts are **distribution-owned** — they live in the MxAgile distribution
