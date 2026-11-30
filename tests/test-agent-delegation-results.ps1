@@ -56,6 +56,9 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $root $requirementPath), "id: $requirementId`nrevision: 1`n", [System.Text.UTF8Encoding]::new($false))
         $routePaths += $requirementPath
     }
+    & git -C $root add requirements
+    & git -C $root commit -q -m 'fixture baseline'
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to anchor delegation fixture HEAD' }
     $routeReferences = @($routePaths | ForEach-Object {
         [ordered]@{ path = $_; identity = ('{0}@1' -f [System.IO.Path]::GetFileNameWithoutExtension($_)) }
     })
