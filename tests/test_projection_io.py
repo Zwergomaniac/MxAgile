@@ -38,6 +38,35 @@ class ProjectionIOTests(unittest.TestCase):
     def fingerprint(self):
         return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
 
+    def test_cli_reads_utf8_with_optional_bom_independently_of_stdio_encoding(self):
+        env = dict(os.environ, PYTHONIOENCODING='cp1252', PYTHONUTF8='0')
+        for bom in (False, True):
+            with self.subTest(bom=bom):
+                root = self.root / ('München-' + str(bom))
+                root.mkdir()
+                request = {**self.plan, 'project_root': str(root), 'apply': True}
+                payload = json.dumps(request, ensure_ascii=False).encode('utf-8')
+                if bom:
+                    payload = b'\xef\xbb\xbf' + payload
+                result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/projection_io.py')],
+                                        input=payload, capture_output=True, env=env, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(json.loads(result.stdout)['ready'])
+                for output in self.plan['outputs']:
+                    self.assertEqual((root / output['target']).read_bytes(), base64.b64decode(output['data']))
+
+    def test_cli_rejects_invalid_utf8_without_any_projection_write(self):
+        self.write('user.txt', b'preserved user data')
+        before = self.fingerprint()
+        request = {**self.plan, 'project_root': str(self.root), 'apply': True}
+        payload = b'\xff' + json.dumps(request).encode('utf-8')
+        env = dict(os.environ, PYTHONIOENCODING='cp1252', PYTHONUTF8='0')
+        result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/projection_io.py')],
+                                input=payload, capture_output=True, env=env, timeout=30)
+        self.assertEqual(result.returncode, 3)
+        self.assertFalse(json.loads(result.stdout)['ready'])
+        self.assertEqual(self.fingerprint(), before)
+
     def test_missing_and_empty_all_hosts_are_safe_and_idempotent(self):
         for output in self.plan['outputs']:
             (self.root / output['owner_root']).mkdir(parents=True, exist_ok=True)

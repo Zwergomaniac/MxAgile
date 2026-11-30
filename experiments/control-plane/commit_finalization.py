@@ -379,10 +379,11 @@ def _validator(root, record, proposal):
         fail('CF_TARGET_DRIFT')
 
 
-def _directory(root, record):
+def _directory(root, record, *, create=True):
     gitdir = Path(record['base']['git_dir'])
     directory = safe_path(gitdir, 'mxagile-commit-finalization/' + record['id'])
-    directory.mkdir(parents=True, exist_ok=True)
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
     return directory
 
 
@@ -432,9 +433,12 @@ def _prepare_index(root, record):
     return index
 
 
-def _private_environment(root, record):
-    directory = safe_path(_directory(root, record), 'git')
-    directory.mkdir(exist_ok=True)
+def _private_environment(root, record, *, create=True):
+    directory = safe_path(_directory(root, record, create=create), 'git')
+    if create:
+        directory.mkdir(exist_ok=True)
+    elif not directory.is_dir():
+        fail('CF_COMMIT_WITNESS_DRIFT')
     common = directory / 'commondir'
     common_path = Path(_value(root, 'rev-parse', '--git-common-dir'))
     if not common_path.is_absolute():
@@ -443,6 +447,8 @@ def _private_environment(root, record):
     if common.exists() and common.read_bytes() != common_bytes:
         fail('CF_PRIVATE_GIT_DIRECTORY_DRIFT')
     if not common.exists():
+        if not create:
+            fail('CF_COMMIT_WITNESS_DRIFT')
         atomic_replace(common, common_bytes)
     worktree_config = Path(record['base']['git_dir']) / 'config.worktree'
     private_config = safe_path(directory, 'config.worktree')
@@ -450,11 +456,15 @@ def _private_environment(root, record):
         if private_config.exists() and private_config.read_bytes() != worktree_config.read_bytes():
             fail('CF_PRIVATE_GIT_CONFIGURATION_DRIFT')
         if not private_config.exists():
+            if not create:
+                fail('CF_PRIVATE_GIT_CONFIGURATION_DRIFT')
             atomic_replace(private_config, worktree_config.read_bytes())
     elif private_config.exists():
         fail('CF_PRIVATE_GIT_CONFIGURATION_DRIFT')
     private_head = directory / 'HEAD'
     if not private_head.exists():
+        if not create:
+            fail('CF_COMMIT_WITNESS_DRIFT')
         atomic_replace(private_head, (record['base']['head'] + '\n').encode())
     if not re.fullmatch('[a-f0-9]{40}', private_head.read_text().strip()):
         fail('CF_PRIVATE_HEAD_NOT_DETACHED')
@@ -462,16 +472,25 @@ def _private_environment(root, record):
             'GIT_INDEX_FILE': str(_directory(root, record) / 'index')}
 
 
-def _accept_commit(root, record):
-    private = _private_environment(root, record)
+def _attested_commit(root, record):
+    private = _private_environment(root, record, create=False)
     sha = _value(root, 'rev-parse', 'HEAD', env=private)
     if (_value(root, 'show', '-s', '--format=%P', sha).split() != [record['base']['head']]
             or _value(root, 'rev-parse', sha + '^{tree}') != record['tree']
             or _value(root, 'show', '-s', '--format=%B', sha) != record['proposal']['commit_message'].rstrip('\n')
             or record['id'] not in _value(root, 'reflog', 'show', '-1', '--format=%H%x00%gs', env=private)):
         fail('CF_COMMIT_NOT_ATTESTED')
-    record['closure_sha'] = sha
+    return sha
+
+
+def _accept_commit(root, record):
+    record['closure_sha'] = _attested_commit(root, record)
     _save(root, record, 'COMMIT_CREATED')
+
+
+def _commit_witness(root, record):
+    if _attested_commit(root, record) != record.get('closure_sha'):
+        fail('CF_COMMIT_WITNESS_DRIFT')
 
 
 def _required_notes(record):
@@ -494,6 +513,7 @@ def checkpoint_preflight(root, identifier, expected_head, before_hash, phase):
     if phase == 'done' and record['stage'] not in {'METADATA_VERIFIED', 'PUBLICATION_READY'}:
         fail('CF_METADATA_NOT_VERIFIED')
     _preserved(root, record)
+    _commit_witness(root, record)
     if phase == 'done':
         if not _notes_verified(root, record):
             fail('CF_METADATA_NOT_VERIFIED')
@@ -507,11 +527,26 @@ def checkpoint_preflight(root, identifier, expected_head, before_hash, phase):
             'mission_status': mission['progress']['mission'] if phase == 'done' else 'active'}
 
 
+def _checkpoint_witness(path, record):
+    try:
+        witness = json.loads(path.read_text())
+    except (OSError, ValueError):
+        fail('CF_CHECKPOINT_WITNESS_DRIFT')
+    if (not isinstance(witness, dict)
+            or set(witness) != {'transition_id', 'head', 'before_sha256', 'after_sha256'}
+            or witness['transition_id'] != record['id'] or witness['head'] != record['closure_sha']
+            or witness['before_sha256'] != record['epoch_before']
+            or any(not isinstance(witness[key], str) or not re.fullmatch('[a-f0-9]{64}', witness[key])
+                   for key in ('before_sha256', 'after_sha256'))):
+        fail('CF_CHECKPOINT_WITNESS_DRIFT')
+    return witness
+
+
 def _epoch(root, record, phase):
     path = _directory(root, record) / ('checkpoint-' + phase + '.json')
     current = auth.file_hash(root, '.concord/context-epoch.yaml')
     if path.exists():
-        witness = json.loads(path.read_text())
+        witness = _checkpoint_witness(path, record)
         if witness['before_sha256'] == record['epoch_before'] and witness['after_sha256'] == current:
             return
     if current != record['epoch_before']:
@@ -538,7 +573,7 @@ def _publish(root, record):
     _preserved(root, record)
     if not _notes_verified(root, record):
         fail('CF_METADATA_NOT_VERIFIED')
-    witness = json.loads((_directory(root, record) / 'checkpoint-done.json').read_text())
+    witness = _checkpoint_witness(_directory(root, record) / 'checkpoint-done.json', record)
     if (witness['before_sha256'] != record['epoch_before']
             or witness['after_sha256'] != auth.file_hash(root, '.concord/context-epoch.yaml')):
         fail('CF_EPOCH_USER_DRIFT')
@@ -621,6 +656,9 @@ def execute(root, identifier, *, evidence=None, payload=None):
             record['lease_id'] = lease['lease_id']
             _save(root, record, 'AUTHORIZED')
         try:
+            if record['stage'] in {'COMMIT_CREATED', 'EPOCH_WRITTEN', 'METADATA_VERIFIED', 'PUBLICATION_READY'}:
+                _preserved(root, record)
+                _commit_witness(root, record)
             if record['stage'] in {'METADATA_VERIFIED', 'PUBLICATION_READY'} and not _notes_verified(root, record):
                 _preserved(root, record)
                 lease = auth.load(root, record['proposal_id'])

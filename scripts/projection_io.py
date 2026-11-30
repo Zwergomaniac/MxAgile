@@ -374,7 +374,8 @@ def execute(root, plan, *, apply=False):
 
 def main():
     try:
-        request = json.load(sys.stdin)
+        # The PowerShell producer sends UTF-8; redirected Python stdin may use the Windows locale.
+        request = json.loads(sys.stdin.buffer.read().decode('utf-8-sig'))
         report = execute(request['project_root'], request, apply=request.get('apply', False))
         print(json.dumps(report, sort_keys=True))
         return 0 if report['ready'] else 2

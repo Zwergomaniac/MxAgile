@@ -16,6 +16,8 @@ from run_events import _FileLock
 BEGIN = '# BEGIN MXAGILE LOCAL CONCORD RUNTIME'
 END = '# END MXAGILE LOCAL CONCORD RUNTIME'
 OWNERS = (('.concord/context-epoch.yaml', 'epoch'),
+          ('.concord/epoch-publish.lock', 'epoch_publish_lock'),
+          ('.concord/atomic-replace-attempts/', 'atomic_replace_diagnostic'),
           ('.concord/delegation-handoffs/', 'handoff'),
           ('.mxagile/state/runs/', 'runtime_ledger'))
 PATTERNS = tuple('/' + path for path, owner in OWNERS)
@@ -92,7 +94,9 @@ def configure(root: str | Path) -> dict:
         if updated != text:
             atomic_replace(target, updated.encode('utf-8'))
         tracked = sorted(tracked_runtime(root))
-        for probe in ('.concord/context-epoch.yaml', '.concord/delegation-handoffs/HANDOFF-probe.json'):
+        for probe in ('.concord/context-epoch.yaml', '.concord/epoch-publish.lock',
+                      '.concord/atomic-replace-attempts/probe-epoch.jsonl',
+                      '.concord/delegation-handoffs/HANDOFF-probe.json'):
             checked = subprocess.run(['git', '-C', str(root), 'check-ignore', '--no-index', '--quiet', '--', probe])
             if checked.returncode:
                 raise ValueError('LOCAL_RUNTIME_EXCLUSION_NOT_EFFECTIVE')

@@ -208,7 +208,7 @@ class RecoveryScopeTests(Phase1BFixture):
         tools = self.root / '.mxagile' / 'tools'
         tools.mkdir(parents=True, exist_ok=True)
         sources = GUARD_DIR.parents[1] / 'scripts'
-        for name in ('project_compatibility.py', 'projection_io.py', 'dependency_health.py', 'wave_ids.py', 'run_events.py', 'build_project_status.py', 'reconciliation_git.py', 'build_project_timeline.py', 'Write-MxAgileEpochCheckpoint.ps1'):
+        for name in ('project_compatibility.py', 'projection_io.py', 'dependency_health.py', 'wave_ids.py', 'run_events.py', 'build_project_status.py', 'reconciliation_git.py', 'build_project_timeline.py', 'Write-MxAgileEpochCheckpoint.ps1', 'MxAgileAtomicReplace.ps1'):
             shutil.copyfile(sources / name, tools / name)
         hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tools.iterdir() if p.is_file()}
         self.write('.mxagile/state/core-provenance.json', json.dumps({'installed_at': '2020-01-01T00:00:00Z', 'commit': _git(self.root, 'rev-parse', 'HEAD'), 'artifact_contract': project_compatibility.contract_snapshot(self.root), 'recovery_tools': hashes}))
@@ -230,6 +230,14 @@ class RecoveryScopeTests(Phase1BFixture):
         self.assertEqual(self.hook('Write', {'file_path': 'requirements/REQ-002.yml'})['decision'], 'deny')
         for altered in (command + ' && mxcli exec changes.mdl', command + ' --candidate-dir elsewhere', command + ' > output.json'):
             self.assertEqual(self.hook('Bash', {'command': altered})['decision'], 'deny')
+        helper = tools / 'MxAgileAtomicReplace.ps1'
+        helper_bytes = helper.read_bytes()
+        helper.write_bytes(helper_bytes + b'\n# tampered\n')
+        self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'deny')
+        helper.unlink()
+        self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'deny')
+        helper.write_bytes(helper_bytes)
+        self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'allow')
         with (tools / 'project_compatibility.py').open('a', encoding='utf-8') as stream:
             stream.write('\n# tampered\n')
         self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'deny')
@@ -628,7 +636,8 @@ class DiagnosticChildTests(Phase1BFixture):
         core = json.loads(core_path.read_bytes())
         core['artifact_contract'] = compatibility.contract_snapshot(self.root)
         core['recovery_tools'] = {p.relative_to(tools).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in tools.rglob('*.py')}
-        core['recovery_tools']['Write-MxAgileEpochCheckpoint.ps1'] = hashlib.sha256((tools / 'Write-MxAgileEpochCheckpoint.ps1').read_bytes()).hexdigest()
+        for name in ('Write-MxAgileEpochCheckpoint.ps1', 'MxAgileAtomicReplace.ps1'):
+            core['recovery_tools'][name] = hashlib.sha256((tools / name).read_bytes()).hexdigest()
         core_path.write_text(json.dumps(core))
         script = tools / 'control-plane/child_contract.py'
         arguments = [sys.executable, '-B', str(script), 'diagnostic-handoff', '--project-root', str(self.root),

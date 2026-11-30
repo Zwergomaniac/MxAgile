@@ -73,6 +73,8 @@ for path in (root/'.mxagile/tools').rglob('*.py'):
  actual[path.relative_to(root/'.mxagile/tools').as_posix()]=hashlib.sha256(path.read_bytes()).hexdigest()
 writer=root/'.mxagile/tools/Write-MxAgileEpochCheckpoint.ps1'
 actual[writer.name]=hashlib.sha256(writer.read_bytes()).hexdigest()
+helper=root/'.mxagile/tools/MxAgileAtomicReplace.ps1'
+if helper.is_file(): actual[helper.name]=hashlib.sha256(helper.read_bytes()).hexdigest()
 assert actual==core.get('recovery_tools')
 assert (root/'.mxagile/skills').is_dir()
 repository=str(Path(sys.argv[2]).parent)
@@ -875,6 +877,7 @@ try {
     Write-Host "[OK] Distributed .mxagile/tools/Read-MxAgileEpochCheckpoint.ps1."
     $epochWriterSource = Join-Path $PSScriptRoot 'Write-MxAgileEpochCheckpoint.ps1'
     Copy-Item -LiteralPath $epochWriterSource -Destination (Join-Path $destToolsDir 'Write-MxAgileEpochCheckpoint.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'MxAgileAtomicReplace.ps1') -Destination (Join-Path $destToolsDir 'MxAgileAtomicReplace.ps1') -Force
 
     foreach ($delegationTool in @('Save-MxAgileDelegationResult.ps1', 'Get-MxAgileDelegationResult.ps1', 'Save-MxAgileRoutingDecision.ps1')) {
         $delegationToolSource = Join-Path $PSScriptRoot $delegationTool
@@ -1086,6 +1089,7 @@ try {
         $recoveryTools[$relative] = (Get-FileHash -LiteralPath $tool.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
     $recoveryTools['Write-MxAgileEpochCheckpoint.ps1'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'Write-MxAgileEpochCheckpoint.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $recoveryTools['MxAgileAtomicReplace.ps1'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'MxAgileAtomicReplace.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
     $coreProv = [ordered]@{
         schema_version        = "1"
         activation_state      = 'CORE_APPLIED_PROJECTIONS_PENDING'
@@ -1125,6 +1129,7 @@ try {
                 ".mxagile/tools/Get-MxAgileCapabilities.ps1",
                 ".mxagile/tools/Read-MxAgileEpochCheckpoint.ps1",
                 ".mxagile/tools/Write-MxAgileEpochCheckpoint.ps1",
+                ".mxagile/tools/MxAgileAtomicReplace.ps1",
                 ".mxagile/tools/Save-MxAgileDelegationResult.ps1",
                 ".mxagile/tools/Get-MxAgileDelegationResult.ps1",
                 ".mxagile/tools/Save-MxAgileRoutingDecision.ps1",

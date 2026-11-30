@@ -14,6 +14,15 @@ spec.loader.exec_module(impact)
 
 
 class ImpactTests(unittest.TestCase):
+    def test_epoch_fault_helper_and_finalization_select_their_consumer(self):
+        for path in ('tests/epoch_publish_fault.py', 'experiments/control-plane/commit_finalization.py'):
+            with self.subTest(path=path):
+                plan = impact.select([path])
+                self.assertEqual(plan['unmapped'], [])
+                self.assertIn('test-commit-transaction.ps1', plan['suites'])
+                self.assertIn('test_bounded_authorization.py', plan['suites'])
+                self.assertIn('test-core-installer.ps1', plan['suites'])
+
     @staticmethod
     def runner_fixture(root, body):
         (root / 'run-all-tests.ps1').write_bytes(Path(__file__).with_name('run-all-tests.ps1').read_bytes())
