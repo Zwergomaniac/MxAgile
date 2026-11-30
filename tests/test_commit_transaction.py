@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import subprocess
 import sys
 from unittest import TestCase, mock
 
@@ -326,6 +327,7 @@ class WaveFinalizationTests(GuardFixture):
         seed.write('.gitignore', '.concord/\n.mxagile/state/runs/\n')
         seed.write('app.mpr', 'synthetic marker; not native Mendix acceptance\n')
         seed.write('payload.txt', 'baseline\n')
+        seed.write('user.txt', 'user-owned baseline\n')
         evidence = seed.write('planning/evidence/verified.txt', 'verified fixture scope\n')
         refs = [{'path': 'planning/evidence/verified.txt', 'sha256': hashlib.sha256(evidence.read_bytes()).hexdigest()}]
         process = yaml.safe_load((seed.root / 'planning/lifecycle/process-state.yaml').read_text())
@@ -875,3 +877,319 @@ class WaveFinalizationTests(GuardFixture):
         fresh = self.prepare_close()
         self.assertNotEqual(fresh['id'], plan['id'])
         self.assertEqual(self.close(fresh)['state'], 'COMPLETED')
+
+    def fail_atomic_publish(self, phase='verifying'):
+        from epoch_publish_fault import EpochPublishFault
+        plan = self.prepare_close()
+        probe = EpochPublishFault(self.root, plan['id'], phase)
+        self.addCleanup(probe.cleanup)
+        before_epoch = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        originals = {path: (self.root / path).read_bytes() for path in plan['targets']}
+        with probe, self.assertRaisesRegex(ValueError, 'CF_EPOCH_WRITE_FAILED'):
+            self.close(plan)
+        failed = self.cf.load(self.root, plan['id'])
+        self.assertEqual(failed['stage'], 'COMMIT_CREATED' if phase == 'verifying' else 'METADATA_VERIFIED')
+        self.assertEqual(failed['failures'][-1]['kind'], 'FAILED_RESUMABLE')
+        self.assertNotIn('COMPLETED', failed['history'])
+        self.assertEqual(auth.load(self.root, plan['proposal_id'])['state'], 'INCOMPLETE')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), plan['base']['head'])
+        self.assertEqual({path: (self.root / path).read_bytes() for path in originals}, originals)
+        self.assertEqual((self.root / 'user.txt').read_text(), 'user-owned baseline\n')
+        self.assert_not_done()
+        checkpoint = self.cf._directory(self.root, plan) / ('checkpoint-' + phase + '.json')
+        witness = json.loads(checkpoint.read_text())
+        self.assertEqual(witness['transition_id'], plan['id'])
+        self.assertEqual(witness['head'], failed['closure_sha'])
+        self.assertEqual(witness['before_sha256'], failed['epoch_before'])
+        self.assertNotEqual(witness['before_sha256'], witness['after_sha256'])
+        self.assertEqual(len(probe.attempts()), 1 if phase == 'verifying' else 2)
+        self.assertFalse(probe.marker.exists())
+        self.assertIn('TEST_ONLY_ATOMIC_EPOCH_PUBLISH_FAILED', probe.native_results[-1]['stderr'])
+        self.assertNotEqual(probe.native_results[-1]['exit_code'], 0)
+        self.assertNotIn('Checkpoint written:', probe.native_results[-1]['stdout'])
+        if phase == 'verifying':
+            self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), before_epoch)
+            self.assertEqual(self.notes, [])
+        return plan, probe
+
+    def resume_close(self, plan):
+        with mock.patch.object(transition, '_write_mendix_note', side_effect=self.note):
+            return self.cf.controlled_call(self.root, ['--project-root', str(self.root), 'resume', '--id', plan['id']],
+                                           evidence=self.host(), payload=self.payload('resume'))
+
+    def assert_publish_resume_once(self, plan, probe):
+        import yaml
+        failed = self.cf.load(self.root, plan['id'])
+        closure = failed['closure_sha']
+        with probe, mock.patch.object(auth, 'grant_main_commit') as grant:
+            resumed = self.resume_close(plan)
+            self.assertEqual(resumed, 'canonical_wave_finalization')
+            before_notes = _git(self.root, 'rev-parse', 'refs/notes/mx_metadata')
+            record = self.cf.load(self.root, plan['id'])
+            self.assertEqual(record['stage'], 'COMPLETED')
+            self.assertEqual(self.cf.execute(self.root, plan['id'], evidence=self.host(),
+                                             payload=self.payload('resume'))['state'], 'ALREADY_COMPLETED')
+            self.assertEqual(self.cf.load(self.root, plan['id']), record)
+            self.assertEqual(_git(self.root, 'rev-parse', 'refs/notes/mx_metadata'), before_notes)
+            grant.assert_not_called()
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), closure)
+        self.assertEqual(_git(self.root, 'rev-list', '--count', plan['base']['head'] + '..HEAD'), '1')
+        self.assertEqual(len(probe.attempts()), 3)
+        self.assertEqual(self.notes, [closure])
+        for stage in ('COMMIT_CREATED', 'EPOCH_WRITTEN', 'METADATA_VERIFIED', 'PUBLICATION_READY', 'COMPLETED'):
+            self.assertEqual(record['history'].count(stage), 1, stage)
+        self.assertEqual(auth.load(self.root, plan['proposal_id'])['state'], 'CONSUMED')
+        self.assertEqual(_git(self.root, 'status', '--porcelain'), '')
+        self.assertEqual((self.root / 'user.txt').read_text(), 'user-owned baseline\n')
+        self.assertEqual(yaml.safe_load((self.root / 'planning/lifecycle/process-state.yaml').read_text())['waves']['W01']['phase'], 'done')
+        epoch = (self.root / '.concord/context-epoch.yaml').read_text()
+        self.assertIn('current_phase: done', epoch)
+        push_payload = {'tool_name': 'Bash', 'tool_input': {'command': 'git push'},
+                        'session_id': 'SESSION-main', 'tool_use_id': 'TOOL-push-after-resume'}
+        self.assertNotEqual(enforcement.decide(self.root, push_payload, evidence=self.host())['decision'], 'allow')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), closure)
+        self.assertEqual(_git(self.root, 'rev-parse', 'refs/notes/mx_metadata'), before_notes)
+        self.assertEqual(self.cf.load(self.root, plan['id']), record)
+
+    def test_cf_atomic_publish_failure_explicit_resume_and_duplicate_once(self):
+        plan, probe = self.fail_atomic_publish()
+        self.assert_publish_resume_once(plan, probe)
+
+    def test_cf_done_publish_failure_does_not_complete_public_lifecycle(self):
+        plan, probe = self.fail_atomic_publish('done')
+        self.assert_publish_resume_once(plan, probe)
+
+    def assert_drift_resume_closed(self, plan, probe, error):
+        paths = list(plan['targets']) + ['user.txt', '.concord/context-epoch.yaml']
+        receipt = self.cf._directory(self.root, plan) / 'checkpoint-verifying.json'
+        before = {path: (self.root / path).read_bytes() for path in paths}
+        checkpoint = receipt.read_bytes()
+        head = _git(self.root, 'rev-parse', 'HEAD')
+        notes = _git(self.root, 'rev-parse', 'refs/notes/mx_metadata')
+        attempts = len(probe.attempts())
+        with probe, self.assertRaisesRegex(ValueError, error):
+            self.resume_close(plan)
+        self.assertEqual({path: (self.root / path).read_bytes() for path in paths}, before)
+        self.assertEqual(receipt.read_bytes(), checkpoint)
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(_git(self.root, 'rev-parse', 'refs/notes/mx_metadata'), notes)
+        self.assertEqual(len(probe.attempts()), attempts)
+        self.assertEqual(self.notes, [])
+        self.assert_not_done()
+
+    def test_cf_publish_resume_rejects_head_drift(self):
+        plan, probe = self.fail_atomic_publish()
+        _git(self.root, 'commit', '--allow-empty', '-qm', 'own fixture HEAD drift')
+        self.assert_drift_resume_closed(plan, probe, 'CF_HEAD_DRIFT')
+
+    def test_cf_publish_resume_rejects_epoch_drift(self):
+        plan, probe = self.fail_atomic_publish()
+        epoch = self.root / '.concord/context-epoch.yaml'
+        epoch.write_bytes(epoch.read_bytes() + b'\n# own fixture epoch drift\n')
+        self.assert_drift_resume_closed(plan, probe, 'CF_EPOCH_USER_DRIFT')
+
+    def test_cf_publish_resume_rejects_lifecycle_drift(self):
+        plan, probe = self.fail_atomic_publish()
+        lifecycle = self.root / 'planning/lifecycle/process-state.yaml'
+        lifecycle.write_bytes(lifecycle.read_bytes() + b'\n ')
+        self.assert_drift_resume_closed(plan, probe, 'CF_LIFECYCLE_USER_DRIFT')
+
+    def test_cf_publish_resume_rejects_receipt_identity_drift(self):
+        plan, probe = self.fail_atomic_publish()
+        path = self.cf._path(self.root, plan['id'])
+        record = json.loads(path.read_text())
+        record['id'] = 'CF-' + '0' * 32
+        path.write_text(json.dumps(record))
+        self.assert_drift_resume_closed(plan, probe, 'CF_BINDING_INVALID')
+
+    def test_cf_publish_resume_preserves_and_rejects_user_work_drift(self):
+        plan, probe = self.fail_atomic_publish()
+        (self.root / 'user.txt').write_text('preserve user work after interrupted publish\n')
+        self.assert_drift_resume_closed(plan, probe, 'CF_UNRELATED_WORKTREE_DRIFT')
+
+    def test_cf_publish_resume_rejects_private_commit_witness_drift(self):
+        plan, probe = self.fail_atomic_publish()
+        path = self.cf._path(self.root, plan['id'])
+        record = json.loads(path.read_text())
+        record['closure_sha'] = plan['base']['head']
+        path.write_text(json.dumps(record))
+        self.assert_drift_resume_closed(plan, probe, 'CF_COMMIT_WITNESS_DRIFT')
+
+    def test_cf_publish_resume_rejects_checkpoint_identity_drift(self):
+        plan, probe = self.fail_atomic_publish()
+        path = self.cf._directory(self.root, plan) / 'checkpoint-verifying.json'
+        checkpoint = json.loads(path.read_text())
+        checkpoint['transition_id'] = 'CF-' + '0' * 32
+        path.write_text(json.dumps(checkpoint))
+        self.assert_drift_resume_closed(plan, probe, 'CF_CHECKPOINT_WITNESS_DRIFT')
+
+    def test_cf_publish_resume_across_fresh_process(self):
+        plan, probe = self.fail_atomic_publish()
+        closure = self.cf.load(self.root, plan['id'])['closure_sha']
+        child = '''
+import json, sys
+from pathlib import Path
+from unittest import mock
+import test_commit_transaction as fixture
+import commit_finalization as cf
+from epoch_publish_fault import EpochPublishFault
+case = fixture.WaveFinalizationTests('runTest')
+case.root, case.cf, case.notes = Path(sys.argv[1]), cf, []
+with EpochPublishFault.attach(Path(sys.argv[3])), mock.patch.object(fixture.transition, '_write_mendix_note', side_effect=case.note):
+    result = case.resume_close({'id': sys.argv[2]})
+print(json.dumps({'result': result, 'state': cf.load(case.root, sys.argv[2])['stage'], 'notes': case.notes}))
+'''
+        result = subprocess.run([sys.executable, '-c', child, str(self.root), plan['id'], str(probe.directory)],
+                                cwd=ROOT / 'tests', capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        resumed = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(resumed['result'], 'canonical_wave_finalization')
+        self.assertEqual(resumed['state'], 'COMPLETED')
+        self.assertEqual(resumed['notes'], [closure])
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), closure)
+        self.assertEqual(_git(self.root, 'rev-list', '--count', plan['base']['head'] + '..HEAD'), '1')
+        self.assertEqual(len(probe.attempts()), 3)
+        before_notes = _git(self.root, 'rev-parse', 'refs/notes/mx_metadata')
+        record = self.cf.load(self.root, plan['id'])
+        with probe:
+            self.assertEqual(self.cf.execute(self.root, plan['id'], evidence=self.host(),
+                                             payload=self.payload('resume'))['state'], 'ALREADY_COMPLETED')
+        self.assertEqual(self.cf.load(self.root, plan['id']), record)
+        self.assertEqual(_git(self.root, 'rev-parse', 'refs/notes/mx_metadata'), before_notes)
+        self.assertEqual(len(probe.attempts()), 3)
+        self.assertEqual(self.notes, [])
+
+    def bounded_probe(self, plan, limits, *, crash=False):
+        from epoch_publish_fault import EpochPublishFault
+        probe = EpochPublishFault(self.root, plan['id'], native_plan=limits, crash_after_1175=crash)
+        self.addCleanup(probe.cleanup)
+        return probe
+
+    def assert_finalization_once(self, plan):
+        record = self.cf.load(self.root, plan['id'])
+        self.assertEqual(record['stage'], 'COMPLETED')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), record['closure_sha'])
+        self.assertEqual(_git(self.root, 'rev-list', '--count', plan['base']['head'] + '..HEAD'), '1')
+        for stage in ('COMMIT_CREATED', 'EPOCH_WRITTEN', 'METADATA_VERIFIED', 'PUBLICATION_READY', 'COMPLETED'):
+            self.assertEqual(record['history'].count(stage), 1, stage)
+        before_notes = _git(self.root, 'rev-parse', 'refs/notes/mx_metadata')
+        with mock.patch.object(transition, '_write_mendix_note') as notes:
+            self.assertEqual(self.cf.execute(self.root, plan['id'], evidence=self.host(), payload=self.payload('resume'))['state'], 'ALREADY_COMPLETED')
+            notes.assert_not_called()
+        self.assertEqual(self.cf.load(self.root, plan['id']), record)
+        self.assertEqual(_git(self.root, 'rev-parse', 'refs/notes/mx_metadata'), before_notes)
+        self.assertEqual((self.root / 'user.txt').read_text(), 'user-owned baseline\n')
+        self.assertEqual(_git(self.root, 'status', '--porcelain'), '')
+        self.assertEqual(auth.load(self.root, plan['proposal_id'])['state'], 'CONSUMED')
+
+    def assert_retry_evidence(self, kind, count):
+        groups = []
+        for path in (self.root / '.concord/atomic-replace-attempts').glob('*-' + kind + '.jsonl'):
+            entries = [json.loads(line) for line in path.read_text().splitlines()]
+            groups.append(entries)
+        self.assertTrue(any(sum(e['outcome'] == 'STARTED' for e in g) == count and g[-1]['outcome'] == 'REPLACED' for g in groups), groups)
+        self.assertTrue(all(e['attempt'] <= 3 and e['max_attempts'] == 3 for g in groups for e in g))
+
+    def test_retry_k_private_receipt_1175_then_success(self):
+        plan, _ = self.fail_atomic_publish()
+        probe = self.bounded_probe(plan, {'verifying:receipt': 1})
+        with probe:
+            self.assertEqual(self.resume_close(plan), 'canonical_wave_finalization')
+        self.assert_retry_evidence('receipt', 2)
+        self.assertEqual(self.notes, [self.cf.load(self.root, plan['id'])['closure_sha']])
+        self.assert_finalization_once(plan)
+
+    def test_retry_l_epoch_1175_then_success(self):
+        plan = self.prepare_close()
+        probe = self.bounded_probe(plan, {'verifying:epoch': 1})
+        with probe:
+            self.assertEqual(self.close(plan)['state'], 'COMPLETED')
+        self.assert_retry_evidence('epoch', 2)
+        self.assertEqual(self.notes, [self.cf.load(self.root, plan['id'])['closure_sha']])
+        self.assert_finalization_once(plan)
+
+    def test_retry_m_receipt_recovers_epoch_exhausts_explicit_resume(self):
+        plan, _ = self.fail_atomic_publish()
+        probe = self.bounded_probe(plan, {'verifying:receipt': 1, 'verifying:epoch': 3})
+        before = (self.root / '.concord/context-epoch.yaml').read_bytes()
+        with probe, self.assertRaisesRegex(ValueError, 'CF_EPOCH_WRITE_FAILED'):
+            self.resume_close(plan)
+        self.assert_not_done()
+        failed = self.cf.load(self.root, plan['id'])
+        self.assertEqual(failed['stage'], 'COMMIT_CREATED')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), plan['base']['head'])
+        self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), before)
+        self.assertEqual(self.notes, [])
+        self.assertEqual(auth.load(self.root, plan['proposal_id'])['state'], 'INCOMPLETE')
+        self.assert_retry_evidence('receipt', 2)
+        groups = [[json.loads(line) for line in p.read_text().splitlines()] for p in (self.root / '.concord/atomic-replace-attempts').glob('*-epoch.jsonl')]
+        self.assertTrue(any(sum(e['outcome'] == 'STARTED' for e in g) == 3 and g[-1]['outcome'] == 'FAILED_CLOSED' for g in groups))
+        with probe:
+            self.assertEqual(self.resume_close(plan), 'canonical_wave_finalization')
+        self.assert_finalization_once(plan)
+
+    def test_retry_n_receipt_and_epoch_recover_exactly_once(self):
+        plan, _ = self.fail_atomic_publish()
+        probe = self.bounded_probe(plan, {'verifying:receipt': 2, 'verifying:epoch': 2})
+        with probe:
+            self.assertEqual(self.resume_close(plan), 'canonical_wave_finalization')
+        self.assert_retry_evidence('receipt', 3)
+        self.assert_retry_evidence('epoch', 3)
+        self.assertEqual(self.notes, [self.cf.load(self.root, plan['id'])['closure_sha']])
+        self.assert_finalization_once(plan)
+
+    @staticmethod
+    def retry_child_script():
+        return '''
+import json,sys
+from pathlib import Path
+import test_commit_transaction as fixture
+import commit_finalization as cf
+from epoch_publish_fault import EpochPublishFault
+case=fixture.WaveFinalizationTests('runTest')
+case.root,case.cf,case.notes=Path(sys.argv[1]),cf,[]
+with EpochPublishFault.attach(Path(sys.argv[3])):
+    result=case.resume_close({'id':sys.argv[2]})
+print(json.dumps({'marker':result,'state':cf.load(case.root,sys.argv[2])['stage'],'notes':case.notes}))
+'''
+
+    def test_retry_j_process_exit_after_1175_fresh_resume(self):
+        plan = self.prepare_close()
+        probe = self.bounded_probe(plan, {'verifying:epoch': 1}, crash=True)
+        with probe, self.assertRaisesRegex(ValueError, 'CF_EPOCH_WRITE_FAILED'):
+            self.close(plan)
+        self.assert_not_done()
+        self.assertEqual(self.cf.load(self.root, plan['id'])['stage'], 'COMMIT_CREATED')
+        self.assertEqual(probe.native_results[-1]['exit_code'], 77)
+        records = [json.loads(line) for p in (self.root / '.concord/atomic-replace-attempts').glob('*-epoch.jsonl') for line in p.read_text().splitlines()]
+        self.assertTrue(any(e['outcome'] == '1175_RETRY_PENDING' and e['hresult'] == '0x80070497' for e in records))
+        result = subprocess.run([sys.executable, '-c', self.retry_child_script(), str(self.root), plan['id'], str(probe.directory)], cwd=ROOT / 'tests', capture_output=True, text=True, timeout=450)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        value = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(value['marker'], 'canonical_wave_finalization')
+        self.assertEqual(value['state'], 'COMPLETED')
+        self.assertEqual(value['notes'], [self.cf.load(self.root, plan['id'])['closure_sha']])
+        self.assert_finalization_once(plan)
+
+    def test_retry_i_concurrent_resumes_one_mutating_finalization(self):
+        plan = self.prepare_close()
+        probe = self.bounded_probe(plan, {'verifying:epoch': 1})
+        command = [sys.executable, '-c', self.retry_child_script(), str(self.root), plan['id'], str(probe.directory)]
+        children = [subprocess.Popen(command, cwd=ROOT / 'tests', stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        results = []
+        try:
+            for child in children:
+                stdout, stderr = child.communicate(timeout=450)
+                results.append((child.returncode, stdout, stderr))
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+        success = [json.loads(out.splitlines()[-1]) for code, out, err in results if code == 0]
+        self.assertGreaterEqual(len(success), 1, results)
+        self.assertEqual(sum(len(row['notes']) for row in success), 1, results)
+        for code, out, err in results:
+            if code:
+                self.assertIn('LOCK_TIMEOUT', err)
+        self.assert_finalization_once(plan)

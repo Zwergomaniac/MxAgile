@@ -159,8 +159,9 @@ class UpdateRecoveryTests(Phase1BFixture):
         shutil.copyfile(GUARD_DIR.parents[1] / 'scripts/run-event.schema.json', runtime / 'run-event.schema.json')
         self.core['recovery_tools'] = {p.relative_to(self.tools).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                        for p in self.tools.rglob('*.py')}
-        writer = self.tools / 'Write-MxAgileEpochCheckpoint.ps1'
-        self.core['recovery_tools'][writer.name] = hashlib.sha256(writer.read_bytes()).hexdigest()
+        for name in ('Write-MxAgileEpochCheckpoint.ps1', 'MxAgileAtomicReplace.ps1'):
+            tool = self.tools / name
+            self.core['recovery_tools'][name] = hashlib.sha256(tool.read_bytes()).hexdigest()
         (self.root / '.mxagile/state/core-provenance.json').write_text(json.dumps(self.core))
 
     def test_dependency_health_is_bound_core_cache_work_not_delivery_authority(self):
@@ -742,11 +743,11 @@ class DisposableSelfUpdateTests(Phase1BFixture):
                              '.mxagile/policies/update-contract.md', '.mxagile/policies/agent-delegation.md',
                              '.mxagile/agents/diagnostic-agent.md', '.mxagile/schemas/delegation-handoff.schema.json',
                              '.mxagile/schemas/finding.schema.json', '.mxagile/schemas/project-timeline.schema.json',
-                             'scripts/wave_ids.py', 'scripts/framework_update_recovery.py', 'scripts/install-core.ps1',
+                             'scripts/wave_ids.py', 'scripts/projection_io.py', 'scripts/framework_update_recovery.py', 'scripts/install-core.ps1',
                              'scripts/dependency_health.py', 'scripts/local_runtime_exclusions.py',
                              'scripts/execution_identity.py', 'scripts/bounded_authorization.py',
                              'scripts/protected_git.py', 'scripts/runtime_transition_recovery.py',
-                             'scripts/Write-MxAgileEpochCheckpoint.ps1', 'scripts/run_events.py',
+                             'scripts/Write-MxAgileEpochCheckpoint.ps1', 'scripts/MxAgileAtomicReplace.ps1', 'scripts/run_events.py',
                              'scripts/Register-MxAgileControlPlaneHook.ps1',
                              'scripts/update-transaction.ps1', 'scripts/setup-agent-system.ps1', 'scripts/project_compatibility.py',
                              'scripts/apply-project-agent-instructions.ps1', 'scripts/generate-mxagile-platform-skills.ps1',

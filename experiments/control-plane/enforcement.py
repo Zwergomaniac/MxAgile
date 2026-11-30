@@ -741,6 +741,9 @@ def _controlled_update(facts, payload):
         actual[path.relative_to(tools).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     writer = safe_path(facts.root, '.mxagile/tools/Write-MxAgileEpochCheckpoint.ps1')
     actual[writer.name] = hashlib.sha256(writer.read_bytes()).hexdigest()
+    helper = safe_path(facts.root, '.mxagile/tools/MxAgileAtomicReplace.ps1')
+    if helper.is_file():
+        actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
     if actual != expected:
         return None
     if Path(args[0]).name == 'dependency_health.py':
@@ -923,6 +926,11 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
     if not writer.is_file() or writer.is_symlink():
         return None
     actual[writer.name] = hashlib.sha256(writer.read_bytes()).hexdigest()
+    helper = tools / 'MxAgileAtomicReplace.ps1'
+    if helper.is_symlink():
+        return None
+    if helper.is_file():
+        actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
     if actual != expected:
         return None
     from project_compatibility import contract_snapshot, resync_preflight

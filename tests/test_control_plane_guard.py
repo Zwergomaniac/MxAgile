@@ -301,6 +301,49 @@ class LocalConcordRuntimeTests(GuardFixture):
         self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), head)
         self.assertFalse((self.root / '.gitignore').exists())
 
+    def test_replace_lock_and_attempt_evidence_are_local_without_hiding_user_files(self):
+        import local_runtime_exclusions as local
+        head = _git(self.root, 'rev-parse', 'HEAD')
+        local.configure(self.root)
+        runtime = {'.concord/epoch-publish.lock': 'epoch_publish_lock',
+                   '.concord/atomic-replace-attempts/00000000000000000000000000000001-epoch.jsonl': 'atomic_replace_diagnostic'}
+        for path, owner in runtime.items():
+            self.write(path, '{}\n')
+            self.assertEqual(local.classification(path), owner)
+            _git(self.root, 'check-ignore', '--quiet', '--', path)
+            self.assertEqual(_git(self.root, 'ls-files', '--', path), '')
+        self.assertEqual(_git(self.root, 'status', '--porcelain', '--untracked-files=all'), '')
+        for path in ('.concord/user-notes.txt', '.concord/epoch-publish.lock.backup',
+                     '.concord/atomic-replace-attempts-user.txt'):
+            self.write(path, 'user work\n')
+            self.assertIsNone(local.classification(path))
+            self.assertIn(path, _git(self.root, 'status', '--porcelain', '--untracked-files=all'))
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), head)
+        self.assertFalse((self.root / '.gitignore').exists())
+
+    def test_tracked_publish_lock_collision_remains_fail_closed(self):
+        import local_runtime_exclusions as local
+        path = '.concord/epoch-publish.lock'
+        self.write(path, 'tracked collision\n')
+        _git(self.root, 'add', '-f', path)
+        before = _git(self.root, 'write-tree')
+        with self.assertRaisesRegex(ValueError, 'RUNTIME_OWNERSHIP_UNSAFE'):
+            local.configure(self.root)
+        self.assertEqual(_git(self.root, 'write-tree'), before)
+        self.assertEqual((self.root / path).read_text(), 'tracked collision\n')
+
+    def test_tracked_attempt_evidence_is_not_silently_untracked(self):
+        import local_runtime_exclusions as local
+        path = '.concord/atomic-replace-attempts/00000000000000000000000000000001-epoch.jsonl'
+        self.write(path, '{}\n')
+        _git(self.root, 'add', '-f', path)
+        before = _git(self.root, 'write-tree')
+        result = local.configure(self.root)
+        self.assertEqual(result['state'], 'TRACKED_RUNTIME')
+        self.assertIn(path, result['tracked_runtime'])
+        self.assertEqual(_git(self.root, 'write-tree'), before)
+        _git(self.root, 'ls-files', '--error-unmatch', path)
+
     def test_managed_exclusion_is_idempotent_and_preserves_unowned_entries(self):
         self.writer()
         import local_runtime_exclusions as local

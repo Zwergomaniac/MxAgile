@@ -118,6 +118,15 @@ function Test-GenericInstallation {
         Assert-Condition ($LASTEXITCODE -eq 0) "Fresh install should write both event classes: $($eventOutput -join ' ')"
         $runtimeFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot ".mxagile/state/runs") -File | ForEach-Object { ".mxagile/state/runs/$($_.Name)" })
         Assert-Condition ($runtimeFiles.Count -ge 5) "Expected audit/history streams and their lock files plus append.lock."
+        $replaceRuntimeFiles = @('.concord/epoch-publish.lock', '.concord/atomic-replace-attempts/00000000000000000000000000000001-epoch.jsonl')
+        foreach ($relative in $replaceRuntimeFiles) {
+            $runtimePath = Join-Path $projectRoot $relative
+            [IO.Directory]::CreateDirectory((Split-Path -Parent $runtimePath)) | Out-Null
+            [IO.File]::WriteAllText($runtimePath, "{}`n")
+            $trackedRuntime = @(& git -C $projectRoot ls-files -- $relative)
+            Assert-Condition ($trackedRuntime.Count -eq 0) "Installed Replace runtime must never be committed: $relative"
+        }
+        $runtimeFiles += $replaceRuntimeFiles
         foreach ($relative in $runtimeFiles) {
             & git -C $projectRoot check-ignore --quiet -- $relative 2>$null
             Assert-Condition ($LASTEXITCODE -eq 0) "Fresh-install runtime file must be ignored: $relative"

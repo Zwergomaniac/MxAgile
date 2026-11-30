@@ -426,6 +426,9 @@ def verify_recovery_tools(root, core):
         actual[path.relative_to(tools).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     writer = safe_path(root, '.mxagile/tools/Write-MxAgileEpochCheckpoint.ps1')
     actual[writer.name] = hashlib.sha256(writer.read_bytes()).hexdigest()
+    helper = safe_path(root, '.mxagile/tools/MxAgileAtomicReplace.ps1')
+    if helper.is_file():
+        actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
     if actual != core.get('recovery_tools') or compatibility.contract_snapshot(root) != core.get('artifact_contract'):
         fail('UPDATE_RECOVERY_STATE_INVALID')
 

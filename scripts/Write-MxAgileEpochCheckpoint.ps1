@@ -112,6 +112,12 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# A Python launcher can pass pwsh's module search path to Windows PowerShell.
+# Bind native hash/security dependencies to this host, not an inherited edition.
+foreach ($module in @('Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security')) {
+    Import-Module (Join-Path $PSHOME "Modules\$module\$module.psd1") -Scope Local -Force -ErrorAction Stop
+}
+
 $ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
 if (-not (Test-Path -LiteralPath $ProjectRoot -PathType Container)) {
     throw "ProjectRoot not found: $ProjectRoot"
@@ -129,10 +135,17 @@ if ($FinalizationId) {
     if ($finalizationContext.state -ne 'READY_FOR_RESYNC') { throw 'CF_CHECKPOINT_PREFLIGHT_FAILED' }
 }
 
+$atomicReplaceHelper = Join-Path $PSScriptRoot 'MxAgileAtomicReplace.ps1'
+if (-not (Test-Path -LiteralPath $atomicReplaceHelper -PathType Leaf)) { throw 'ATOMIC_REPLACE_HELPER_UNAVAILABLE' }
 $coreProvenancePath = Join-Path $ProjectRoot '.mxagile/state/core-provenance.json'
 if (Test-Path -LiteralPath $coreProvenancePath -PathType Leaf) {
     $core = Get-Content -LiteralPath $coreProvenancePath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($core.PSObject.Properties.Name -contains 'artifact_contract') {
+        if ($core.PSObject.Properties.Name -notcontains 'recovery_tools' -or
+            $core.recovery_tools.PSObject.Properties.Name -notcontains 'MxAgileAtomicReplace.ps1' -or
+            (Get-FileHash -LiteralPath $atomicReplaceHelper -Algorithm SHA256).Hash.ToLowerInvariant() -ne $core.recovery_tools.'MxAgileAtomicReplace.ps1') {
+            throw 'RECOVERY_TOOL_INTEGRITY_FAILED: atomic Replace helper refused.'
+        }
         $compatibilityTool = Join-Path $ProjectRoot '.mxagile/tools/project_compatibility.py'
         if (-not $core.artifact_contract -or -not (Test-Path -LiteralPath $compatibilityTool -PathType Leaf)) { throw 'CONTRACT_IDENTITY_NOT_OBSERVABLE: re-sync refused.' }
         if ($core.PSObject.Properties.Name -notcontains 'recovery_tools' -or
@@ -533,8 +546,18 @@ foreach ($field in $requiredFields) {
     }
 }
 
+. $atomicReplaceHelper
+$publishLock = $null
 try {
+    $publishLock = Enter-MxAgileEpochPublishLock $ProjectRoot
     Assert-ExpectedCheckpoint
+    $attemptDirectory = Join-Path $ProjectRoot '.concord/atomic-replace-attempts'
+    [IO.Directory]::CreateDirectory($attemptDirectory) | Out-Null
+    $attemptId = [Guid]::NewGuid().ToString('N')
+    $replaceWitness = {
+        Assert-ExpectedCheckpoint
+        Get-MxAgileLifecycleReplaceWitness -Root $ProjectRoot -Identity "$EpochId/$FinalizationId/$CurrentPhase/$ExpectedHead"
+    }
     if (($EpochId -match '^HEADTX-[a-f0-9]{32}$' -or $FinalizationId) -and $ExpectedHead -and $ExpectedCheckpointSha256) {
         if ($FinalizationId) {
             $gitDirectory = (& git -C $ProjectRoot rev-parse --absolute-git-dir | Out-String).Trim()
@@ -548,18 +571,21 @@ try {
             after_sha256 = (Get-FileHash -LiteralPath $tmpPath -Algorithm SHA256).Hash.ToLowerInvariant() }
         try {
             [System.IO.File]::WriteAllText($receiptTmp, ($receipt | ConvertTo-Json -Compress), $utf8NoBom)
-            if (Test-Path -LiteralPath $receiptPath) { [System.IO.File]::Replace($receiptTmp, $receiptPath, [NullString]::Value) }
+            if (Test-Path -LiteralPath $receiptPath) {
+                Invoke-MxAgileAtomicReplace -Source $receiptTmp -Target $receiptPath -Witness $replaceWitness -EvidencePath (Join-Path $attemptDirectory "$attemptId-receipt.jsonl")
+            }
             else { [System.IO.File]::Move($receiptTmp, $receiptPath) }
         } finally {
             if (Test-Path -LiteralPath $receiptTmp) { Remove-Item -LiteralPath $receiptTmp -Force }
         }
     }
     if (Test-Path -LiteralPath $targetPath) {
-        [System.IO.File]::Replace($tmpPath, $targetPath, [NullString]::Value)
+        Invoke-MxAgileAtomicReplace -Source $tmpPath -Target $targetPath -Witness $replaceWitness -EvidencePath (Join-Path $attemptDirectory "$attemptId-epoch.jsonl")
     } else {
         [System.IO.File]::Move($tmpPath, $targetPath)
     }
 } finally {
+    if ($publishLock) { $publishLock.Dispose() }
     if (Test-Path -LiteralPath $tmpPath) { Remove-Item -LiteralPath $tmpPath -Force }
 }
 

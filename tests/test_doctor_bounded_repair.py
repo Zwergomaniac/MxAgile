@@ -338,13 +338,15 @@ class BoundedRepairTests(GuardFixture):
         for source in (repo / 'scripts').glob('*.py'):
             shutil.copy2(source, tools / source.name)
         shutil.copy2(repo / 'scripts/run-event.schema.json', tools / 'run-event.schema.json')
-        shutil.copy2(repo / 'scripts/Write-MxAgileEpochCheckpoint.ps1', tools / 'Write-MxAgileEpochCheckpoint.ps1')
+        for name in ('Write-MxAgileEpochCheckpoint.ps1', 'MxAgileAtomicReplace.ps1'):
+            shutil.copy2(repo / 'scripts' / name, tools / name)
         shutil.copytree(CP, tools / 'control-plane', ignore=shutil.ignore_patterns('__pycache__', 'live'))
         from project_compatibility import contract_snapshot, reconcile_contract
         core = {'installed_at': '2020-01-01T00:00:00+00:00', 'commit': _git(self.root, 'rev-parse', 'HEAD'),
                 'artifact_contract': contract_snapshot(self.root),
                 'recovery_tools': {p.relative_to(tools).as_posix(): repair.sha(p.read_bytes()) for p in tools.rglob('*.py')}}
-        core['recovery_tools']['Write-MxAgileEpochCheckpoint.ps1'] = repair.sha((tools / 'Write-MxAgileEpochCheckpoint.ps1').read_bytes())
+        for name in ('Write-MxAgileEpochCheckpoint.ps1', 'MxAgileAtomicReplace.ps1'):
+            core['recovery_tools'][name] = repair.sha((tools / name).read_bytes())
         self.write('.mxagile/state/core-provenance.json', json.dumps(core))
         reconcile_contract(self.root, apply_safe=True)
         self.resync()
