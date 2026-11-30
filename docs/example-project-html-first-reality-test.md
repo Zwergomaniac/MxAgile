@@ -58,7 +58,7 @@ The Builder Artifact Report must be reviewed by the Main Agent for:
 - Blocking items and open Studio Pro tasks
 - Required integration verification
 
-Project Authority performs required Studio Pro model setup. Mendix remains authoritative for persistence, roles, access rules, transactions, and business logic. Verify those rules with Ceko and E2 using the same representative test data on both pages. Record the role, expected result, observed result, and evidence for each check.
+Project Authority performs required Studio Pro model setup. Mendix remains authoritative for persistence, roles, access rules, transactions, and business logic. Verify those rules with Reviewer and ExampleSupervisor using the same representative test data on both pages. Record the role, expected result, observed result, and evidence for each check.
 
 After integration, run the real local Mendix Runtime and verify both pages against REV-020. The canonical mode is `mockup_driven: full`: active reference, implementation, Runtime Evidence, scoped delta recheck, classification of all relevant deltas, parent workstream re-sync, then completion decision. `ACTIONABLE`, `UNKNOWN`, or `NOT_VERIFIED` keeps the parent active. `AUTHORITY_CONFLICT` is never PASS. HTML Preview is never Runtime Evidence.
 
@@ -76,8 +76,8 @@ Record observed values only; do not estimate missing measurements.
 | HTML/JS implementation edits | | |
 | Mendix model artifacts added or changed | | |
 | Runtime restarts | | |
-| Ceko verification | | |
-| E2 verification | | |
+| Reviewer verification | | |
+| ExampleSupervisor verification | | |
 | Security/access verification | | |
 | REV-020 parity by required dimension | | |
 | Open findings / authority conflicts | | |

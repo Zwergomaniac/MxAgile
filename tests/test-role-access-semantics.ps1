@@ -114,8 +114,8 @@ Assert-FileContains "Verification layers prevent a page grant from proving compl
 Write-Host ""
 Write-Host "PURITY: no real project role names in schema" -ForegroundColor Cyan
 
-Assert-FileNotContains "schema does not contain Example Project roles" $TcSchema "SITE_MANAGER|AppAdmin|CeKo|Eintragung"
-Assert-FileNotContains "schema does not contain Mercedes roles" $TcSchema "MB_|Mercedes"
+Assert-FileNotContains "schema does not contain consumer-specific roles" $TcSchema "ForbiddenSiteManagerFixture|ForbiddenAppAdminFixture|ForbiddenReviewerFixture|ForbiddenEntryFixture"
+Assert-FileNotContains "schema does not contain company-specific roles" $TcSchema "(?<![A-Za-z0-9_])(?!(?:AC|AI|CF|DB|DC|DO|DS|ID|IN|IS|JS|MF|MX|NF|NO|ON|OP|RE|TC|TO|UI|UX|WP|WT)_)[A-Z]{2}_[A-Za-z]|ForbiddenCompanyFixture"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # FIXTURE: access dimensions scenarios
@@ -134,7 +134,7 @@ Assert-True "fixture has PLATFORM_OWNED example" ($fixAccessContent -match "PLAT
 Assert-True "fixture: backward compatibility documented" ($fixAccessContent -match "backward_compatibility")
 Assert-True "fixture: organization neutrality documented" ($fixAccessContent -match "organization_neutrality")
 Assert-True "fixture uses generic ROLE-A not real project roles" ($fixAccessContent -match "ROLE-A")
-Assert-FileNotContains "fixture does not contain real project roles" $FixAccess "SITE_MANAGER|AppAdmin|CeKo|Company Layer"
+Assert-FileNotContains "fixture does not contain real project roles" $FixAccess "ForbiddenSiteManagerFixture|ForbiddenAppAdminFixture|ForbiddenReviewerFixture|ForbiddenCompanyLayerFixture"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # BACKWARD COMPATIBILITY: existing proof points valid without access_dimensions

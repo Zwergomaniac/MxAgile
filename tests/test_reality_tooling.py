@@ -577,7 +577,10 @@ class RealityToolingTests(unittest.TestCase):
         state.mkdir()
         (state / 'core-provenance.json').write_text(json.dumps({
             'artifact_contract': {'version': 'fixture'},
-            'recovery_tools': {'project_compatibility.py': hashlib.sha256(tool.read_bytes()).hexdigest()}
+            'recovery_tools': {
+                'project_compatibility.py': hashlib.sha256(tool.read_bytes()).hexdigest(),
+                'MxAgileAtomicReplace.ps1': hashlib.sha256((WRITER.parent / 'MxAgileAtomicReplace.ps1').read_bytes()).hexdigest()
+            }
         }), encoding='utf-8')
         for host in ('powershell', 'pwsh'):
             if not shutil.which(host):

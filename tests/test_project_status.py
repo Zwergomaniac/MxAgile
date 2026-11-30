@@ -598,7 +598,7 @@ class ProjectStatusTests(unittest.TestCase):
       self.assertTrue(any("proof_points" in item[0] and item[1] == "DECISION_REQUIRED" for item in issues))
 
     def test_evidence_schema_refs_resolve_locally_without_network(self) -> None:
-      manifest = {"manifest_id": "MFT-W01", "wave_id": "W01", "entries": [{"entry_id": "E1", "scenario_id": "SCN-1", "screen_id": "PAGE-1", "role": "CEKO", "data_state": "populated", "parity_result": "NOT_VERIFIED", "comparison_identity": {"status": "BOUND"}, "capture_groups": []}]}
+      manifest = {"manifest_id": "MFT-W01", "wave_id": "W01", "entries": [{"entry_id": "E1", "scenario_id": "SCN-1", "screen_id": "PAGE-1", "role": "REVIEWER", "data_state": "populated", "parity_result": "NOT_VERIFIED", "comparison_identity": {"status": "BOUND"}, "capture_groups": []}]}
       errors = project_compatibility.schema_errors("planning/evidence/manifests/W01-evidence-manifest.yaml", manifest)
       self.assertIn("required", errors)
 
@@ -1049,7 +1049,7 @@ class ProjectStatusTests(unittest.TestCase):
 
     def test_missing_provenance_needs_unique_canonical_review_authority(self) -> None:
       task = {"spec": "SPEC-001", "req": ["REQ-001"]}
-      manifest = {"manifest_id": "MFT-W01", "wave_id": "W01", "entries": [{"entry_id": "E1", "scenario_id": "SCN-1", "screen_id": "PAGE-1", "role": "CEKO", "data_state": "populated", "parity_result": "NOT_VERIFIED", "traceability": {"requirements": ["REQ-001"]}}]}
+      manifest = {"manifest_id": "MFT-W01", "wave_id": "W01", "entries": [{"entry_id": "E1", "scenario_id": "SCN-1", "screen_id": "PAGE-1", "role": "REVIEWER", "data_state": "populated", "parity_result": "NOT_VERIFIED", "traceability": {"requirements": ["REQ-001"]}}]}
       documents = {"planning/evidence/manifests/W01-evidence-manifest.yaml": manifest}
       self.assertEqual(project_compatibility.wave_review_authority(task, documents, {"W01", "W02"}), next(iter(documents)))
       documents["planning/evidence/manifests/W02-evidence-manifest.yaml"] = {**manifest, "wave_id": "W02"}

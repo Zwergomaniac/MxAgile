@@ -279,7 +279,7 @@ Completion-Level aus `mission-completion.md`/`mission-state.progress`:
 ```
 REQ-018  "…"                                          Delivery Assessment (rule v1)
   Implementation   ● 4/4 Tasks done              ← TASK-061, -062, -063, -070
-  Verification     ◐ 1/2 Proof Points mit PASS   ← TC-004/PP-01 PASS (SCN-CAP-SEED, 2026-11-02)
+  Verification     ◐ 1/2 Proof Points mit PASS   ← TC-004/PP-01 PASS (SCN-EXAMPLE-SEED, 2026-11-02)
                                                     TC-004/PP-02 keine Evidenz
   Freshness        ○ Evidenz-Commit unbekannt    ← Manifest ohne captured_at_commit (G-22)
   Blocker          — keine blockierenden Findings · Decisions: DEC-012 CONFIRMED
@@ -453,7 +453,7 @@ PAGE-ABTEILUNGSVERWALTUNG · Abteilungsverwaltung                 HTML-FIRST (Pa
 Mendix: CAP_Core.Department_Overview_HTML · Requirements: REQ-0xx, REQ-0yy · Wave: —
 ┌ ANSEHEN ───────────────────────────────────────────────────────────────────────────────────────┐
 │ [Reference REV-037 ↗]  [Design Preview ↗]  [HTML Source ↗]  [Runtime (zuletzt erfasst) ↗]       │
-│ [Page-Inventory ↗]     [Parity Report SCN-CAP-DEPARTMENTS-HTMLFIRST ↗]                          │
+│ [Page-Inventory ↗]     [Parity Report SCN-EXAMPLE-DEPARTMENTS-HTMLFIRST ↗]                          │
 └────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ PARITÄT ──────────────────────────────────────────────────────────────────────────────────────┐
 │ Reported PARTIAL (verified_at 2026-11-05) · Computed: NICHT PROJIZIERBAR                       │

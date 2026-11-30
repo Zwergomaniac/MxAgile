@@ -230,10 +230,10 @@ if (Test-Path $gmPath) {
 # ──────────────────────────────────────────────────────────────
 Write-Host "`n[5] No company-specific content"
 $banned = @(
-    'Mercedes', 'mercedes', 'Daimler', 'daimler',
-    'MBUI', 'MB_UI', 'MB_SSO', 'MBTech',
-    'Example Project', 'KidsCompass',
-    'mbrepo', 'mercedes-benz'
+    'ForbiddenCompanyFixture', 'forbiddencompanyfixture', 'ForbiddenSupplierFixture', 'forbiddensupplierfixture',
+    'ZXUI', 'ZX_UI', 'ZX_SSO', 'ZXTech',
+    'Example Project', 'ForbiddenConsumerFixture',
+    'forbiddenrepofixture', 'ForbiddenCompanyFixture-Group'
 )
 $testsDir = Join-Path $ProductRoot 'tests'
 $allProductFiles = Get-ChildItem $ProductRoot -Recurse -File |

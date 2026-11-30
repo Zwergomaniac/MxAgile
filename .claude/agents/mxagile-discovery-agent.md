@@ -119,12 +119,14 @@ Wenn eine Rolle fehlt oder nicht testbar ist → `ROLE_GAP` in die Story-Spec al
 offenen Punkt aufnehmen und als Coverage-Gap markieren.
 
 **Scoped Rollen brauchen repraesentative Scopes:**
-- AppAdmin: App-/Centerverwaltungsscope (Zugriff auf alle Center/Abteilungen)
-- E2, CeKo, CeKo Vertreter: Centerscope (repraesentativer Center erforderlich)
-- E3 Eintragung, E3 Eintragung Vertreter, E3 Ueberprüfung: Abteilungsscope
-- E4 Eintragung, E4 Ueberprüfung: Teamscope
+Die folgenden Rollenbezeichnungen sind synthetische Beispiele; konkrete Rollen
+und ihre Scopes werden aus dem jeweiligen Projektmodell abgeleitet.
+- ExampleAdministrator: App-/Centerverwaltungsscope (Zugriff auf alle Center/Abteilungen)
+- ExampleSupervisor, ExampleReviewer, ExampleReviewerDelegate: Centerscope (repraesentativer Center erforderlich)
+- ExampleDepartmentEditor, ExampleDepartmentEditorDelegate, ExampleDepartmentReviewer: Abteilungsscope
+- ExampleTeamEditor, ExampleTeamReviewer: Teamscope
 
-Eine fehlende E4-Testrepraesentation ist ein `ROLE_GAP`, kein Infrastruktur-GAP.
+Eine fehlende Testrepraesentation einer Teamrolle ist ein `ROLE_GAP`, kein Infrastruktur-GAP.
 
 ## Mocketeer Design Contract Intake (WP2 Extension)
 

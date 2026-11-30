@@ -401,8 +401,8 @@ foreach ($p in $gateProjections) {
 # [21] No company-specific content in new canonical files (Security)
 # ──────────────────────────────────────────────────────────────
 Write-Host "`n[21] No company-specific content in new canonical policy/schema/skill files"
-$banned = @('Mercedes', 'mercedes', 'Daimler', 'daimler', 'MBUI', 'MB_UI', 'MBTech',
-            'KidsCompass', 'mbrepo', 'mercedes-benz')
+$banned = @('ForbiddenCompanyFixture', 'forbiddencompanyfixture', 'ForbiddenSupplierFixture', 'forbiddensupplierfixture', 'ZXUI', 'ZX_UI', 'ZXTech',
+            'ForbiddenConsumerFixture', 'forbiddenrepofixture', 'ForbiddenCompanyFixture-Group')
 $newFiles = @(
     '.mxagile/schemas/decision.schema.json',
     '.mxagile/schemas/platform_boundaries.schema.json',

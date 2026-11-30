@@ -343,11 +343,11 @@ Write-Host "--- PURITY: No project-specific knowledge ---" -ForegroundColor Cyan
 Assert-FileNotContains "PUR1: backlog-sync: no Example Project reference" `
     $BacklogSync 'Example Project'
 
-Assert-FileNotContains "PUR2: backlog-sync: no KidsCompass reference" `
-    $BacklogSync 'KidsCompass'
+Assert-FileNotContains "PUR2: backlog-sync: no ForbiddenConsumerFixture reference" `
+    $BacklogSync 'ForbiddenConsumerFixture'
 
-Assert-FileNotContains "PUR3: backlog-sync: no Mercedes reference" `
-    $BacklogSync '(?i)mercedes'
+Assert-FileNotContains "PUR3: backlog-sync: no ForbiddenCompanyFixture reference" `
+    $BacklogSync '(?i)forbiddencompanyfixture'
 
 Assert-FileNotContains "PUR4: glossary: no Example Project reference" `
     $GlossaryYaml 'Example Project'

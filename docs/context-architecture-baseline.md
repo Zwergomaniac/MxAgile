@@ -186,9 +186,9 @@ API duration: 2h 50m 44s. Wall duration: 21h 30m 54s. Usage report delta: +1,213
 ### Verified workpackage result
 
 - REV-020 became `ACTIVE_TARGET`; REV-014 was deactivated.
-- Regionen screen was reachable for AppAdmin; Name / Code / Status columns and AppAdmin read-only state were verified.
-- CAP_Ceko and E2 role parity remained blocked by missing fixtures.
-- Screenshot was bound to REV-020 / Regionen / AppAdmin.
+- Regionen screen was reachable for ExampleAdministrator; Name / Code / Status columns and ExampleAdministrator read-only state were verified.
+- ExampleReviewer and ExampleSupervisor role parity remained blocked by missing fixtures.
+- Screenshot was bound to REV-020 / Regionen / ExampleAdministrator.
 - `SCN-REGIONS.yaml` records `overall_result: PARTIAL`; Findings and Change-Set were updated.
 - Commit description records 7 files, +5,984 / -5 lines. Work was real and produced a committed artifact, but not a fully verified role campaign.
 
@@ -241,7 +241,7 @@ The existing baseline already identifies overlapping verification authorities (`
 
 Across several real Example Project verification runs, agents reportedly reconstructed technical execution paths from mxcli capabilities/help, repository scripts, and Playwright helpers even when MxAgile mission/runtime/verification contracts or a resolved recipe were already available. The reported examples are:
 
-- **Runtime:** PostgreSQL, credentials, MB_SSO, and AfterStartup were investigated despite a known local HSQLDB recipe with the default database identity.
+- **Runtime:** PostgreSQL, credentials, EX_SSO, and AfterStartup were investigated despite a known local HSQLDB recipe with the default database identity.
 - **Role parity:** separate demo-user credentials were investigated despite an authorized Mendix Demo User Switcher route after MBAdmin login.
 - **Fixture/Regions parity:** agents repeated model queries for seed/demo microflows, bootstrap-script reads, Playwright helper inspection, and individual `mx_login` / `mx_wait` helper inspection instead of consuming resolved verification/fixture routes.
 - An initial mxcli model query reportedly failed to parse and was not needed for the mission's execution path.
@@ -449,13 +449,13 @@ Provider-reported usage and deduplicated JSONL `message.usage` sums do not recon
 
 - Startup instructions are present by the Claude harness contract, but the transcript does not record an `InstructionsLoaded` event for every file. Session-start automatic instruction content is reconstructed from the committed `CLAUDE.md`/`AGENT.md` and official Claude load rules, not from a per-request byte trace.
 - One explicit `Read` of `external-change-reconciliation.md` returned 1,806 bytes. Bash read/search commands naming `external-change-reconciliation.md`, `local-runtime-profile.md`, `ui-parity.md`, and `update-contract.md` returned 7,499; 1,960; 3,266; and 15,807 bytes respectively. `update-contract.md` also had one Context Mode file-route return of 2,954 bytes. These may be excerpts; do not claim each was a full-body load.
-- `development-runtime.md`, `credential-discovery.md`, `runtime-strategy.md`, and `runtime-startup-recovery.md` are not shown as direct file-read paths in the saved tool log. User-provided Reality Evidence names the PostgreSQL/MB_SSO branch; exact policy-read order and the full credentials question exchange are `NOT_OBSERVABLE`.
+- `development-runtime.md`, `credential-discovery.md`, `runtime-strategy.md`, and `runtime-startup-recovery.md` are not shown as direct file-read paths in the saved tool log. User-provided Reality Evidence names the PostgreSQL/EX_SSO branch; exact policy-read order and the full credentials question exchange are `NOT_OBSERVABLE`.
 - Local Copilot store has no matching Example Project commit/recipe turn and no token/cache event table. The Claude log is the only direct benchmark session source located.
 - The Claude log contains the user's campaign/commit marker and one child metadata record without `finished: true`; parent result is non-error. Completion for that child metadata is `NOT_OBSERVABLE`, not presumed failed.
 
 ### User-visible value and normalization
 
-One committed workpackage reached a partial verification outcome: target/revision updated; structure/content and AppAdmin read-only verified; CAP_Ceko and E2 remain fixture-blocked. The provider cost covers the whole manual-model-switching session and additional integrated framework/project work. Therefore:
+One committed workpackage reached a partial verification outcome: target/revision updated; structure/content and ExampleAdministrator read-only verified; ExampleReviewer and ExampleSupervisor remain fixture-blocked. The provider cost covers the whole manual-model-switching session and additional integrated framework/project work. Therefore:
 
 - `cost per completed workpackage`: not comparable enough to calculate.
 - `cost per successfully verified dimension`: not attributable to a complete billing denominator.

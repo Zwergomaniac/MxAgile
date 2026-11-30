@@ -1,14 +1,14 @@
-# CAPTRACK Reality: begrenzter Delta-Hardening-Pass
+# anonymized consumer Reality: begrenzter Delta-Hardening-Pass
 
 Stand: 2026-11-15. Ausgangs-HEAD: `371f9d6`; Core-Hardening: `d1d5b6e`.
 Kein erneuter Sweep der 80 Findings. Der bestehende Bericht bleibt historisch unverändert.
-CAPTRACK wurde nicht geändert, kein Runtime-Start, Benutzerwechsel oder Modellwrite ausgeführt.
+anonymized consumer wurde nicht geändert, kein Runtime-Start, Benutzerwechsel oder Modellwrite ausgeführt.
 Die vom Nutzer gelieferte Pilotbeschreibung ist Reality-Evidence, keine neue Live-Verifikation.
 Fremde Änderungen an `.gitignore` und `.vscode/mcp.json` sind ausdrücklich nicht Teil des Scopes.
 
 ## Status und Grenzen
 
-FIXED bezeichnet hier den begrenzten Frameworkvertrag mit Regression, nicht einen CAPTRACK-App-PASS.
+FIXED bezeichnet hier den begrenzten Frameworkvertrag mit Regression, nicht einen anonymized consumer-App-PASS.
 PARTIAL trennt abgesicherte Caller-Verträge von nicht verifizierten externen Implementierungen.
 HISTORICAL_ONLY bedeutet, dass die alte Abwesenheitsbehauptung nicht als aktueller Defekt fortgeführt wird.
 

@@ -24,7 +24,7 @@ def fixture(root):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('''<!doctype html><html><meta charset="utf-8"><title>Review queue fixture</title>
             <style>body{margin:0;font:16px Georgia;background:#edf2ef;color:#18392d}header{padding:24px;background:#18392d;color:white}main{padding:28px}table{width:100%;border-collapse:collapse;background:white}td,th{padding:18px;text-align:left;border-bottom:1px solid #d5dfd9}.role{float:right;color:#c1eed3}h1{font-size:28px}small{color:#587667}</style>
-            <header>REVIEW WORKSPACE <span class="role">CEKO</span></header><main><h1>Review queue</h1><p>October 2026 <small> / Synthetic framework evidence</small></p>
+            <header>REVIEW WORKSPACE <span class="role">REVIEWER</span></header><main><h1>Review queue</h1><p>October 2026 <small> / Synthetic framework evidence</small></p>
             <table><thead><tr><th>Request</th><th>Owner</th><th>State</th></tr></thead><tbody><tr><td>REQ-001</td><td>Planning</td><td>In review</td></tr><tr><td>REQ-002</td><td>Delivery</td><td>Ready</td></tr></tbody></table></main></html>''', encoding='utf-8')
     fingerprint = 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
     (path.parent / 'revision.yaml').write_text(project_compatibility.yaml.safe_dump({
@@ -34,12 +34,12 @@ def fixture(root):
         'change_classification': 'material', 'impact_scope': 'full'}), encoding='utf-8')
     identity = {'status': 'BOUND', 'active_target': 'Board', 'canonical_mockup_path': reference,
                 'revision': 'REV-001', 'fingerprint': fingerprint, 'target_page': 'PAGE-1',
-                'roles': ['CEKO', 'E2'], 'states': ['populated'], 'app_revision': 'app-1', 'model_revision': 'model-1'}
-    entry = {'entry_id': 'EVD-1', 'scenario_id': 'SCN-1', 'screen_id': 'PAGE-1', 'role': 'CEKO',
+                'roles': ['REVIEWER', 'SUPERVISOR'], 'states': ['populated'], 'app_revision': 'app-1', 'model_revision': 'model-1'}
+    entry = {'entry_id': 'EVD-1', 'scenario_id': 'SCN-1', 'screen_id': 'PAGE-1', 'role': 'REVIEWER',
              'data_state': 'populated', 'parity_result': 'NOT_VERIFIED', 'comparison_identity': identity,
              'parity_report_path': 'planning/parity/PAGE-1.yaml', 'capture_groups': [], 'target_evidence': [], 'actual_evidence': []}
-    for side, role in (('mockup', 'CEKO'), ('application', 'CEKO'), ('application', 'E2')):
-        capture_id = f'CAP-{side}-{role}'
+    for side, role in (('mockup', 'REVIEWER'), ('application', 'REVIEWER'), ('application', 'SUPERVISOR')):
+        capture_id = f'EXAMPLE-{side}-{role}'
         image = f'planning/evidence/screenshots/{capture_id}.png'
         image_path = root / image
         image_path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,11 +93,11 @@ class GalleryTests(unittest.TestCase):
     def project(self):
         return build_project_status.visual_evidence_projection(self.root, [self.manifest], ['planning/evidence/manifests/W01-evidence-manifest.yaml'], [self.target], {}, [])
 
-    def test_mock_ceko_e2_are_bound_and_sanitized(self):
+    def test_mock_reviewer_supervisor_are_bound_and_sanitized(self):
         gallery = self.project()
         self.assertEqual(len(gallery), 1)
         self.assertFalse(gallery[0]['historical'])
-        self.assertEqual({capture['role'] for capture in gallery[0]['captures']}, {'CEKO', 'E2'})
+        self.assertEqual({capture['role'] for capture in gallery[0]['captures']}, {'REVIEWER', 'SUPERVISOR'})
         self.assertEqual(len(gallery[0]['captures']), 3)
         self.assertNotIn('SECRET', json.dumps(gallery))
         self.assertEqual(gallery[0]['parity_result'], 'NOT_VERIFIED')
@@ -117,7 +117,7 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(len(gallery[0]['captures']), 2)
         self.assertIsNone(serve_project_board.resolve_capture_file(self.root, {'verification': {'gallery': gallery}}, '.env.mendix'))
         self.assertIsNone(serve_project_board.resolve_capture_file(self.root, {'verification': {'gallery': gallery}}, '../planning/evidence/screenshots/any.png'))
-        self.assertIsNone(serve_project_board.resolve_capture_file(self.root, {'verification': {'gallery': gallery}}, 'planning/evidence/screenshots/CAP-mockup-CEKO.png'))
+        self.assertIsNone(serve_project_board.resolve_capture_file(self.root, {'verification': {'gallery': gallery}}, 'planning/evidence/screenshots/EXAMPLE-mockup-REVIEWER.png'))
 
     def test_historical_target_is_not_current_pass(self):
         self.target['revision_id'] = 'REV-002'
@@ -203,7 +203,7 @@ class GalleryTests(unittest.TestCase):
                 base = f'http://127.0.0.1:{server.server_port}'
                 with urllib.request.urlopen(base + '/capture/' + gallery[0]['captures'][0]['screenshot_path']) as response:
                     self.assertEqual(response.headers['Content-Type'], 'image/png')
-                for path in ('.env.mendix', '../.git/index', 'planning/evidence/snapshots/CAP-mockup-CEKO.yaml', 'planning/evidence/screenshots/unbound.png'):
+                for path in ('.env.mendix', '../.git/index', 'planning/evidence/snapshots/EXAMPLE-mockup-REVIEWER.yaml', 'planning/evidence/screenshots/unbound.png'):
                     with self.assertRaises(urllib.error.HTTPError) as failure:
                         urllib.request.urlopen(base + '/capture/' + path)
                     self.assertEqual(failure.exception.code, 404)

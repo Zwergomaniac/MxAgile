@@ -291,7 +291,7 @@ complete a gate, or authorize a later mutation by itself.
   absent.
 - Verdict schema rejects extra fields, invalid enums, missing provenance, and malformed evidence
   fingerprints.
-- No changes to the SAK tree, CapTrack/consumer projects, generated projections, remote branches,
+- No changes to the SAK tree, anonymized consumer/consumer projects, generated projections, remote branches,
   merge/deploy behavior, or existing lifecycle state stores.
 - Unit/contract checks do not claim host-level enforcement. Live adapter verification is a later
   integration gate.
@@ -634,7 +634,7 @@ block); allow after valid delivery context `OBSERVED`.
 
 Consequence: no separate Concord adapter is needed; Concord tools reach the same Claude hook and the
 same guard. Not proven live: a mutation inside the running Studio-Pro session, because the open
-project (CapTrack) has no control-plane registration (Doctor: `HOST_REGISTRATION_MISSING`) and must
+project (anonymized consumer) has no control-plane registration (Doctor: `HOST_REGISTRATION_MISSING`) and must
 not be modified for a test. Status: `CONCORD_LIVE_HOOK = NOT_VERIFIED`, integration gap precisely
 known (registration via the update path; then the live script's negative/positive cases apply).
 

@@ -472,8 +472,8 @@ Assert ($mhContent -match 'gates remain authoritative|not bypass.*gate|does NOT 
 # [20] No company-specific content in WP2/WP3 files
 # ──────────────────────────────────────────────────────────────
 Write-Host "`n[20] No company-specific content in WP2/WP3 files"
-$banned = @('Mercedes', 'mercedes', 'Daimler', 'daimler', 'MBUI', 'MB_UI', 'MB_SSO', 'MBTech',
-            'Example Project', 'KidsCompass', 'mbrepo', 'mercedes-benz')
+$banned = @('ForbiddenCompanyFixture', 'forbiddencompanyfixture', 'ForbiddenSupplierFixture', 'forbiddensupplierfixture', 'ZXUI', 'ZX_UI', 'ZX_SSO', 'ZXTech',
+            'Example Project', 'ForbiddenConsumerFixture', 'forbiddenrepofixture', 'ForbiddenCompanyFixture-Group')
 $wp2Files = @(
     '.mxagile/schemas/test-contract.schema.json',
     '.mxagile/schemas/verification-plan.schema.json',
