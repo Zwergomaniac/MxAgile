@@ -138,7 +138,7 @@ import debris, redundant records without independent business identity, temporar
 artifacts with no required traceability. It is not the normal lifecycle for old Requirements
 and is not authorized by Resolve.
 
-The current CAPTRACK decision remains **REQ-001 superseded by REQ-068**. This follow-up neither
+The current anonymized consumer decision remains **REQ-001 superseded by REQ-068**. This follow-up neither
 reclassifies it as obsolete nor authorizes any consumer mutation.
 
 ## Spec (`specs/SPEC-NNN.yml`)

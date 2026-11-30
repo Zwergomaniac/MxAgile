@@ -6,13 +6,13 @@ Ausgangscommit: `8ac37a7ac74476c417d0f562ccaf6444f5c8bfa0`.
 ## Auftrag und Grenzen
 
 Dieser Sweep setzt bestätigte Frameworklücken um; ein Handoff gilt nicht als Umsetzung.
-Inventar: 52 Einträge des Originalauftrags A1–O und 28 source-qualified CAP-FW-Aliasse.
+Inventar: 52 Einträge des Originalauftrags A1–O und 28 source-qualified Consumer-FW-Aliasse.
 Die acht Admin_CenterYear-Ergänzungen gehören zu denselben Findings, nicht zu einer neuen Architektur.
 Die Aliasse sind keine 28 zusätzlichen unabhängigen Defekte.
 Konsolidierte 80 Source-Einträge: **58 FIXED, 10 PARTIAL, 4 NOT_OBSERVABLE, 8 PARKED**.
 Die acht Pilot-Ergänzungen werden zugeordnet, nicht zusätzlich als Dubletten gezählt.
 
-CAPTRACK blieb read-only. Es wurden dort weder Modell, Runtime-State, Benutzerkontext, Jahre,
+anonymized consumer blieb read-only. Es wurden dort weder Modell, Runtime-State, Benutzerkontext, Jahre,
 Rollen, Pages noch Planungsartefakte geändert. Die Anwendung selbst wurde durch diesen Sweep
 nicht repariert und nicht erneut interaktiv bedient. Fremde Änderungen an `.gitignore` und
 `.vscode/mcp.json` gehören nicht zum Paket. Kein Push und kein Full Release Gate.
@@ -20,7 +20,7 @@ nicht repariert und nicht erneut interaktiv bedient. Fremde Änderungen an `.git
 **Statusdefinitionen:**
 
 - **FIXED:** der bezeichnete Frameworkvertrag beziehungsweise reproduzierte Core-Defekt ist
-  durch Code/Policy und passende Regression abgesichert. Kein impliziter CAPTRACK-App-PASS.
+  durch Code/Policy und passende Regression abgesichert. Kein impliziter anonymized consumer-App-PASS.
 - **PARTIAL:** Core-Vertrag abgesichert, aber die konkrete externe Host-/Provider-Ausführung
   ist nicht bewiesen. Fehlende Live-Evidence ist ausdrücklich kein PASS.
 - **NOT_OBSERVABLE:** historische Ursache, verlorene Source-Evidence oder aktuelle Ausführung
@@ -165,7 +165,7 @@ Evidence-Kürzel (konkrete Testdateien unterhalb verlinkt):
 | F4 | PARTIAL | Sync-Barrier-/Merge-Vertrag abgesichert; kein echter cross-tool Sync/MPR-Write im readonly Pilot |
 | F5 | PARTIAL | Lossless-Write-/Fidelity-Vertrag; reale Concord-Serialisierung nicht roundtrip-verifiziert |
 | F6 | FIXED | Capability-first Routing, missing Probe kein declared PASS; TO/PH |
-| G1 | FIXED | Generische Nanoflow-Rollen-Invariante; TO; kein neuer CAP-Model-PASS |
+| G1 | FIXED | Generische Nanoflow-Rollen-Invariante; TO; kein neuer Consumer-Model-PASS |
 | G2 | FIXED | Replacement/Backup-Exclusion, Rollen und Navigation; TO |
 | G3 | FIXED | Exakte generierte JS-Identifier, nicht Display Names; TO |
 | G4 | FIXED | HTML-Bridge-Ressourcen nur materialisiert/explicit geladen; TO |
@@ -195,42 +195,42 @@ Evidence-Kürzel (konkrete Testdateien unterhalb verlinkt):
 | N | FIXED | Scope-aware angemessene Dev-/Impact-Auswahl, unmapped fail-closed; IM |
 | O | PARKED | Capability-aware Delivery Planning ist Research; keine belastbare taktische Operations-/Fidelity-/Cost-Matrix |
 
-## Historischer CAP-Crosswalk und Dubletten
+## Historischer Consumer-Crosswalk und Dubletten
 
-Quelle: readonly CAPTRACK `.mxagile/state/framework-findings.md`; Zeilen beziehen sich auf den
+Quelle: readonly anonymized consumer `.mxagile/state/framework-findings.md`; Zeilen beziehen sich auf den
 inspizierten Source-Snapshot. FIXED schließt die genannte Core-Regression, nicht offene fachliche
 Datenkorrekturen des Consumerprojekts.
 
 | Alias | Source-Zeile | Status | Zusammenführung / konkrete Grenze |
 |---|---:|---|---|
-| CAP-FW-001 | 11 | FIXED | F1/J: UTF8/PS5 früher Guard; echte PS5-Fixtures |
-| CAP-FW-002 | 38 | NOT_OBSERVABLE | F6: historisches mxcli v0.24/migrate-contract; aktuelle Operation nicht ausgeführt |
-| CAP-FW-003 | 62 | PARKED | H1: fehlende deklarierte DC-Rollenintention; kein belegter Core-Defekt, keine Rollen erfinden |
-| CAP-FW-004 | 82 | FIXED | C/D: kanonische Reader grenzen Story-MD aus; physische Projektmigration separat |
-| CAP-FW-005 | 104 | PARKED | D/E: HTML-abgeleitete States ohne vollständige Source-Deklaration; keine automatische AC-Erfindung |
-| CAP-FW-006 | 123 | NOT_OBSERVABLE | G5: historische expand/collapse Runtime-Evidence; kein neuer interaktiver CAP-Test |
-| CAP-FW-007 | 139 | FIXED | E1/E4: shared path kein Binding; namespaces/Source-Counter getrennt; LC |
-| CAP-FW-008 | 158 | NOT_OBSERVABLE | D1/E: historische Rev6–8 HTML/Hashes fehlen; Snapshot-Creator rekonstruiert sie nicht |
-| CAP-FW-009 | 180 | FIXED | D3/E2: Source-/Canonical-Namespace getrennt, exact identity statt Nummerngleichheit |
-| CAP-FW-010 | 209 | FIXED | D3/E2: ID-Collision kein semantischer Mapping-PASS |
-| CAP-FW-011 | 227 | FIXED | C/K: typed inspect projections; fehlende Expectation bleibt fehlend |
-| CAP-FW-012 | 259 | PARKED | Discovery-Legacy-Payload ohne Wave: keine lossless scenarios→entries Zuordnung belegbar |
-| CAP-FW-013 | 289 | PARKED | Fremde process-state Authorities: erkannt/bewahrt, fachlicher Owner-Split nicht deklariert |
-| CAP-FW-014 | 326 | PARKED | Impact-Analyse nicht als TC lesen ist korrigiert; eigene neue Artifact-Authority nicht belegt |
-| CAP-FW-015 | 363 | PARKED | Interaction nicht als Page lesen ist korrigiert; eigene Metadata-Authority nicht erfunden |
-| CAP-FW-016 | 380 | FIXED | K2: kompakte Overview/Source-Tooltip-Projektion; Board-Evidence |
-| CAP-FW-017 | 397 | FIXED | K2/N: request-window Cache und bounded Contract-Lookup; Backend-Regressionsprobe, kein CAP-UX-Latenz-PASS |
-| CAP-FW-018 | 418 | FIXED | K2: NOT_LOADED vs MISSING, HTTP-/Board-Evidence |
-| CAP-FW-019 | 435 | FIXED | E/K: Ledger oder Diagnostic sichtbar, shared path nicht gebunden |
-| CAP-FW-020 | 454 | FIXED | E/N: Builder/Resolver/Graph gleiche Fingerprints; Builder installiert |
-| CAP-FW-021 | 490 | PARKED | Projekt-owned Page-Mapping; keine readonly Consumerkorrektur und kein bestätigter Core-Defekt |
-| CAP-FW-022 | 497 | FIXED | J3/J4/J5: Update-Generationen/Attempts/Results getrennt |
-| CAP-FW-023 | 519 | FIXED | A1/A2: Prevalidation/Bounded Repair statt invalid-write Selflock |
-| CAP-FW-024 | 540 | FIXED | F1: keine leeren native args, malformed Preflight-JSON blockiert |
-| CAP-FW-025 | 550 | FIXED | I1: Routing Input/Enums/Typen/IDs/Identity-Schema konsistent |
-| CAP-FW-026 | 560 | PARTIAL | F2: externer Concord Progress-Handler im Host nicht ausgeführt |
-| CAP-FW-027 | 566 | PARTIAL | F3: Node-Playwright Pilot funktioniert historisch, SP-MCP browser_* aktuell nicht entdeckt |
-| CAP-FW-028 | 571 | FIXED | B/I: fresh validated Handoff vor Spawn, kein name-only Allow; Live-Host-Grenze siehe I2/I3 |
+| Consumer-FW-001 | 11 | FIXED | F1/J: UTF8/PS5 früher Guard; echte PS5-Fixtures |
+| Consumer-FW-002 | 38 | NOT_OBSERVABLE | F6: historisches mxcli v0.24/migrate-contract; aktuelle Operation nicht ausgeführt |
+| Consumer-FW-003 | 62 | PARKED | H1: fehlende deklarierte DC-Rollenintention; kein belegter Core-Defekt, keine Rollen erfinden |
+| Consumer-FW-004 | 82 | FIXED | C/D: kanonische Reader grenzen Story-MD aus; physische Projektmigration separat |
+| Consumer-FW-005 | 104 | PARKED | D/E: HTML-abgeleitete States ohne vollständige Source-Deklaration; keine automatische AC-Erfindung |
+| Consumer-FW-006 | 123 | NOT_OBSERVABLE | G5: historische expand/collapse Runtime-Evidence; kein neuer interaktiver Consumer-Test |
+| Consumer-FW-007 | 139 | FIXED | E1/E4: shared path kein Binding; namespaces/Source-Counter getrennt; LC |
+| Consumer-FW-008 | 158 | NOT_OBSERVABLE | D1/E: historische Rev6–8 HTML/Hashes fehlen; Snapshot-Creator rekonstruiert sie nicht |
+| Consumer-FW-009 | 180 | FIXED | D3/E2: Source-/Canonical-Namespace getrennt, exact identity statt Nummerngleichheit |
+| Consumer-FW-010 | 209 | FIXED | D3/E2: ID-Collision kein semantischer Mapping-PASS |
+| Consumer-FW-011 | 227 | FIXED | C/K: typed inspect projections; fehlende Expectation bleibt fehlend |
+| Consumer-FW-012 | 259 | PARKED | Discovery-Legacy-Payload ohne Wave: keine lossless scenarios→entries Zuordnung belegbar |
+| Consumer-FW-013 | 289 | PARKED | Fremde process-state Authorities: erkannt/bewahrt, fachlicher Owner-Split nicht deklariert |
+| Consumer-FW-014 | 326 | PARKED | Impact-Analyse nicht als TC lesen ist korrigiert; eigene neue Artifact-Authority nicht belegt |
+| Consumer-FW-015 | 363 | PARKED | Interaction nicht als Page lesen ist korrigiert; eigene Metadata-Authority nicht erfunden |
+| Consumer-FW-016 | 380 | FIXED | K2: kompakte Overview/Source-Tooltip-Projektion; Board-Evidence |
+| Consumer-FW-017 | 397 | FIXED | K2/N: request-window Cache und bounded Contract-Lookup; Backend-Regressionsprobe, kein Consumer-UX-Latenz-PASS |
+| Consumer-FW-018 | 418 | FIXED | K2: NOT_LOADED vs MISSING, HTTP-/Board-Evidence |
+| Consumer-FW-019 | 435 | FIXED | E/K: Ledger oder Diagnostic sichtbar, shared path nicht gebunden |
+| Consumer-FW-020 | 454 | FIXED | E/N: Builder/Resolver/Graph gleiche Fingerprints; Builder installiert |
+| Consumer-FW-021 | 490 | PARKED | Projekt-owned Page-Mapping; keine readonly Consumerkorrektur und kein bestätigter Core-Defekt |
+| Consumer-FW-022 | 497 | FIXED | J3/J4/J5: Update-Generationen/Attempts/Results getrennt |
+| Consumer-FW-023 | 519 | FIXED | A1/A2: Prevalidation/Bounded Repair statt invalid-write Selflock |
+| Consumer-FW-024 | 540 | FIXED | F1: keine leeren native args, malformed Preflight-JSON blockiert |
+| Consumer-FW-025 | 550 | FIXED | I1: Routing Input/Enums/Typen/IDs/Identity-Schema konsistent |
+| Consumer-FW-026 | 560 | PARTIAL | F2: externer Concord Progress-Handler im Host nicht ausgeführt |
+| Consumer-FW-027 | 566 | PARTIAL | F3: Node-Playwright Pilot funktioniert historisch, SP-MCP browser_* aktuell nicht entdeckt |
+| Consumer-FW-028 | 571 | FIXED | B/I: fresh validated Handoff vor Spawn, kein name-only Allow; Live-Host-Grenze siehe I2/I3 |
 
 ## Die acht Admin_CenterYear-Ergänzungen
 
@@ -477,6 +477,6 @@ Letzte Development/Fast-Prüfung des persistierten Gesamt-Scopes: PASS / 2.66s,
 Mapping 58 Dateien / 55 Suites / unmapped=0.
 Letzte Dokumentationsprüfung: 63 PASS / 0 FAIL. Gezielte finale Codeprüfung: 51 PASS / 67.004s.
 Gesamter Impact-Lauf bleibt **INCOMPLETE**: Baseline-Upgrade wegen Host-Speicher nicht vollständig
-beendet. Keine Behauptung eines Full Regression-, Full Release- oder CAPTRACK-App-PASS.
+beendet. Keine Behauptung eines Full Regression-, Full Release- oder anonymized consumer-App-PASS.
 Die benötigte Ergänzung ist ein gezielter Baseline-Upgrade-Lauf auf einem Host mit ausreichendem
 Commit-Speicher, kein neuer Framework-Architekturstrang und kein Full Release Gate.

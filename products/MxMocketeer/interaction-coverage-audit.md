@@ -4,7 +4,7 @@
 
 **FINDINGS — REV37 contract and runtime-source inspected read-only on 2026-11-12.**
 Source supplied by the user:
-`D:\MTC\Mendix\Projekte\CapTrack\CapTrack-devrick\input-resources\ui-ux\20261104_fte-plannung_rev37_functional-gaps-closed.html`.
+`<consumer-project>\input-resources\ui-ux\<supplied-revision.html>` (local project path anonymized).
 Size: 567,868 bytes, 5,579 lines. SHA-256:
 `515409263B6FD3B8417AD4C413FE47693B14FCB26866756E2E37A4FBA52C2F67`.
 No input file was changed, copied into the framework, or executed. Older revisions

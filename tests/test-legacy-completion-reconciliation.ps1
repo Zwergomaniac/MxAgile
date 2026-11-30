@@ -412,11 +412,11 @@ Write-Host "--- PURITY: No project-specific knowledge ---" -ForegroundColor Cyan
 Assert-FileNotContains "PUR1: legacy policy: no Example Project reference" `
     $LegacyPolicy 'Example Project'
 
-Assert-FileNotContains "PUR2: legacy policy: no KidsCompass reference" `
-    $LegacyPolicy 'KidsCompass'
+Assert-FileNotContains "PUR2: legacy policy: no ForbiddenConsumerFixture reference" `
+    $LegacyPolicy 'ForbiddenConsumerFixture'
 
-Assert-FileNotContains "PUR3: legacy policy: no Mercedes reference" `
-    $LegacyPolicy '(?i)mercedes'
+Assert-FileNotContains "PUR3: legacy policy: no ForbiddenCompanyFixture reference" `
+    $LegacyPolicy '(?i)forbiddencompanyfixture'
 
 Assert-FileNotContains "PUR4: legacy policy: no REQ-NNN from real projects" `
     $LegacyPolicy '(?i)(REQ-084|REQ-014|REQ-017)'

@@ -34,14 +34,14 @@ def make_runner(overrides: dict | None = None, fail: set[str] | None = None):
             {"Property": "GuestAccess", "Value": "true"}, {"Property": "GuestUserRole", "Value": "Guest"},
             {"Property": "AdminUser", "Value": "MxAdmin"}],
         "SHOW USER ROLES": [
-            {"Name": "CEKO", "Check Security": "Yes"}, {"Name": "E3_Aendern", "Check Security": "Yes"},
+            {"Name": "REVIEWER", "Check Security": "Yes"}, {"Name": "E3_Aendern", "Check Security": "Yes"},
             {"Name": "Guest", "Check Security": "Yes"}],
-        "DESCRIBE USER ROLE CEKO": {"mdl": "create user role CEKO (Core.CEKO, System.User);\n/"},
+        "DESCRIBE USER ROLE REVIEWER": {"mdl": "create user role REVIEWER (Core.REVIEWER, System.User);\n/"},
         "DESCRIBE USER ROLE E3_Aendern": {"mdl": "create user role E3_Aendern (Core.E3_Aendern, System.User) manage all roles;\n/"},
         "DESCRIBE USER ROLE Guest": {"mdl": "create user role Guest (Core.Guest);\n/"},
-        "SHOW MODULE ROLES": [{"Qualified Name": q} for q in ("Core.E3_Aendern", "Core.CEKO", "Core.Guest", "System.User")],
+        "SHOW MODULE ROLES": [{"Qualified Name": q} for q in ("Core.E3_Aendern", "Core.REVIEWER", "Core.Guest", "System.User")],
         "SHOW SECURITY MATRIX": [
-            {"ObjectType": "Page", "QualifiedName": "Core.Regions_Overview", "Rights": "X", "Roles": "Core.CEKO, Core.E3_Aendern"},
+            {"ObjectType": "Page", "QualifiedName": "Core.Regions_Overview", "Rights": "X", "Roles": "Core.REVIEWER, Core.E3_Aendern"},
             {"ObjectType": "Page", "QualifiedName": "Core.Region_Edit", "Rights": "X", "Roles": "Core.E3_Aendern"},
             {"ObjectType": "Microflow", "QualifiedName": "Core.ACT_Region_Save", "Rights": "X", "Roles": "Core.E3_Aendern"},
             {"ObjectType": "Entity", "QualifiedName": "Core.Region", "Rights": "CRWD", "Roles": "ignored"}],
@@ -52,7 +52,7 @@ def make_runner(overrides: dict | None = None, fail: set[str] | None = None):
         "SHOW ACCESS ON Core.Region": [
             {"Roles": "Core.E3_Aendern", "Rights": "create, read, write", "DefaultMemberAccess": "ReadOnly",
              "MemberAccess": "Core.Region.Name:ReadWrite, Core.Region.Status:ReadWrite, Core.Region.Country:ReadOnly", "XPath": ""},
-            {"Roles": "Core.CEKO", "Rights": "read", "DefaultMemberAccess": "None",
+            {"Roles": "Core.REVIEWER", "Rights": "read", "DefaultMemberAccess": "None",
              "MemberAccess": "Core.Region.Name:ReadOnly, Core.Region.Status:ReadOnly, System.FileDocument.Name:ReadOnly, Core.Region.Country:None",
              "XPath": "[Organization = '[%CurrentUser%]/Organization']"}],
     }
@@ -63,7 +63,7 @@ def make_runner(overrides: dict | None = None, fail: set[str] | None = None):
             name = args[args.index("--object") + 1]
             if "bson" in (fail or set()):
                 raise sp.ExtractionError("bson failed")
-            roles = {"Core.NAN_Region_Validate": ["Core.E3_Aendern", "Core.CEKO"]}[name]
+            roles = {"Core.NAN_Region_Validate": ["Core.E3_Aendern", "Core.REVIEWER"]}[name]
             return "WARNING: banner\n" + json.dumps([{"Key": "$Type", "Value": "Microflows$Nanoflow"},
                                                      {"Key": "AllowedModuleRoles", "Value": [1, *roles]}])
         statement = args[1]
@@ -87,25 +87,25 @@ class SchemaAndStructure(unittest.TestCase):
 
     def test_user_vs_module_roles_not_collapsed(self):
         roles = build()["roles"]
-        self.assertEqual(roles["user_roles"]["CEKO"]["module_roles"], ["Core.CEKO", "System.User"])
+        self.assertEqual(roles["user_roles"]["REVIEWER"]["module_roles"], ["Core.REVIEWER", "System.User"])
         self.assertTrue(roles["user_roles"]["E3_Aendern"]["manage_all_roles"])
-        self.assertIn("Core.CEKO", roles["module_roles"])
+        self.assertIn("Core.REVIEWER", roles["module_roles"])
 
     def test_page_microflow_nanoflow_grants_and_ungranted_resources(self):
         doc = build()
         self.assertEqual(doc["pages"]["Core.Region_Edit"]["grants"], ["Core.E3_Aendern"])
-        self.assertEqual(doc["pages"]["Core.Regions_Overview"]["grants"], ["Core.CEKO", "Core.E3_Aendern"])
+        self.assertEqual(doc["pages"]["Core.Regions_Overview"]["grants"], ["Core.E3_Aendern", "Core.REVIEWER"])
         self.assertEqual(doc["pages"]["Core.Orphan_Page"]["grants"], [])
         self.assertEqual(doc["microflows"]["Core.ACT_Hidden"]["grants"], [])
-        self.assertEqual(doc["nanoflows"]["Core.NAN_Region_Validate"]["grants"], ["Core.CEKO", "Core.E3_Aendern"])
+        self.assertEqual(doc["nanoflows"]["Core.NAN_Region_Validate"]["grants"], ["Core.E3_Aendern", "Core.REVIEWER"])
 
     def test_entity_member_level_and_xpath_preserved_verbatim(self):
         rules = {tuple(r["roles"]): r for r in build()["entities"]["Core.Region"]["access_rules"]}
-        ceko = rules[("Core.CEKO",)]
-        self.assertEqual(ceko["read"]["members"], ["Name", "Status", "System.FileDocument.Name"])
-        self.assertEqual(ceko["write"]["members"], [])
-        self.assertEqual(ceko["xpath"], "[Organization = '[%CurrentUser%]/Organization']")
-        self.assertFalse(ceko["create"])
+        reviewer = rules[("Core.REVIEWER",)]
+        self.assertEqual(reviewer["read"]["members"], ["Name", "Status", "System.FileDocument.Name"])
+        self.assertEqual(reviewer["write"]["members"], [])
+        self.assertEqual(reviewer["xpath"], "[Organization = '[%CurrentUser%]/Organization']")
+        self.assertFalse(reviewer["create"])
         e3 = rules[("Core.E3_Aendern",)]
         self.assertEqual(e3["write"]["members"], ["Name", "Status"])
         self.assertEqual(e3["read"]["members"], "*")  # every listed member readable AND default ReadOnly
@@ -178,16 +178,16 @@ class IncompleteExtraction(unittest.TestCase):
 class EffectiveAccess(unittest.TestCase):
     def test_user_role_resolves_through_module_roles(self):
         eff = build()["effective_access"]
-        self.assertEqual(eff["CEKO"]["pages"], ["Core.Regions_Overview"])
-        self.assertEqual(eff["CEKO"]["nanoflows"], ["Core.NAN_Region_Validate"])
+        self.assertEqual(eff["REVIEWER"]["pages"], ["Core.Regions_Overview"])
+        self.assertEqual(eff["REVIEWER"]["nanoflows"], ["Core.NAN_Region_Validate"])
         self.assertEqual(eff["E3_Aendern"]["microflows"], ["Core.ACT_Region_Save"])
         self.assertEqual(eff["Guest"]["pages"], [])
 
     def test_entity_with_xpath_is_conditional_and_rules_are_kept(self):
-        ceko = build()["effective_access"]["CEKO"]["entities"]["Core.Region"]
-        self.assertEqual(ceko["summary"], {"create": "none", "delete": "none", "read": "conditional", "write": "none"})
-        self.assertEqual(ceko["rules"][0]["xpath"], "[Organization = '[%CurrentUser%]/Organization']")
-        self.assertEqual(ceko["rules"][0]["via_module_roles"], ["Core.CEKO"])
+        reviewer = build()["effective_access"]["REVIEWER"]["entities"]["Core.Region"]
+        self.assertEqual(reviewer["summary"], {"create": "none", "delete": "none", "read": "conditional", "write": "none"})
+        self.assertEqual(reviewer["rules"][0]["xpath"], "[Organization = '[%CurrentUser%]/Organization']")
+        self.assertEqual(reviewer["rules"][0]["via_module_roles"], ["Core.REVIEWER"])
 
     def test_unconstrained_rule_beats_constrained_in_summary(self):
         doc = build()
@@ -220,10 +220,10 @@ class Drift(unittest.TestCase):
 
     def test_grants_and_roles(self):
         def f(d):
-            d["pages"]["Core.Region_Edit"]["grants"].append("Core.CEKO")
+            d["pages"]["Core.Region_Edit"]["grants"].append("Core.REVIEWER")
             d["microflows"]["Core.ACT_Region_Save"]["grants"].remove("Core.E3_Aendern")
             d["nanoflows"]["Core.NAN_Region_Validate"]["grants"].append("Core.Guest")
-            d["roles"]["user_roles"]["CEKO"]["module_roles"].append("Core.Guest")
+            d["roles"]["user_roles"]["REVIEWER"]["module_roles"].append("Core.Guest")
             d["roles"]["user_roles"]["New"] = {"module_roles": [], "manage_all_roles": False, "check_security": True}
             d["roles"]["module_roles"].append("Core.New")
         t = kinds(sp.diff_snapshots(self.base, mutate(self.base, f)))
@@ -233,7 +233,7 @@ class Drift(unittest.TestCase):
     def test_entity_changes_and_severity(self):
         def f(d):
             for rule in d["entities"]["Core.Region"]["access_rules"]:
-                if rule["roles"] == ["Core.CEKO"]:
+                if rule["roles"] == ["Core.REVIEWER"]:
                     rule["delete"] = True
                     rule["write"]["members"] = ["Name"]
                     rule["read"]["members"].append("Extra")
@@ -270,7 +270,7 @@ class Drift(unittest.TestCase):
 
     def test_diff_is_deterministic(self):
         def f(d):
-            d["pages"]["Core.Region_Edit"]["grants"].append("Core.CEKO")
+            d["pages"]["Core.Region_Edit"]["grants"].append("Core.REVIEWER")
         after = mutate(self.base, f)
         self.assertEqual(json.dumps(sp.diff_snapshots(self.base, after), sort_keys=True), json.dumps(sp.diff_snapshots(self.base, after), sort_keys=True))
 

@@ -41,7 +41,7 @@ python tests/run-impact-tests.py --tier release                       # nur CS-7
 
 | Nach | Prüfen | Erwartung |
 |---|---|---|
-| CS-1 | Overview-Drift, UI & Pages-Anzahl, `/source/planning/parity/SCN-CAP-DEPARTMENTS-HTMLFIRST.yaml` | RC-01…03 |
+| CS-1 | Overview-Drift, UI & Pages-Anzahl, `/source/planning/parity/SCN-EXAMPLE-DEPARTMENTS-HTMLFIRST.yaml` | RC-01…03 |
 | CS-2 | Messlauf oben; Reconciliation-Zeit | RC-04, RC-05 |
 | CS-7 | `python -B scripts/board_smoke.py --project-root <reference-project> --format json` | PASS oder UNAVAILABLE ≤ 15 s; `project_unchanged: true` |
 | CS-0 | `python -B scripts/project_compatibility.py doctor --project-root <reference-project> --format json` | RC-06; 0 neue blockierende Diagnosen |
@@ -56,3 +56,5 @@ python tests/run-impact-tests.py --tier release                       # nur CS-7
 - Fixture mit injiziertem JS-Fehler → `FAIL`, Screenshot unter OS-Temp, Exit 1.
 - Fixture-Server mit künstlicher Verzögerung → `TIMEOUT` ≤ 60 s, kein Prozess/Port übrig, Exit 3.
 - `install-core.ps1` non-interaktiv → kein Smoke, Bericht `NOT RUN (non-interactive)`.
+
+Consumer-specific scenario identifiers above are anonymized aliases; recorded measurements are unchanged.

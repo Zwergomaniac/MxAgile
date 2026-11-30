@@ -458,11 +458,11 @@ Write-Host "--- PURITY: No project-specific knowledge ---" -ForegroundColor Cyan
 Assert-FileNotContains "PUR1: checkpoint policy: no Example Project reference" `
     $CheckpointPolicy 'Example Project'
 
-Assert-FileNotContains "PUR2: checkpoint policy: no KidsCompass reference" `
-    $CheckpointPolicy 'KidsCompass'
+Assert-FileNotContains "PUR2: checkpoint policy: no ForbiddenConsumerFixture reference" `
+    $CheckpointPolicy 'ForbiddenConsumerFixture'
 
-Assert-FileNotContains "PUR3: checkpoint policy: no Mercedes reference" `
-    $CheckpointPolicy '(?i)mercedes'
+Assert-FileNotContains "PUR3: checkpoint policy: no ForbiddenCompanyFixture reference" `
+    $CheckpointPolicy '(?i)forbiddencompanyfixture'
 
 Assert-FileNotContains "PUR4: mission-completion.md: no Example Project reference" `
     $MissionPolicy 'Example Project'

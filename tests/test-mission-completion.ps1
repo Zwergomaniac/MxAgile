@@ -443,14 +443,14 @@ Write-Host "--- P: Purity — no project-specific knowledge ---" -ForegroundColo
 Assert-FileNotContains "P1: mission-completion.md: no Example Project reference" `
     $MissionPolicy 'Example Project'
 
-Assert-FileNotContains "P2: mission-completion.md: no KidsCompass reference" `
-    $MissionPolicy 'KidsCompass'
+Assert-FileNotContains "P2: mission-completion.md: no ForbiddenConsumerFixture reference" `
+    $MissionPolicy 'ForbiddenConsumerFixture'
 
-Assert-FileNotContains "P3: mission-completion.md: no Mercedes reference" `
-    $MissionPolicy '(?i)mercedes'
+Assert-FileNotContains "P3: mission-completion.md: no ForbiddenCompanyFixture reference" `
+    $MissionPolicy '(?i)forbiddencompanyfixture'
 
 Assert-FileNotContains "P4: mission-state.schema.json: no project-specific reference" `
-    $MissionSchema '(?i)(Example Project|KidsCompass|mercedes)'
+    $MissionSchema '(?i)(Example Project|ForbiddenConsumerFixture|forbiddencompanyfixture)'
 
 Assert-FileNotContains "P5: lifecycle-resync: no Example Project reference" `
     $ResyncPolicy 'Example Project'

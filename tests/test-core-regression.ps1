@@ -171,17 +171,16 @@ Assert ($allContent -notmatch 'secret|credential') 'no secret/credential mention
 # [8] Purity: synthetic fixtures contain no real project names
 # ──────────────────────────────────────────────────────────────
 Write-Host "`n[8] Purity: no real project names in synthetic fixtures"
-$bannedInFixtures = @('Example Project', 'example_project', 'KidsCompass', 'kidscompass', 'Mercedes', 'mercedes', 'mercedes-benz', 'MB_SSO', 'MB_UI', 'MBUI')
+$bannedInFixtures = @('Example Project', 'example_project', 'ForbiddenConsumerFixture', 'forbiddenconsumerfixture', 'ForbiddenCompanyFixture', 'forbiddencompanyfixture', 'ForbiddenCompanyFixture-Group', 'ZX_SSO', 'ZX_UI', 'ZXUI')
 foreach ($term in $bannedInFixtures) {
     Assert ($allContent -notmatch [regex]::Escape($term)) "No '$term' in synthetic Core fixtures"
 }
 
 # ──────────────────────────────────────────────────────────────
-# [9] Namespace guard: no MB_ company prefix in canonical .mxagile/ sources
-# Any MB_<identifier> in .mxagile/ sources is a Company Layer namespace leak.
-# Exception: lines whose sole purpose is a negative/banned assertion.
+# [9] Namespace guard: no unapproved company module prefix in canonical sources
+# Conventional framework identifiers and Mendix microflow prefixes are allowed.
 # ──────────────────────────────────────────────────────────────
-Write-Host "`n[9] Namespace guard: MB_ prefix absent from canonical .mxagile/ sources"
+Write-Host "`n[9] Namespace guard: unapproved company prefixes absent from canonical sources"
 $mxagileSourceFiles = Get-ChildItem -Recurse -File (Join-Path $RepoRoot '.mxagile') |
     Where-Object { $_.FullName -notlike '*\.mxagile\state\*' -and $_.FullName -notlike '*\.mxagile\layers\*' }
 $namespaceLeaks = [System.Collections.Generic.List[string]]::new()
@@ -190,13 +189,13 @@ foreach ($f in $mxagileSourceFiles) {
     $lineNum = 0
     foreach ($line in $lines) {
         $lineNum++
-        if ($line -match 'MB_[A-Za-z]') {
+        if ($line -match '(?<![A-Za-z0-9_])(?!(?:AC|AI|CF|DB|DC|DO|DS|ID|IN|IS|JS|MF|MX|NF|NO|ON|OP|RE|TC|TO|UI|UX|WP|WT)_)[A-Z]{2}_[A-Za-z]') {
             $rel = $f.FullName.Replace($RepoRoot, '').TrimStart('\/')
             $namespaceLeaks.Add("${rel}:${lineNum}: $line")
         }
     }
 }
-Assert ($namespaceLeaks.Count -eq 0) "No MB_ company namespace in canonical .mxagile/ sources ($($namespaceLeaks.Count) leak(s) found)"
+Assert ($namespaceLeaks.Count -eq 0) "No unapproved company namespace in canonical sources ($($namespaceLeaks.Count) leak(s) found)"
 if ($namespaceLeaks.Count -gt 0) {
     $namespaceLeaks | Select-Object -First 10 | ForEach-Object { Write-Host "  LEAK: $_" -ForegroundColor Red }
 }
@@ -218,7 +217,7 @@ $genericCoreTests = @(
     'tests/test-migration-lifecycle-resync.ps1',
     'tests/test-migration-provenance.ps1'
 )
-$companyTermRx  = [regex]'Mercedes|mercedes-benz|Daimler|MB_SSO|MB_UI|MBUI|Example Project|KidsCompass'
+$companyTermRx  = [regex]'ForbiddenCompanyFixture|ForbiddenCompanyFixture-Group|ForbiddenSupplierFixture|ZX_SSO|ZX_UI|ZXUI|Example Project|ForbiddenConsumerFixture'
 $safeLineRx     = [regex]'notmatch|notlike|notcontain|-not\s|banned|forbid|Write-Host'
 $couplingLeaks  = [System.Collections.Generic.List[string]]::new()
 foreach ($relPath in $genericCoreTests) {

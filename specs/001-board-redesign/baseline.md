@@ -14,7 +14,7 @@
 | `/api/page-previews` | 200 | 4,45 s |
 | `/api/gallery` | 200 | 10,34 s |
 | `/source/planning/decisions/DEC-053.yml` | 200 | 5,67 s |
-| `/source/planning/parity/SCN-CAP-DEPARTMENTS-HTMLFIRST.yaml` | **404** | 6,05 s |
+| `/source/planning/parity/SCN-EXAMPLE-DEPARTMENTS-HTMLFIRST.yaml` | **404** | 6,05 s |
 | `/reference/…rev37….html` | 200 | 5,95 s |
 
 `/api/reconciliation` wurde bewusst nicht gemessen (dokumentiert 280–373 s, CT-FINDING-017).
@@ -27,3 +27,5 @@ Signaturberechnungen im Lauf: 11 (eine je Request und Rebuild-Validierung).
 | RC-01 | Reconciliation-Platzhalter: `availability: not_loaded`, `commit_range` ohne `to_commit`, Blocker `RECONCILIATION_NOT_LOADED` → Board rendert „BASELINE REQUIRED / HEAD UNKNOWN" |
 | RC-02 | Page Previews: 11 Einträge (Status-Inventory: 10 Pages) |
 | RC-03 | `source_references` enthält 0 Einträge vom Typ `parity_report`; Parity-Quelle → 404 |
+
+Consumer-specific scenario identifiers above are anonymized aliases; recorded measurements are unchanged.
