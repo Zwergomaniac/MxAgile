@@ -892,7 +892,7 @@ try {
     $controlPlaneSource = Join-Path (Split-Path -Parent $PSScriptRoot) 'experiments/control-plane'
     $controlPlaneDest = Join-Path $destToolsDir 'control-plane'
     New-Item -ItemType Directory -Path $controlPlaneDest -Force | Out-Null
-    foreach ($controlPlaneFile in @('guard.py', 'enforcement.py', 'head_transition.py', 'commit_finalization.py', 'doctor_repair.py', 'child_contract.py', 'control-plane-verdict.schema.json')) {
+    foreach ($controlPlaneFile in @('guard.py', 'enforcement.py', 'head_transition.py', 'commit_finalization.py', 'doctor_repair.py', 'diagnostic_repair.py', 'child_contract.py', 'control-plane-verdict.schema.json')) {
         $controlPlaneFileSource = Join-Path $controlPlaneSource $controlPlaneFile
         if (-not (Test-Path -LiteralPath $controlPlaneFileSource -PathType Leaf)) {
             throw "Control-plane component not found: $controlPlaneFileSource"
@@ -1159,6 +1159,7 @@ try {
                 ".mxagile/tools/control-plane/head_transition.py",
                 ".mxagile/tools/control-plane/commit_finalization.py",
                 ".mxagile/tools/control-plane/doctor_repair.py",
+                ".mxagile/tools/control-plane/diagnostic_repair.py",
                 ".mxagile/tools/control-plane/child_contract.py",
                 ".mxagile/tools/control-plane/control-plane-verdict.schema.json",
                 ".mxagile/tools/control-plane/run_events.py",

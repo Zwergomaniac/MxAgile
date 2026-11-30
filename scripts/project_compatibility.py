@@ -927,11 +927,14 @@ def compatibility_report(
             screen = value.get('screen_id')
             matches = page_identities.get(screen, [])
             if len(matches) != 1:
-                add('REFERENCE_AMBIGUOUS' if matches else 'REFERENCE_MISSING', relative, area,
+                resolution = page_resolution_target(root, screen)
+                add('REFERENCE_AMBIGUOUS' if matches or resolution['ambiguous'] else 'REFERENCE_MISSING', relative, area,
                     'Scenario screen_id requires one schema-valid, revision-compatible canonical Page target.',
-                    blocking=True, repairability='AGENT_REPAIRABLE', authority='screen_id', field_path='screen_id',
+                    blocking=True, repairability='DECISION_REQUIRED' if matches or resolution['ambiguous'] else 'AGENT_REPAIRABLE',
+                    authority='screen_id', field_path='screen_id',
                     observed_value=screen, expected_contract={'rule': 'one valid canonical Page with matching page_id'},
-                    authority_source='.mxagile/policies/verification-scenario.md', resolution_target='planning/ui-inventory/')
+                    authority_source='.mxagile/policies/verification-scenario.md',
+                    resolution_target=resolution['path'], resolution_artifact_id=screen)
         if contract_for(relative)[0] == 'page':
             for legacy, current in (('page', 'page_id'), ('source', 'source_mockup')):
                 if legacy in value and current in value and value[legacy] != value[current]:
@@ -2300,6 +2303,31 @@ def page_revision_reference(root: Path, page: dict) -> dict[str, Any] | None:
         'expected_contract': {'manifest_key': 'revision_id', 'rule': 'exactly one compatible canonical revision manifest'},
         'authority_source': 'planning/revisions/', 'resolution_target': f'planning/revisions/{revision_id}.yaml',
         'message': f'Page target_revision {revision_id} has {len(candidates)} compatible canonical revision manifests.'}
+
+
+def page_resolution_target(root: Path, page_id: Any) -> dict:
+    """Resolve logical Page identity, never grant an inventory directory."""
+    from projection_io import safe_path
+    if not isinstance(page_id, str) or not re.fullmatch(r'PAGE-[A-Z0-9_-]+', page_id):
+        return {'path': 'planning/ui-inventory/', 'ambiguous': False}
+    paths = []
+    for path in sorted((root / 'planning/ui-inventory').glob('*.yaml')):
+        relative = path.relative_to(root).as_posix()
+        try:
+            checked = safe_path(root, relative)
+            value = load_yaml(checked.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, UnicodeError, yaml.YAMLError):
+            continue
+        if isinstance(value, dict) and value.get('page_id') == page_id:
+            paths.append(relative)
+    if len(paths) > 1:
+        return {'path': 'planning/ui-inventory/', 'ambiguous': True}
+    target = paths[0] if paths else f'planning/ui-inventory/{page_id}.yaml'
+    try:
+        safe_path(root, target)
+    except ValueError:
+        return {'path': 'planning/ui-inventory/', 'ambiguous': False}
+    return {'path': target, 'ambiguous': False}
 
 
 def diagnostic_detail(category: str, source: str | None, authority: str | None, message: str,
@@ -3920,6 +3948,17 @@ def main() -> int:
             return 0 if result['state'] == 'READY_FOR_RESYNC' else 2
         report = build_status(root)['compatibility']
         if args.command == 'repair':
+            if args.candidate_dir:
+                repair = _doctor_repair_runtime()
+                import diagnostic_repair
+                if args.apply:
+                    if not args.plan_hash or not args.run_id:
+                        parser.error('Diagnostic --apply requires --plan-hash and --run-id.')
+                    result = diagnostic_repair.applied_receipt(root, args.run_id, args.plan_hash, args.candidate_dir)
+                else:
+                    result = diagnostic_repair.plan(root, args.candidate_dir)
+                print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
+                return 0
             if args.apply:
                 if not args.plan_hash:
                     parser.error('--apply requires an approved --plan-hash from dry run.')

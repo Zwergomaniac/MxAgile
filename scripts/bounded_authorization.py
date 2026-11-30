@@ -279,6 +279,34 @@ def grant_own_repair(root, proposal_id, authority, validator, *, execution_ident
         return _grant(root, record, authority, validator)
 
 
+@dataclass(frozen=True)
+class DiagnosticRepairApproval:
+    """Native host request binding, not a human approval or a MAIN role assertion."""
+    proposal_id: str
+    proposal_hash: str
+    request: object
+
+
+def grant_diagnostic_repair(root, proposal_id, approval, validator):
+    from execution_identity import IdentityRequest
+    if (type(approval) is not DiagnosticRepairApproval or type(approval.request) is not IdentityRequest
+            or approval.proposal_id != proposal_id or approval.request.project_root != str(Path(root).resolve())
+            or not approval.request.session_id or not approval.request.tool_use_id
+            or not re.fullmatch(r'[a-f0-9]{64}', approval.request.arguments_sha256)):
+        fail('AUTHORIZATION_HOST_REQUEST_NOT_BOUND')
+    with locked(root):
+        record = load(root, proposal_id)
+        if (record['proposal'].get('run_id') != approval.request.run_id
+                or record['proposal_hash'] != approval.proposal_hash
+                or record['proposal']['operation_type'] != 'DOCTOR_REPAIR'
+                or record['proposal']['authority'].get('kind') != 'BOUND_DIAGNOSTIC_REPAIR'):
+            fail('AUTHORIZATION_AUTHORITY_MISMATCH')
+        return _grant(root, record, {'kind': 'HOST_DIAGNOSTIC_REPAIR',
+            'authority': record['proposal']['authority'], 'session_id': approval.request.session_id,
+            'tool_use_id': approval.request.tool_use_id, 'tool_name': approval.request.tool_name,
+            'arguments_sha256': approval.request.arguments_sha256}, validator)
+
+
 def request_human(root, proposal_id, session_id, tool_use_id, validator):
     if not session_id or not tool_use_id:
         fail('HUMAN_AUTHORIZATION_HOST_UNAVAILABLE')

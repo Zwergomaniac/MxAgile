@@ -797,7 +797,7 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
                 or not Path(runner_args[0]).is_absolute()
                 or not (Path(runner_args[0]).resolve() == tools / 'control-plane/doctor_repair.py'
                     or (Path(runner_args[0]).resolve() == tools / 'project_compatibility.py'
-                        and runner_args[1:2] == ['repair-last-write']))):
+                        and runner_args[1:2] in (['repair-last-write'], ['repair'])))):
             return None
     if repair_active:
         runner_args = args[1:] if args[:1] == ['-B'] else args
@@ -805,7 +805,7 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
                 or not Path(runner_args[0]).is_absolute()
                 or not (Path(runner_args[0]).resolve() == tools / 'control-plane/doctor_repair.py'
                     or (Path(runner_args[0]).resolve() == tools / 'project_compatibility.py'
-                        and runner_args[1:2] == ['repair-last-write']))):
+                        and runner_args[1:2] in (['repair-last-write'], ['repair'])))):
             return None
     action = None
     resolution_request = None
@@ -860,6 +860,11 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
             action = 'diagnostic_handoff'
         elif len(args) < 2 or not Path(args[0]).is_absolute() or Path(args[0]).resolve() != tools / 'project_compatibility.py':
             return None
+        elif args[1] == 'repair':
+            from framework_update_recovery import verify_recovery_tools
+            verify_recovery_tools(facts.root, facts.core_provenance)
+            import diagnostic_repair
+            return diagnostic_repair.controlled_call(facts.root, args[1:], payload=payload)
         elif args[1] == 'repair-last-write':
             from framework_update_recovery import verify_recovery_tools
             try:

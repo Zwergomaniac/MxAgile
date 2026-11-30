@@ -189,14 +189,61 @@ smoke/mutation flags, shadow scripts and injected interpreter execution are not 
 The same pinned Doctor repair route is available through Bash, PowerShell and terminal
 adapters; new adapters do not inherit other update, commit or auxiliary recovery authority.
 
+#### Diagnostic source and resolution candidates
+
+Existing consumer inconsistencies are not retrospectively adopted as own writes. The
+separate `diagnostic_repair.py` mode supports `UPDATE_DIAGNOSED_SOURCE`,
+`UPDATE_DIAGNOSED_RESOLUTION_TARGET`, and `CREATE_MISSING_DIAGNOSED_RESOLUTION_TARGET`.
+Its public facade is the pinned installed `project_compatibility.py repair` command:
+
+```text
+python -B "<project>\.mxagile\tools\project_compatibility.py" repair --dry-run --project-root "<project>" --candidate-dir "<candidates>" --format json
+python -B "<project>\.mxagile\tools\project_compatibility.py" repair --apply --project-root "<project>" --candidate-dir "<candidates>" --format json --run-id <host-run> --plan-hash <dry-run-plan-hash>
+```
+
+Use absolute paths. Candidate directories mirror exact project-relative filenames; they
+provide bytes, never authority. Only blocking `AGENT_REPAIRABLE` findings authorize potential
+source/resolution membership. Directory hints, ambiguous targets, decision-required findings,
+unsafe paths and extra candidate files are rejected. Scenario `screen_id` resolves an exact
+Page filename from a unique existing logical identity or the canonical `PAGE-*.yaml` convention;
+invalid or ambiguous identities retain no exact resolution grant.
+
+Before granting, validate the complete candidate schema, logical identity, references and
+protected decision/status values. Evidence files cannot be manufactured by this channel;
+identity evidence must already exist with its actual hash. References required by a candidate
+must already exist: materialize a diagnosed companion in a separate bounded repair first
+rather than assuming a future file in the same candidate directory proves a reference.
+
+The one-shot plan binds project/worktree, branch/HEAD/index, Context/Mission/Wave/lifecycle,
+installed contract/runtime, full Doctor diagnosis/source fingerprint, exact paths and entity
+IDs, operation kind, candidate inventory/bytes, and Before hashes or explicit `ABSENT`.
+CREATE uses exclusive creation and never overwrites a concurrently appeared file. UPDATE
+requires unchanged Before bytes. A changed diagnosis, candidate, context, HEAD or index
+invalidates the plan. Normal Delivery, model mutations, shell writes and Git publication
+remain blocked. Contract reconciliation pending and post-update context staleness may coexist
+with this exact prerequisite repair; unfinished installation, missing host restart, legacy
+migration, human-decision recovery and unrelated blockers are not bypassed.
+
+The pinned native host boundary grants and executes diagnostic repair using its exact session,
+tool-use ID and arguments fingerprint plus the validated Doctor plan; the shell facade only
+reads the verified receipt. This typed request binding is not human consent or a MAIN role
+assertion. Missing role attestation stays UNKNOWN: it cannot authorize commit, push or own-write
+revert. If a host explicitly attests a SUBAGENT, diagnostic mutation is denied. Serialized
+roles, run IDs and standalone CLI invocation cannot grant repair authority. The existing
+ignored local repair store and shared authorization store retain auditable transitions.
+Doctor is immediately rechecked: selected findings must disappear and no new blocking
+finding may appear. Rollback restores UPDATE or removes CREATE only while the own After bytes
+remain exact; foreign After bytes are preserved and reported as an incomplete conflict.
+This does not replace the separate own-write-inverse mode or confer acceptance evidence.
+
 | Recovery class | Current authorization boundary |
 |---|---|
 | RESTORE_LAST_KNOWN_VALID_STATE | Deterministic only with exact host own-write evidence; the runner emits the equivalent REVERT_AGENT_OWN_CHANGE class |
 | REVERT_AGENT_OWN_CHANGE | Bound Mission authority, no extra user question; exact valid Before bytes and exact own inverse hunks only |
 | CORRECT_INVALID_ENUM_OR_STATUS | Only as exact own-change reversal above; a different valid status is a human/normal reconciliation decision |
-| COMPLETE_REQUIRED_COMPANION_ARTIFACT | No generic automatic executor; requires a separately implemented deterministic companion contract and concrete Human authorization |
+| COMPLETE_REQUIRED_COMPANION_ARTIFACT | Only the separate diagnostic candidate mode can create an exact schema-backed resolution target under bound native host/Doctor-plan authority; never a directory grant or own-write inverse |
 | REMOVE_CONFIRMED_TRANSIENT_CORRUPTION | Only if already proven by the exact own-change reversal; no canonical delete permission |
-| REPAIR_REFERENCE_TO_EXISTING_AUTHORITY | No guessed target; only exact Before reversal or a separately authorized canonical decision |
+| REPAIR_REFERENCE_TO_EXISTING_AUTHORITY | No guessed target; exact Before reversal, the separate bound diagnostic candidate mode, or a separately authorized canonical decision |
 | HUMAN_DECISION_REQUIRED | Always blocked; this runner never accepts a human-confirmed flag as invented decision authority |
 
 No new blanket semantic-repair engine is introduced. Human resolution is required for multiple
@@ -205,7 +252,7 @@ unclear authority and history rewrite. An explicit human decision must use its e
 concrete source-resolution/normal reconciliation contract, not relabel an automatic proposal.
 History rewrite, commit, push and branch changes are never repair operations, even if requested.
 
-The only operation is `REVERT_OWN_HUNKS`: the recorded candidate-to-Before diff, with exact
+The own-write update operation is `REVERT_OWN_HUNKS`: the recorded candidate-to-Before diff, with exact
 line ranges, hunk hashes, entity IDs and complete Before/After fingerprints. A physical atomic
 file replacement realizes this exact inverse diff; it is not Git file restore. Foreign Before
 hunks are preserved byte-for-byte and `file_restore_safe` is false for mixed initial ownership.

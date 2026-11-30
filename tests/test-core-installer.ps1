@@ -58,6 +58,12 @@ function Test-GenericInstallation {
         $finalizerImport = 'import sys,json,pathlib; root=pathlib.Path(sys.argv[1]); sys.path[:0]=[str(root/".mxagile/tools/control-plane"),str(root/".mxagile/tools")]; import commit_finalization,framework_update_recovery; core=json.loads((root/".mxagile/state/core-provenance.json").read_text(encoding="utf-8-sig")); framework_update_recovery.verify_recovery_tools(root,core); assert callable(commit_finalization.checkpoint_preflight)'
         & python -B -c $finalizerImport $projectRoot
         Assert-Condition ($LASTEXITCODE -eq 0) 'Installed finalizer dependencies and provenance must verify together.'
+        $diagnosticRepair = Join-Path $mxagilePath 'tools/control-plane/diagnostic_repair.py'
+        Assert-Condition (Test-Path $diagnosticRepair -PathType Leaf) 'Diagnostic resolution repair must be installed with the control plane.'
+        Assert-Condition ((Get-FileHash $diagnosticRepair).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot '../experiments/control-plane/diagnostic_repair.py')).Hash) 'Installed diagnostic repair must match its canonical source.'
+        $diagnosticImport = 'import sys,json,pathlib; root=pathlib.Path(sys.argv[1]); sys.path[:0]=[str(root/".mxagile/tools/control-plane"),str(root/".mxagile/tools")]; import diagnostic_repair,framework_update_recovery; core=json.loads((root/".mxagile/state/core-provenance.json").read_text(encoding="utf-8-sig")); framework_update_recovery.verify_recovery_tools(root,core); assert callable(diagnostic_repair.plan); assert callable(diagnostic_repair.controlled_call)'
+        & python -B -c $diagnosticImport $projectRoot
+        Assert-Condition ($LASTEXITCODE -eq 0) 'Installed diagnostic repair dependencies and recovery-tool fingerprints must verify together.'
 
         $waveReader = 'import sys,json; sys.path.insert(0,sys.argv[1]); from wave_ids import planned_wave_ids; print(json.dumps(sorted(planned_wave_ids("## Wave W18a - Fixture\n## Wave W18b - Fixture"))))'
         $waveIds = @(& python -B -c $waveReader (Join-Path $mxagilePath 'tools'))

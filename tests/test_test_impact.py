@@ -168,8 +168,8 @@ class ImpactTests(unittest.TestCase):
 
     def test_doctor_is_narrow(self):
         plan = impact.select(["scripts/project_compatibility.py"])
-        self.assertEqual(plan["suites"], ["test_control_plane_guard.py", "test_control_plane_phase1b.py", "test_control_plane_phase1d.py", "test_control_plane_phase2.py", "test_lifecycle_reality_contracts.py", "test_parity_gallery.py", "test_project_status.py", "test_reality_tooling.py"])
-        self.assertEqual(plan["tier"], 1)
+        self.assertEqual(plan["suites"], ["test-core-installer.ps1", "test_bounded_authorization.py", "test_control_plane_guard.py", "test_control_plane_phase1b.py", "test_control_plane_phase1d.py", "test_control_plane_phase2.py", "test_diagnostic_resolution_repair.py", "test_lifecycle_reality_contracts.py", "test_parity_gallery.py", "test_project_status.py", "test_reality_tooling.py"])
+        self.assertEqual(plan["tier"], 2)
 
     def test_board_includes_consumers(self):
         suites = impact.select([".mxagile/board/board.js"])["suites"]
@@ -203,6 +203,13 @@ class ImpactTests(unittest.TestCase):
         self.assertIn('test-core-installer.ps1', plan['suites'])
         self.assertNotIn('test-doctor-bounded-repair.ps1', plan['suites'])  # Full wrapper must not rerun the same Python matrix in Impact.
         self.assertGreaterEqual(plan['tier'], 2)
+
+    def test_diagnostic_resolution_repair_selects_own_authorization_and_install_consumers(self):
+        plan = impact.select(['experiments/control-plane/diagnostic_repair.py', 'tests/test_diagnostic_resolution_repair.py'])
+        self.assertEqual(plan['unmapped'], [])
+        self.assertIn('test_diagnostic_resolution_repair.py', plan['suites'])
+        self.assertIn('test_bounded_authorization.py', plan['suites'])
+        self.assertIn('test-core-installer.ps1', plan['suites'])
 
     def test_run_event_writer_selects_contract_persistence_board_and_upgrade_suites(self):
         plan = impact.select(["scripts/run_events.py", "scripts/run-event.schema.json"])
