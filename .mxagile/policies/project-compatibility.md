@@ -208,6 +208,37 @@ unsafe paths and extra candidate files are rejected. Scenario `screen_id` resolv
 Page filename from a unique existing logical identity or the canonical `PAGE-*.yaml` convention;
 invalid or ambiguous identities retain no exact resolution grant.
 
+When `DOCTOR_BLOCKED` prevents preparing candidates, use only the pinned diagnostic staging
+operation, not ordinary Write/Edit, interpreter scripts or external scratch directories:
+
+```text
+python -B "<project>\.mxagile\tools\project_compatibility.py" repair --stage --project-root "<project>" --run-id <host-run> --format json --staging-request '<inline-JSON-request>'
+```
+
+The request contains `project_root`, `run_id`, the current Doctor `source_fingerprint`, and
+`candidates`. Each candidate contains the exact `target`, all relevant `diagnostic_ids`, the
+canonical `schema` filename, `artifact_id`, and the full candidate `artifact` JSON object.
+The trusted host serializes and hashes that object; no arbitrary scratch write is needed to
+compute hashes or encode content. Alternatively, exact bytes may be supplied as `content_b64`
+plus matching `sha256` instead of `artifact`; the whole request can also be base64 encoded.
+
+Staging validates the same complete schema/ID/reference/protected-value contract as repair
+before writing any candidate. It binds the native host session and Run to project/worktree,
+HEAD/index, Context, installed contract, diagnosis and exact Source/Resolution targets.
+Only derived files under `.mxagile/state/runs/diagnostic-repair-candidates/<run>/STAGE-<hash>/`
+are created exclusively. The manifest binds exact filenames, candidate hashes, schemas and
+expiry. A repeated request, stale diagnosis/HEAD/index/context, foreign Run/session, modified
+candidate or extra file confers no authority. Use the returned `candidate_dir` and `plan_hash`
+for the normal bounded repair. Generic writes remain denied, including writes into this
+staging directory; the standalone facade can only read a receipt from the trusted host.
+
+`EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED`, `AUXILIARY_INTERRUPTION_REQUIRES_RESYNC` and
+`CONTEXT_STALE_AFTER_HUMAN_RESOLUTION` may coexist with this diagnostic prerequisite repair.
+They are not cleared, downgraded or ignored for normal Delivery/mutation. After the bounded
+repair, rerun Doctor, reconcile the contract and perform canonical Epoch/Lifecycle re-sync.
+Unrelated recovery blockers, update/restart boundaries and decision-required findings remain
+fail-closed. This exception belongs only to diagnostic candidate repair, not generic writes.
+
 Before granting, validate the complete candidate schema, logical identity, references and
 protected decision/status values. Evidence files cannot be manufactured by this channel;
 identity evidence must already exist with its actual hash. References required by a candidate
@@ -762,9 +793,10 @@ their named authorities. Do not start a new free-form repository-wide discovery.
 Agent review must establish the intended meaning and approval under the existing
 mission/autonomy contract. The system check never authorizes or applies repair.
 
-To submit reviewed candidates, place only the exact diagnosed relative paths in
-an external candidate directory and run `repair --dry-run --candidate-dir <dir>`.
-Apply must repeat that directory and the reviewed plan hash. Candidates must parse,
+To submit reviewed candidates under a blocked Doctor, use the diagnostic `repair --stage`
+request described above and then `repair --dry-run --candidate-dir <returned-dir>`.
+An already supplied external candidate directory remains readable but grants no staging-write
+permission. Apply must repeat the exact candidate directory and reviewed plan hash. Candidates must parse,
 validate against their schema, and preserve protected status/gate/identity values;
 invalid-source semantic reconstruction and all unsupported cases remain deferred.
 The post-check must remove targeted diagnostics without introducing blockers.

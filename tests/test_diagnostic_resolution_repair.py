@@ -52,6 +52,135 @@ class DiagnosticResolutionTests(unittest.TestCase):
     def apply(self):
         return diagnostic.execute(self.root, diagnostic.authorize(self.root, self.propose()))
 
+    def secondary_context(self):
+        epoch = self.root / '.concord/context-epoch.yaml'
+        value = compatibility.load_yaml(epoch.read_text())
+        value['repository']['checkpoint_time'] = '1999-01-01T00:00:00'
+        self.fixture.write_yaml('.concord/context-epoch.yaml', value)
+        auxiliary = {key: 'synthetic-fixture' for key in ('request_reference', 'request_fingerprint', 'target_path',
+            'artifact_role', 'mutation', 'before_fingerprint', 'after_fingerprint', 'context_fingerprint')}
+        auxiliary['operation_class'] = 'AUXILIARY_WRITE'
+        interruption = {**auxiliary, 'schema_version': 1, 'project_root': str(self.root), 'run_id': RUN,
+            'interrupted_at': '2020-01-01T00:00:00Z', 'plan_hash': compatibility.digest(json.dumps(auxiliary, sort_keys=True).encode())}
+        self.fixture.write('.mxagile/state/runs/auxiliary-interruption.json', json.dumps(interruption))
+        path = self.root / '.mxagile/migration/state.yaml'
+        migration = compatibility.load_yaml(path.read_text()) if path.exists() else {'status': 'complete', 'artifact_canonicalization': 'complete'}
+        migration.setdefault('contract_migration', {}).setdefault('resolution_receipts', []).append({
+            'result': 'APPLIED', 'applied_at': '2020-01-01T00:00:00Z', 'source_path': 'requirements/REQ-001.yml'})
+        self.fixture.write_yaml('.mxagile/migration/state.yaml', migration)
+
+    def staging_request(self):
+        report = repair.doctor(self.root)
+        findings = [d for d in report['diagnostics'] if d.get('blocking') and d.get('resolution_target') == TARGET]
+        raw = json.dumps(self.page).encode()
+        return {'project_root': str(self.root), 'run_id': RUN, 'source_fingerprint': report['source_fingerprint'],
+                'candidates': [{'target': TARGET, 'diagnostic_ids': sorted(d['diagnostic_id'] for d in findings),
+                    'schema': compatibility.contract_for(TARGET)[1], 'artifact_id': self.page['page_id'],
+                    'sha256': repair.sha(raw), 'content_b64': repair.encode(raw)}]}
+
+    def test_secondary_resync_deadlock_only_bound_staging_and_repair_then_resync(self):
+        self.secondary_context()
+        expected = {'EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED', 'AUXILIARY_INTERRUPTION_REQUIRES_RESYNC',
+                    'CONTEXT_STALE_AFTER_HUMAN_RESOLUTION'}
+        facts = repair.guard.load_project_facts(self.root)
+        codes = {f['code'] for f in repair.guard._base_checks(facts, repair._binding(self.root))[0]}
+        self.assertTrue(expected <= codes, codes)
+        self.assertIn('DOCTOR_BLOCKED', codes)
+        for path in (self.root / TARGET, self.candidates / TARGET, self.root / 'scratch.txt'):
+            self.assertEqual(enforcement.decide(self.root, {'tool_name': 'Write', 'tool_input': {
+                'file_path': str(path), 'content': json.dumps(self.page)}})['decision'], 'deny')
+        diagnostic.context(self.root)
+        staged = diagnostic.stage(self.root, RUN, repair.encode(json.dumps(self.staging_request()).encode()))
+        directory = Path(staged['candidate_dir'])
+        value = diagnostic.plan(self.root, directory)
+        record = diagnostic.propose(self.root, RUN, directory, value['plan_hash'])
+        result = diagnostic.execute(self.root, diagnostic.authorize(self.root, record))
+        self.assertEqual(result['repair_result'], 'PASS', result)
+        self.assertFalse([d for d in result['doctor_after']['diagnostics'] if d.get('blocking')])
+        self.assertEqual(enforcement.decide(self.root, {'tool_name': 'Write', 'tool_input': {
+            'file_path': str(self.root / 'scratch.txt'), 'content': 'still blocked'}})['decision'], 'deny')
+        self.fixture.resync()
+        findings = repair.guard._base_checks(repair.guard.load_project_facts(self.root), repair._binding(self.root))[0]
+        self.assertFalse(expected & {f['code'] for f in findings}, findings)
+
+    def test_staging_rejects_unbound_inputs_and_modified_staged_bytes(self):
+        self.secondary_context()
+        request = self.staging_request()
+        variants = []
+        for key, wrong in (('project_root', str(self.root.parent)), ('run_id', 'RUN-foreign'),
+                           ('source_fingerprint', 'sha256:' + '0' * 64)):
+            changed = copy.deepcopy(request); changed[key] = wrong; variants.append(changed)
+        for key, wrong in (('target', 'planning/ui-inventory/PAGE-FOREIGN.yaml'), ('artifact_id', 'PAGE-FOREIGN'),
+                           ('schema', 'task.schema.json'), ('sha256', '0' * 64), ('diagnostic_ids', ['DX-FOREIGN'])):
+            changed = copy.deepcopy(request); changed['candidates'][0][key] = wrong; variants.append(changed)
+        for changed in variants:
+            with self.subTest(request=changed), self.assertRaises(ValueError):
+                diagnostic.stage(self.root, RUN, json.dumps(changed))
+        self.assertFalse((self.root / diagnostic.STAGING_ROOT).exists())
+        encoded = json.dumps(request)
+        staged = diagnostic.stage(self.root, RUN, encoded)
+        path = Path(staged['candidate_dir']) / TARGET
+        with self.assertRaises(ValueError):
+            diagnostic.stage(self.root, RUN, encoded)
+        original = path.read_bytes(); path.write_bytes(original + b'\n# unbound mutation\n')
+        with self.assertRaises(ValueError):
+            diagnostic.plan(self.root, staged['candidate_dir'])
+        path.write_bytes(original)
+        reference._git(self.root, 'commit', '--allow-empty', '-qm', 'stale staged HEAD')
+        with self.assertRaises(ValueError):
+            diagnostic.plan(self.root, staged['candidate_dir'])
+        self.assertFalse((self.root / TARGET).exists())
+
+    def test_inline_staging_native_host_facade_and_general_writes_remain_denied(self):
+        self.secondary_context()
+        request = self.staging_request()
+        request['candidates'][0].pop('sha256'); request['candidates'][0].pop('content_b64')
+        request['candidates'][0]['artifact'] = self.page
+        encoded = json.dumps(request)
+        tool = self.root / '.mxagile/tools/project_compatibility.py'
+        command = f'python -B "{tool}" repair --stage --project-root "{self.root}" --run-id {RUN} --format json --staging-request \'{encoded}\''
+        payload = {'session_id': 'synthetic-main', 'tool_use_id': 'tool-bound-stage',
+                   'tool_name': 'functions.powershell', 'tool_input': {'command': command}}
+        evidence = enforcement.HostBoundaryEvidence(attest_execution_identity=lambda request:
+            ExecutionIdentity(request, 'MAIN', 'synthetic-runtime', 'synthetic-main-execution'))
+        with mock.patch('framework_update_recovery.verify_recovery_tools'):
+            result = enforcement.decide(self.root, payload, evidence=evidence)
+        self.assertEqual(result['decision'], 'allow', result)
+        staged = diagnostic.staged_receipt(self.root, RUN, encoded)
+        for path in (Path(staged['candidate_dir']) / TARGET, self.candidates / TARGET, self.root / SOURCE):
+            self.assertEqual(enforcement.decide(self.root, {'tool_name': 'Write', 'tool_input': {
+                'file_path': str(path), 'content': 'unbound'}})['decision'], 'deny')
+        value = diagnostic.plan(self.root, staged['candidate_dir'])
+        proposal = diagnostic.propose(self.root, RUN, staged['candidate_dir'], value['plan_hash'])
+        self.assertEqual(diagnostic.execute(self.root, diagnostic.authorize(self.root, proposal))['repair_result'], 'PASS')
+
+    def test_secondary_context_bound_source_update_and_primary_blocker_denial(self):
+        self.secondary_context()
+        request = self.staging_request()
+        raw = json.dumps(dict(self.scenario, screen_id='PAGE-FIXTURE')).encode()
+        request['candidates'] = [{'target': SOURCE, 'diagnostic_ids': request['candidates'][0]['diagnostic_ids'],
+            'schema': compatibility.contract_for(SOURCE)[1], 'artifact_id': self.scenario['scenario_id'],
+            'content_b64': repair.encode(raw), 'sha256': repair.sha(raw)}]
+        with repair.execution_scope(self.root, RUN, None), self.assertRaises(ValueError):
+            diagnostic.stage(self.root, RUN, json.dumps(request))
+        child = ExecutionIdentity(self.fixture.proof.request, 'SUBAGENT', 'synthetic-runtime', 'synthetic-child',
+                                  parent_session_id='synthetic-main', delegation_id='synthetic-child-delegation')
+        with repair.execution_scope(self.root, RUN, child), self.assertRaises(ValueError):
+            diagnostic.stage(self.root, RUN, json.dumps(request))
+        binding, report = diagnostic.context(self.root)
+        original = repair.guard._base_checks
+        def primary(facts, binding):
+            findings, states, resume = original(facts, binding)
+            return findings + [{'code': 'UPDATE_NOT_READY', 'disposition': 'fail'}], states, resume
+        with mock.patch.object(repair.guard, '_base_checks', side_effect=primary), self.assertRaises(ValueError):
+            diagnostic.stage(self.root, RUN, json.dumps(request))
+        staged = diagnostic.stage(self.root, RUN, json.dumps(request))
+        value = diagnostic.plan(self.root, staged['candidate_dir'])
+        self.assertEqual(value['repair_operations'][0]['operation'], 'UPDATE_DIAGNOSED_SOURCE')
+        proposal = diagnostic.propose(self.root, RUN, staged['candidate_dir'], value['plan_hash'])
+        self.assertEqual(diagnostic.execute(self.root, diagnostic.authorize(self.root, proposal))['repair_result'], 'PASS')
+        self.assertFalse((self.root / TARGET).exists())
+
     def test_missing_resolution_create_red_to_green_and_doctor_recheck(self):
         for i in range(1, 5):
             scenario = dict(self.scenario, scenario_id=f'SCN-RESOLUTION-{i}')

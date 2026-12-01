@@ -23,7 +23,10 @@ CONTEXT_PATHS = ('planning/mission/mission-state.yaml', 'planning/lifecycle/proc
                  '.mxagile/migration/state.yaml', 'mxagile-project.yaml',
                  '.mxagile/policies/project-compatibility.md', '.mxagile/policies/verification-scenario.md')
 RECOVERY_BLOCKERS = {'DOCTOR_BLOCKED', 'CONTRACT_MIGRATION_REQUIRED', 'CONTRACT_MIGRATION_PENDING',
-                     'CONTEXT_STALE_AFTER_UPDATE', 'CANONICAL_REPAIR_INCOMPLETE'}
+                     'CONTEXT_STALE_AFTER_UPDATE', 'CANONICAL_REPAIR_INCOMPLETE',
+                     'EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED',
+                     'AUXILIARY_INTERRUPTION_REQUIRES_RESYNC', 'CONTEXT_STALE_AFTER_HUMAN_RESOLUTION'}
+STAGING_ROOT = '.mxagile/state/runs/diagnostic-repair-candidates'
 _HOST_REQUEST = contextvars.ContextVar('diagnostic_repair_host_request', default=None)
 
 
@@ -136,10 +139,9 @@ def protected_candidate(root, relative, before, after):
     return entity
 
 
-def plan(root, candidate_dir):
+def build_plan(root, directory, files):
     root = Path(root).resolve()
     binding, report = context(root)
-    directory, files = candidate_inventory(candidate_dir)
     allowed = {}
     blocked = set()
     for finding in report['diagnostics']:
@@ -199,13 +201,148 @@ def plan(root, candidate_dir):
     return value
 
 
+def staging_record(root, directory):
+    parent = safe_path(root, STAGING_ROOT)
+    if not directory.is_relative_to(parent):
+        return None  # Existing externally supplied candidates confer no staging write authority.
+    relative = directory.relative_to(parent)
+    if len(relative.parts) != 2 or not re.fullmatch(r'RUN-[A-Za-z0-9-]{4,80}', relative.parts[0]) or not re.fullmatch(r'STAGE-[a-f0-9]{32}', relative.parts[1]):
+        repair.fail('REPAIR_STAGING_INVALID')
+    path = safe_path(root, directory.relative_to(root).as_posix() + '.json')
+    try:
+        record = json.loads(path.read_bytes())
+        if (record['record_hash'] != repair.sha(json.dumps({k: v for k, v in record.items() if k != 'record_hash'}, sort_keys=True).encode())
+                or record['run_id'] != relative.parts[0] or record['identity'] != repair.identity(root)
+                or repair.now() >= repair.parse_time(record['expiry'])):
+            repair.fail('REPAIR_STAGING_INVALID')
+        return record
+    except (OSError, ValueError, TypeError, KeyError):
+        repair.fail('REPAIR_STAGING_INVALID')
+
+
+def plan(root, candidate_dir):
+    root = Path(root).resolve()
+    directory, files = candidate_inventory(candidate_dir)
+    value = build_plan(root, directory, files)
+    record = staging_record(root, directory)
+    if record is not None and record['plan'] != value:
+        repair.fail('REPAIR_PRECONDITION_CHANGED')
+    return value
+
+
+def stage(root, run_id, encoded):
+    root = Path(root).resolve()
+    request, _ = actor(root, run_id)
+    repair._run(run_id, root)
+    try:
+        def unique(pairs):
+            value = {}
+            for key, item in pairs:
+                if key in value:
+                    raise ValueError('duplicate staging key')
+                value[key] = item
+            return value
+        if not isinstance(encoded, str) or len(encoded) > repair.MAX_BYTES * 2:
+            repair.fail('REPAIR_STAGING_INVALID')
+        value = json.loads(encoded if encoded.lstrip().startswith('{') else repair.decode(encoded), object_pairs_hook=unique)
+        if (set(value) != {'project_root', 'run_id', 'source_fingerprint', 'candidates'}
+                or value['project_root'] != str(root) or value['run_id'] != run_id
+                or not isinstance(value['candidates'], list) or not 1 <= len(value['candidates']) <= repair.MAX_PATHS):
+            repair.fail('REPAIR_STAGING_INVALID')
+        files, entries = {}, {}
+        for item in value['candidates']:
+            common = {'target', 'diagnostic_ids', 'schema', 'artifact_id'}
+            if set(item) not in (common | {'sha256', 'content_b64'}, common | {'artifact'}):
+                repair.fail('REPAIR_STAGING_INVALID')
+            relative = item['target']
+            exact_path(root, relative)
+            if relative.casefold() in {p.casefold() for p in files}:
+                repair.fail('REPAIR_SCOPE_VIOLATION')
+            if 'artifact' in item:
+                if not isinstance(item['artifact'], dict):
+                    repair.fail('REPAIR_STAGING_INVALID')
+                raw = (json.dumps(item['artifact'], ensure_ascii=False, indent=2) + '\n').encode()
+            else:
+                raw = repair.decode(item['content_b64'])
+                if repair.sha(raw) != item['sha256']:
+                    repair.fail('REPAIR_STAGING_INVALID')
+            if len(raw) > repair.MAX_BYTES or compatibility.contract_for(relative)[1] != item['schema']:
+                repair.fail('REPAIR_STAGING_INVALID')
+            files[relative], entries[relative] = raw, item
+    except (ValueError, TypeError, KeyError):
+        repair.fail('REPAIR_STAGING_INVALID')
+    request_hash = repair.sha(json.dumps(value, sort_keys=True).encode())
+    directory = safe_path(root, f'{STAGING_ROOT}/{run_id}/STAGE-{request_hash[:32]}')
+    with repair._lock(root):
+        active = repair.status(root)
+        if active and (active['state'] not in repair.TERMINAL or active.get('audit_status') != 'RECORDED'):
+            repair.fail('REPAIR_CONCURRENT_TRANSITION')
+        proposed = build_plan(root, directory, files)
+        if proposed['source_fingerprint'] != value['source_fingerprint']:
+            repair.fail('REPAIR_PRECONDITION_CHANGED')
+        for operation in proposed['repair_operations']:
+            item = entries[operation['path']]
+            if item['artifact_id'] != operation['entity_id'] or item['diagnostic_ids'] != operation['diagnostic_ids']:
+                repair.fail('REPAIR_STAGING_INVALID')
+        manifest = safe_path(root, directory.relative_to(root).as_posix() + '.json')
+        if directory.exists() or manifest.exists():
+            repair.fail('REPAIR_STAGING_REPLAY')
+        record = {'schema_version': 1, 'run_id': run_id, 'identity': repair.identity(root),
+                  'session_id': request.session_id, 'request_hash': request_hash,
+                  'expiry': authorization.expiry(), 'candidate_dir': str(directory),
+                  'schemas': {p: entries[p]['schema'] for p in files}, 'plan': proposed}
+        record['record_hash'] = repair.sha(json.dumps(record, sort_keys=True).encode())
+        directory.mkdir(parents=True, exist_ok=False)
+        try:
+            for relative, raw in files.items():
+                path = safe_path(directory, relative)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(safe_path(directory, relative), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            if build_plan(root, directory, candidate_inventory(directory)[1]) != proposed:
+                repair.fail('REPAIR_PRECONDITION_CHANGED')
+            repair._save(root, manifest.relative_to(root).as_posix(), record)
+        except Exception:
+            # Only files produced by this exact request may be removed; foreign bytes remain untouched.
+            for relative, raw in files.items():
+                path = safe_path(directory, relative)
+                if path.is_file() and path.read_bytes() == raw:
+                    path.unlink()
+            raise
+    return {'state': 'DIAGNOSTIC_CANDIDATES_STAGED', 'run_id': run_id, 'candidate_dir': str(directory),
+            'candidate_hashes': proposed['candidate_hashes'], 'plan_hash': proposed['plan_hash'],
+            'request_hash': request_hash, 'delivery_authorized': False}
+
+
+def staged_receipt(root, run_id, encoded):
+    try:
+        value = json.loads(encoded if encoded.lstrip().startswith('{') else repair.decode(encoded))
+        request_hash = repair.sha(json.dumps(value, sort_keys=True).encode())
+        directory = safe_path(root, f'{STAGING_ROOT}/{run_id}/STAGE-{request_hash[:32]}')
+        record = staging_record(root, directory)
+        if record is None or record['request_hash'] != request_hash or value['project_root'] != str(Path(root).resolve()) or value['run_id'] != run_id:
+            repair.fail('HOST_CONTROLLED_EXECUTION_REQUIRED')
+        current = plan(root, directory)
+        return {'state': 'DIAGNOSTIC_CANDIDATES_STAGED', 'run_id': run_id, 'candidate_dir': str(directory),
+                'candidate_hashes': current['candidate_hashes'], 'plan_hash': current['plan_hash'],
+                'request_hash': request_hash, 'delivery_authorized': False}
+    except (ValueError, TypeError, KeyError):
+        repair.fail('HOST_CONTROLLED_EXECUTION_REQUIRED')
+
+
 def validate(root, value):
     if plan(root, value['candidate_dir']) != value:
         repair.fail('REPAIR_PRECONDITION_CHANGED')
 
 
 def propose(root, run_id, candidate_dir, expected_hash):
-    actor(root, run_id)
+    request, _ = actor(root, run_id)
+    staged = staging_record(Path(root).resolve(), Path(candidate_dir).absolute())
+    if staged is not None and (staged['run_id'] != run_id or staged['session_id'] != request.session_id):
+        repair.fail('REPAIR_HOST_REQUEST_NOT_BOUND')
     if os.environ.get('MXAGILE_RUN_ID') not in (None, '', run_id):
         repair.fail('REPAIR_RUN_NOT_ATTESTED')
     with repair._lock(root):
@@ -371,6 +508,31 @@ def controlled_call(root, args, *, payload=None):
     if not args or args[0] != 'repair':
         repair.fail('REPAIR_SCOPE_VIOLATION')
     flags = args[1:]
+    if '--stage' in flags:
+        if flags.count('--stage') != 1:
+            repair.fail('REPAIR_SCOPE_VIOLATION')
+        selectors = [x for x in flags if x != '--stage']
+        if len(selectors) != 8:
+            repair.fail('REPAIR_SCOPE_VIOLATION')
+        pairs = dict(zip(selectors[::2], selectors[1::2]))
+        if (len(pairs) != 4 or set(pairs) != {'--project-root', '--run-id', '--format', '--staging-request'}
+                or pairs['--format'] != 'json' or not Path(pairs['--project-root']).is_absolute()
+                or Path(pairs['--project-root']).resolve() != root):
+            repair.fail('REPAIR_SCOPE_VIOLATION')
+        from execution_identity import identity_request
+        request = identity_request(root, pairs['--run-id'], payload) if isinstance(payload, dict) else None
+        if request is not None:
+            host_run = os.environ.get('MXAGILE_RUN_ID', '')
+            if not re.fullmatch(r'RUN-[A-Za-z0-9-]{4,80}', host_run):
+                host_run = repair.technical_run(root, request.session_id)
+            if request.run_id != host_run or request.tool_name not in {'Bash', 'powershell', 'functions.powershell', 'run_in_terminal'}:
+                repair.fail('REPAIR_HOST_REQUEST_NOT_BOUND')
+        token = _HOST_REQUEST.set(request)
+        try:
+            stage(root, pairs['--run-id'], pairs['--staging-request'])
+        finally:
+            _HOST_REQUEST.reset(token)
+        return 'doctor_bounded_repair'
     action = [x for x in flags if x in {'--apply', '--dry-run'}]
     if len(action) != 1:
         repair.fail('REPAIR_SCOPE_VIOLATION')

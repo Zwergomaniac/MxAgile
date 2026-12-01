@@ -3843,6 +3843,8 @@ def main() -> int:
     mode.add_argument('--dry-run', action='store_true')
     mode.add_argument('--apply', action='store_true')
     mode.add_argument('--apply-safe', action='store_true')
+    mode.add_argument('--stage', action='store_true', help='host-controlled diagnostic candidate staging only')
+    parser.add_argument('--staging-request', help='inline JSON or base64-encoded exact diagnostic candidates; requires repair --stage')
     migration_scope = parser.add_mutually_exclusive_group()
     migration_scope.add_argument('--record-only', action='store_true', help='persist reconciliation without source repairs (migrate --apply-safe only)')
     migration_scope.add_argument('--contract-only', action='store_true', help='apply only lossless versioned contract normalizations, not assignments or ordinary source repairs (migrate --apply-safe only)')
@@ -3865,6 +3867,11 @@ def main() -> int:
     parser.add_argument('--require-board-smoke', action='store_true',
                         help='like --board-smoke, but an UNAVAILABLE smoke (no browser) also exits 4')
     args = parser.parse_args()
+    if args.stage or args.staging_request:
+        if (args.command != 'repair' or not args.stage or not args.staging_request or not args.run_id
+                or args.candidate_dir or args.candidate_file or args.target_path or args.plan_hash
+                or args.board_smoke or args.require_board_smoke):
+            parser.error('Staging requires repair --stage --run-id --staging-request only.')
     from build_project_status import build_status
     root = args.project_root.resolve()
     if args.command == 'doctor' and (args.apply or args.plan_hash or args.candidate_dir):
@@ -3946,6 +3953,12 @@ def main() -> int:
             result = resync_preflight(root, args.mission_id, args.wave, args.phase)
             print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
             return 0 if result['state'] == 'READY_FOR_RESYNC' else 2
+        if args.command == 'repair' and args.stage:
+            _doctor_repair_runtime()
+            import diagnostic_repair
+            result = diagnostic_repair.staged_receipt(root, args.run_id, args.staging_request)
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
+            return 0
         report = build_status(root)['compatibility']
         if args.command == 'repair':
             if args.candidate_dir:
