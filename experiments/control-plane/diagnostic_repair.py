@@ -28,6 +28,11 @@ RECOVERY_BLOCKERS = {'DOCTOR_BLOCKED', 'CONTRACT_MIGRATION_REQUIRED', 'CONTRACT_
                      'AUXILIARY_INTERRUPTION_REQUIRES_RESYNC', 'CONTEXT_STALE_AFTER_HUMAN_RESOLUTION'}
 STAGING_ROOT = '.mxagile/state/runs/diagnostic-repair-candidates'
 _HOST_REQUEST = contextvars.ContextVar('diagnostic_repair_host_request', default=None)
+_HOST_REQUEST_SEAL = object()
+
+
+def _bind_host_request(request):
+    return (request, tuple(vars(request).items()), _HOST_REQUEST_SEAL) if request is not None else None
 
 
 def exact_path(root, relative):
@@ -232,8 +237,9 @@ def plan(root, candidate_dir):
 
 def stage(root, run_id, encoded):
     root = Path(root).resolve()
-    request, _ = actor(root, run_id)
-    repair._run(run_id, root)
+    request, observed = actor(root, run_id)
+    if observed.get('kind') != 'HOST_BOUND_DIAGNOSTIC_REQUEST':
+        repair._run(run_id, root)
     try:
         def unique(pairs):
             value = {}
@@ -382,7 +388,7 @@ def validator(root, record):
 
 
 def actor(root, run_id):
-    from execution_identity import ExecutionIdentity, resolve_identity, summary
+    from execution_identity import ExecutionIdentity, IdentityRequest, resolve_identity, summary
     proof = repair._EXECUTION_IDENTITY.get()
     if proof is not None:
         if (type(proof) is not ExecutionIdentity or resolve_identity(proof.request, lambda request: proof) is None
@@ -390,8 +396,13 @@ def actor(root, run_id):
                 or proof.request.run_id != run_id):
             repair.fail('REPAIR_EXECUTION_IDENTITY_NOT_ATTESTED')
         return proof.request, summary(proof)
-    request = _HOST_REQUEST.get()
-    if request is None or request.project_root != str(Path(root).resolve()) or request.run_id != run_id:
+    binding = _HOST_REQUEST.get()
+    if type(binding) is not tuple or len(binding) != 3 or binding[2] is not _HOST_REQUEST_SEAL:
+        repair.fail('REPAIR_HOST_REQUEST_NOT_BOUND')
+    request, fields, _ = binding
+    if (type(request) is not IdentityRequest or tuple(vars(request).items()) != fields
+            or request.project_root != str(Path(root).resolve()) or request.run_id != run_id
+            or run_id != (os.environ.get('MXAGILE_RUN_ID') or repair.technical_run(root, request.session_id))):
         repair.fail('REPAIR_HOST_REQUEST_NOT_BOUND')
     return request, {'kind': 'HOST_BOUND_DIAGNOSTIC_REQUEST', 'session_id': request.session_id,
                      'tool_use_id': request.tool_use_id, 'arguments_sha256': request.arguments_sha256,
@@ -527,7 +538,7 @@ def controlled_call(root, args, *, payload=None):
                 host_run = repair.technical_run(root, request.session_id)
             if request.run_id != host_run or request.tool_name not in {'Bash', 'powershell', 'functions.powershell', 'run_in_terminal'}:
                 repair.fail('REPAIR_HOST_REQUEST_NOT_BOUND')
-        token = _HOST_REQUEST.set(request)
+        token = _HOST_REQUEST.set(_bind_host_request(request))
         try:
             stage(root, pairs['--run-id'], pairs['--staging-request'])
         finally:
@@ -560,7 +571,7 @@ def controlled_call(root, args, *, payload=None):
                 host_run = repair.technical_run(root, request.session_id)
             if request.run_id != host_run:
                 repair.fail('REPAIR_HOST_REQUEST_NOT_BOUND', 'run differs from native host request')
-        token = _HOST_REQUEST.set(request)
+        token = _HOST_REQUEST.set(_bind_host_request(request))
         try:
             actor(root, pairs['--run-id'])
             record = propose(root, pairs['--run-id'], pairs['--candidate-dir'], pairs['--plan-hash'])

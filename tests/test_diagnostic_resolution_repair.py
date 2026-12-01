@@ -154,6 +154,93 @@ class DiagnosticResolutionTests(unittest.TestCase):
         proposal = diagnostic.propose(self.root, RUN, staged['candidate_dir'], value['plan_hash'])
         self.assertEqual(diagnostic.execute(self.root, diagnostic.authorize(self.root, proposal))['repair_result'], 'PASS')
 
+    def test_fresh_native_host_stages_and_applies_without_run_env_or_own_write_journal(self):
+        self.secondary_context()
+        session = 'synthetic-fresh-native'
+        native_run = repair.technical_run(self.root, session)
+        request = self.staging_request()
+        request['run_id'] = native_run
+        request['candidates'][0].pop('sha256'); request['candidates'][0].pop('content_b64')
+        request['candidates'][0]['artifact'] = self.page
+        encoded = json.dumps(request)
+        tool = self.root / '.mxagile/tools/project_compatibility.py'
+        command = f'python -B "{tool}" repair --stage --project-root "{self.root}" --run-id {native_run} --format json --staging-request \'{encoded}\''
+        payload = {'session_id': session, 'tool_use_id': 'fresh-native-stage',
+                   'tool_name': 'Bash', 'tool_input': {'command': command}}
+        with mock.patch.dict(os.environ), repair.execution_scope(self.root, native_run, None), \
+                mock.patch('framework_update_recovery.verify_recovery_tools'):
+            os.environ.pop('MXAGILE_RUN_ID', None)
+            self.assertNotIn('MXAGILE_RUN_ID', os.environ)
+            self.assertIsNone(repair._EXECUTION_IDENTITY.get())
+            self.assertFalse((self.root / repair.JOURNAL_PATH).exists())
+            result = enforcement.decide(self.root, payload)
+            self.assertEqual(result['decision'], 'allow', result)
+            staged = diagnostic.staged_receipt(self.root, native_run, encoded)
+            self.assertEqual(enforcement.decide(self.root, payload)['decision'], 'deny')
+            self.assertFalse((self.root / TARGET).exists())
+            value = diagnostic.plan(self.root, staged['candidate_dir'])
+            apply = f'python -B "{tool}" repair --apply --project-root "{self.root}" --candidate-dir "{staged["candidate_dir"]}" --format json --run-id {native_run} --plan-hash {value["plan_hash"]}'
+            payload['tool_use_id'] = 'fresh-native-apply'
+            payload['tool_input']['command'] = apply
+            result = enforcement.decide(self.root, payload)
+            self.assertEqual(result['decision'], 'allow', result)
+            receipt = diagnostic.applied_receipt(self.root, native_run, value['plan_hash'], staged['candidate_dir'])
+            self.assertEqual(receipt['repair_result'], 'PASS', receipt)
+            self.assertEqual(receipt['authorizing_actor']['execution_role'], 'UNKNOWN')
+            self.assertFalse((self.root / repair.JOURNAL_PATH).exists())
+            self.assertNotIn('MXAGILE_RUN_ID', os.environ)
+            self.assertIsNone(repair._EXECUTION_IDENTITY.get())
+            self.assertIsNone(diagnostic._HOST_REQUEST.get())
+            self.assertEqual(enforcement.decide(self.root, payload)['decision'], 'deny')
+            normal = {'tool_name': 'Write', 'tool_input': {'file_path': str(self.root / 'scratch.txt'), 'content': 'unbound'}}
+            self.assertEqual(enforcement.decide(self.root, normal)['decision'], 'deny')
+
+    def test_fresh_native_host_identity_and_candidate_mutations_remain_denied(self):
+        self.secondary_context()
+        session = 'synthetic-fresh-negative'
+        native_run = repair.technical_run(self.root, session)
+        request = self.staging_request()
+        request['run_id'] = native_run
+        encoded = json.dumps(request)
+        tool = self.root / '.mxagile/tools/project_compatibility.py'
+        command = f'python -B "{tool}" repair --stage --project-root "{self.root}" --run-id {native_run} --format json --staging-request \'{encoded}\''
+        payload = {'session_id': session, 'tool_use_id': 'fresh-native-negative',
+                   'tool_name': 'Bash', 'tool_input': {'command': command}}
+        with mock.patch.dict(os.environ), repair.execution_scope(self.root, native_run, None), \
+                mock.patch('framework_update_recovery.verify_recovery_tools'):
+            os.environ.pop('MXAGILE_RUN_ID', None)
+            raw_request = IdentityRequest(str(self.root), native_run, session, 'unchecked-request', 'Bash', '0' * 64)
+            token = diagnostic._HOST_REQUEST.set(raw_request)
+            try:
+                with self.assertRaises(repair.RepairError):
+                    diagnostic.actor(self.root, native_run)
+            finally:
+                diagnostic._HOST_REQUEST.reset(token)
+            for key, value in (('session_id', 'foreign-session'), ('tool_use_id', ''), ('session_id', '')):
+                changed = dict(payload, **{key: value})
+                self.assertEqual(enforcement.decide(self.root, changed)['decision'], 'deny')
+            def corrupt_bound_request(root, run_id, contents):
+                bound = diagnostic._HOST_REQUEST.get()[0]
+                object.__setattr__(bound, 'arguments_sha256', 'f' * 64)
+                diagnostic.actor(root, run_id)
+            with mock.patch.object(diagnostic, 'stage', side_effect=corrupt_bound_request):
+                self.assertEqual(enforcement.decide(self.root, payload)['decision'], 'deny')
+            self.assertFalse((self.root / diagnostic.STAGING_ROOT).exists())
+            self.assertEqual(enforcement.decide(self.root, payload)['decision'], 'allow')
+            staged = diagnostic.staged_receipt(self.root, native_run, encoded)
+            value = diagnostic.plan(self.root, staged['candidate_dir'])
+            apply = f'python -B "{tool}" repair --apply --project-root "{self.root}" --candidate-dir "{staged["candidate_dir"]}" --format json --run-id {native_run} --plan-hash {value["plan_hash"]}'
+            payload['tool_use_id'] = 'fresh-native-negative-apply'
+            payload['tool_input']['command'] = apply
+            foreign = dict(payload, session_id='foreign-session')
+            self.assertEqual(enforcement.decide(self.root, foreign)['decision'], 'deny')
+            candidate = Path(staged['candidate_dir']) / TARGET
+            candidate.write_bytes(candidate.read_bytes() + b'\n# unbound mutation\n')
+            self.assertEqual(enforcement.decide(self.root, payload)['decision'], 'deny')
+            self.assertFalse((self.root / TARGET).exists())
+            self.assertFalse((self.root / repair.JOURNAL_PATH).exists())
+            self.assertIsNone(diagnostic._HOST_REQUEST.get())
+
     def test_secondary_context_bound_source_update_and_primary_blocker_denial(self):
         self.secondary_context()
         request = self.staging_request()
