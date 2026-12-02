@@ -62,7 +62,7 @@ class MaintainerRecoveryTests(unittest.TestCase):
         reference = 'USER-synthetic-fixture'
         journal_hash = None
         witness = None
-        if action == 'resume':
+        if action in ('resume', 'orphan-resume'):
             journal_hash = recovery.sha(Path(journal).read_bytes())
             # Resume reads the earlier external capture, never manufactures one from journal.
             packet_path = Path(self.request['window_capture']['packet_path'])

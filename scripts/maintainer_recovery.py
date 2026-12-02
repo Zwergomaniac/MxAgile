@@ -25,6 +25,16 @@ OLD_CORE = '4b5feddeee46d7d95ff12413ed846709e21f52ce'
 STORE = '.mxagile/state/runs/doctor-repair/maintainer-recovery'
 _APPROVAL_SEAL = object()
 _WINDOW_SEAL = object()
+_ORPHAN_WINDOW_SEAL = object()
+ORPHAN_CLASS = 'CURRENT_OPERATOR_HELD_QUIESCENCE_V1'
+
+
+def is_orphan(request):
+    return request.get('schema_version') == 2 and request.get('evidence_class') == ORPHAN_CLASS
+
+
+def operation_action(request, resume=False):
+    return ('orphan-resume' if resume else 'orphan-retire') if is_orphan(request) else ('resume' if resume else 'retire')
 
 
 @dataclass(frozen=True)
@@ -312,6 +322,137 @@ class MaintenanceWindow:
             handle.close()
 
 
+def validate_orphan_evidence(request):
+    root = Path(request['root'])
+    history = request['original_host_history']
+    scope = request['scope_inventory']
+    if (not isinstance(history, dict) or set(history) != {'pid', 'host_exit', 'descendant_exit'}
+            or type(history['pid']) is not int or history['pid'] <= 0
+            or history['host_exit'] != 'UNKNOWN' or history['descendant_exit'] != 'UNKNOWN'):
+        deny('ORPHAN_HISTORY_MUST_REMAIN_UNKNOWN')
+    if (not isinstance(scope, dict) or set(scope) != {'root', 'original_run_id', 'operator', 'launch_paths', 'process_names'}
+            or scope['root'] != request['root'] or scope['original_run_id'] != request['original_run_id']
+            or scope['operator'] != request['operator']
+            or not isinstance(scope['launch_paths'], list) or not scope['launch_paths']
+            or not isinstance(scope['process_names'], list) or not scope['process_names']
+            or any(not isinstance(p, str) or not Path(p).is_absolute() or str(Path(p).resolve()) != p
+                   for p in scope['launch_paths'])
+            or any(not isinstance(n, str) or not re.fullmatch(r'[a-z0-9_.-]+[.]exe', n)
+                   for n in scope['process_names'])):
+        deny('ORPHAN_CURRENT_SCOPE_REQUIRED')
+    evidence = request['orphan_evidence']
+    if not isinstance(evidence, dict) or set(evidence) != {'history', 'scope'}:
+        deny('ORPHAN_EXTERNAL_EVIDENCE_REQUIRED')
+    for name, value in (('history', {'root':request['root'], 'original_run_id':request['original_run_id'], **history}),
+                        ('scope', scope)):
+        pointer = evidence[name]
+        if (not isinstance(pointer, dict) or set(pointer) != {'path','sha256'}
+                or not isinstance(pointer['path'], str) or not Path(pointer['path']).is_absolute()
+                or Path(pointer['path']).resolve().is_relative_to(root)
+                or not isinstance(pointer['sha256'], str) or not re.fullmatch('[a-f0-9]{64}', pointer['sha256'])
+                or Path(pointer['path']).resolve() in {Path(p) for p in request['window_capture'].values()}):
+            deny('ORPHAN_EXTERNAL_EVIDENCE_REQUIRED')
+        if read_json(pointer['path'], pointer['sha256']) != value:
+            deny('ORPHAN_EXTERNAL_EVIDENCE_CHANGED')
+
+
+def orphan_process_rows(request, bundle, *, held_handles=None):
+    validate_orphan_evidence(request)
+    pwsh = next((p for p in bundle['runtime_files'] if Path(p).name.lower() == 'pwsh.exe'), None)
+    if pwsh is None:
+        deny('PROCESS_RUNTIME_NOT_MANIFESTED')
+    scope = request['scope_inventory']
+    literals = [request['root'], str(Path(__file__).resolve()), *scope['launch_paths']]
+    needles = ','.join("'" + p.replace("'", "''").replace('\\', '/').lower() + "'" for p in literals)
+    names = ','.join("'" + n + "'" for n in scope['process_names'])
+    script = """$ErrorActionPreference='Stop'; $needles=@(NEEDLES); $names=@(NAMES);
+    $all=@(Get-CimInstance Win32_Process | Where-Object {$_.ProcessId -ne $PID});
+    $ids=@($all | Where-Object {$c=$_.CommandLine; $_.Name.ToLowerInvariant() -in $names -or ($c -and @($needles | Where-Object {$c.Replace('\\','/').ToLowerInvariant().Contains($_)}).Count -gt 0)} | ForEach-Object {$_.ProcessId});
+    do {$before=$ids.Count; $ids=@($ids + @($all | Where-Object {$_.ParentProcessId -in $ids} | ForEach-Object {$_.ProcessId}) | Select-Object -Unique)} while($before -ne $ids.Count);
+    $unknown=@($all | Where-Object {-not $_.CommandLine -and ($_.Name -match '^python|^py[.]exe$' -or $_.Name.ToLowerInvariant() -in $names -or $_.ProcessId -in $ids)} | ForEach-Object {$_.ProcessId});
+    @{historical_pid_present=@($all | Where-Object {$_.ProcessId -eq HISTORICAL}).Count -gt 0;
+      unknown=$unknown;rows=@($all | Where-Object {$_.ProcessId -in $ids} | ForEach-Object {@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;name=$_.Name;image=$_.ExecutablePath;command=$_.CommandLine}})} | ConvertTo-Json -Depth 6 -Compress"""
+    script = script.replace('NEEDLES', needles).replace('NAMES', names).replace('HISTORICAL', str(request['original_host_history']['pid']))
+    value = json.loads(subprocess.run([pwsh, '-NoProfile', '-NonInteractive', '-Command', script],
+        capture_output=True, text=True, timeout=15, check=True).stdout)
+    if value['historical_pid_present']:
+        deny('ORPHAN_HISTORICAL_PID_PRESENT_UNBOUND')
+    held = held_handles or {}
+    exited = {pid for pid,h in held.items() if type(h) is ProcessHandle and h.handle and h.command_observed and not h.alive()}
+    if any(pid not in exited for pid in value['unknown']):
+        deny('ORPHAN_CURRENT_WRITER_UNOBSERVABLE')
+    return [row for row in value['rows'] if row['pid'] != os.getpid() and row['pid'] not in exited]
+
+
+class OrphanMaintenanceWindow:
+    """Current handle exits; historical host/descendant exit deliberately stays UNKNOWN."""
+    def __init__(self, request, bundle, timeout=120):
+        self.request, self.bundle, self.timeout = request, bundle, timeout
+        self.expected = {row['pid']:row for row in request['observed_writers']}
+        self.handles = {}
+        self.closed = False
+
+    def __enter__(self):
+        try:
+            for row in self.expected.values():
+                self.handles[row['pid']] = ProcessHandle.from_observed(row)
+            rows = orphan_process_rows(self.request, self.bundle, held_handles=self.handles)
+            if {row['pid'] for row in rows} != set(self.expected):
+                deny('ORPHAN_CURRENT_WRITER_SET_CHANGED')
+            for row in rows:
+                handle = ProcessHandle(row)
+                try:
+                    if handle.identity != self.expected[row['pid']]:
+                        deny('ORPHAN_CURRENT_WRITER_IDENTITY_CHANGED')
+                finally:
+                    handle.close()
+            if self.handles:
+                print('OPERATOR_CLOSE_REQUIRED ' + json.dumps(list(self.expected.values())), file=sys.stderr, flush=True)
+            deadline = time.monotonic() + self.timeout
+            while any(h.alive() for h in self.handles.values()):
+                if any(row['pid'] not in self.handles for row in orphan_process_rows(self.request, self.bundle, held_handles=self.handles)):
+                    deny('ORPHAN_NEW_WRITER_DURING_CLOSURE')
+                if time.monotonic() >= deadline:
+                    deny('ORPHAN_CURRENT_WRITER_STILL_ACTIVE')
+                time.sleep(0.1)
+            self.closed = True
+            self.check()
+            return self
+        except BaseException:
+            self.__exit__()
+            raise
+
+    def check(self):
+        if not self.closed or any(h.alive() for h in self.handles.values()):
+            deny('ORPHAN_CURRENT_WRITER_STILL_ACTIVE')
+        if orphan_process_rows(self.request, self.bundle, held_handles=self.handles):
+            deny('ORPHAN_NEW_OR_UNKNOWN_WRITER_DURING_HOLD')
+
+    @property
+    def proof(self):
+        return {'kind':ORPHAN_CLASS, 'writers':list(self.expected.values()),
+                'admission':'EXPLICIT_OPERATOR_NO_NEW_WRITER_HOLD',
+                'original_host_history':self.request['original_host_history'],
+                'scope_hash':digest(self.request['scope_inventory']),
+                'observed_at':datetime.now(timezone.utc).isoformat()}
+
+    def __exit__(self, *unused):
+        for handle in self.handles.values():
+            handle.close()
+
+
+def orphan_window_approval(request, window):
+    if (not is_orphan(request) or type(window) is not OrphanMaintenanceWindow or not window.closed
+            or list(window.expected.values()) != request['observed_writers']
+            or set(window.handles) != set(window.expected)
+            or any(type(h) is not ProcessHandle or h.identity != window.expected[pid] or h.alive()
+                   for pid,h in window.handles.items())):
+        deny('VALIDATED_CURRENT_ORPHAN_WINDOW_REQUIRED')
+    window.check()
+    validate_window_proof(request, window.proof)
+    return WindowApproval(request['request_hash'], json.dumps(window.proof, sort_keys=True), window.check, _ORPHAN_WINDOW_SEAL)
+
+
 def paths(nonce, repair_id, audit_hashes=None, audit_month=None):
     base = f'{STORE}/{nonce}'
     result = {'journal': base + '/journal.json', 'active': '.mxagile/state/runs/doctor-repair/active.json',
@@ -351,7 +492,11 @@ def validate_request(request, bundle):
     fields = {'schema_version', 'nonce', 'root', 'repair_id', 'original_run_id', 'proposal_hash',
               'plan_hash', 'bundle', 'operator', 'write_paths', 'original_hashes', 'host',
               'observed_writers', 'request_hash', 'read_paths', 'audit_hashes', 'audit_month', 'window_capture'}
-    if not isinstance(request, dict) or set(request) != fields or request['schema_version'] != 1:
+    orphan = isinstance(request, dict) and is_orphan(request)
+    if orphan:
+        fields = (fields - {'host'}) | {'evidence_class', 'original_host_history', 'scope_inventory', 'orphan_evidence'}
+    if (not isinstance(request, dict) or set(request) != fields
+            or request['schema_version'] != (2 if orphan else 1)):
         deny('REQUEST_GRAMMAR_INVALID')
     for name, pattern in (('nonce', r'[a-f0-9]{32}'), ('repair_id', r'REPAIR-[a-f0-9]{32}'),
                           ('original_run_id', r'RUN-[A-Za-z0-9-]{4,80}'),
@@ -384,13 +529,25 @@ def validate_request(request, bundle):
             {k:v for k,v in request.items() if k != 'request_hash'})):
         deny('REQUEST_OR_CODE_CHANGED')
     identity_fields = {'pid', 'parent', 'birth', 'image', 'image_sha256', 'command_sha256'}
-    if (not isinstance(request['observed_writers'], list) or not request['observed_writers']
+    if (not isinstance(request['observed_writers'], list) or (not orphan and not request['observed_writers'])
             or any(not isinstance(row, dict) or set(row) != identity_fields
                    or type(row['pid']) is not int or row['pid'] <= 0
                    for row in request['observed_writers'])
             or len({row['pid'] for row in request['observed_writers']}) != len(request['observed_writers'])
-            or request['host'] not in request['observed_writers']):
+            or (not orphan and request['host'] not in request['observed_writers'])):
         deny('COMPLETE_OBSERVED_WRITER_IDENTITIES_REQUIRED')
+    if orphan:
+        validate_orphan_evidence(request)
+        if any(type(row['parent']) is not int or row['parent'] < 0
+               or not isinstance(row['birth'], str) or not re.fullmatch(r'[1-9][0-9]*', row['birth'])
+               or not isinstance(row['image'], str) or not Path(row['image']).is_absolute()
+               or str(Path(row['image']).resolve()) != row['image']
+               or any(not isinstance(row[name], str) or not re.fullmatch('[a-f0-9]{64}', row[name])
+                      for name in ('image_sha256','command_sha256'))
+               for row in request['observed_writers']):
+            deny('ORPHAN_CURRENT_WRITER_IDENTITIES_INVALID')
+        if any(row['pid'] == request['original_host_history']['pid'] for row in request['observed_writers']):
+            deny('ORPHAN_HISTORICAL_HOST_CANNOT_BE_CURRENT_WRITER')
     return root
 
 
@@ -514,6 +671,52 @@ def inspect(root, repair_id, run_id, proposal_hash, plan_hash, host_pid, bundle,
     return request
 
 
+def orphan_inspect(root, repair_id, run_id, proposal_hash, plan_hash, bundle, *,
+                   history_path, history_hash, scope_path, scope_hash, packet_path, ack_path):
+    history = read_json(history_path, history_hash)
+    scope = read_json(scope_path, scope_hash)
+    if (not isinstance(history, dict)
+            or set(history) != {'root','original_run_id','pid','host_exit','descendant_exit'}
+            or history['root'] != str(root) or history['original_run_id'] != run_id):
+        deny('ORPHAN_ORIGINAL_HISTORY_BINDING_MISMATCH')
+    capture = {'packet_path':str(packet_path), 'ack_path':str(ack_path)}
+    validate_capture_paths(root, capture)
+    runtime = load_runtime(root, bundle)
+    nonce = uuid.uuid4().hex
+    audit_hashes = audit_snapshot(root, runtime)
+    month = datetime.now(timezone.utc).strftime('%Y-%m')
+    pathmap = paths(nonce, repair_id, audit_hashes, month)
+    original = read_json(runtime['doctor_repair'].safe_path(root, pathmap['active']))
+    stage_path = Path(original['proposal']['candidate_dir'] + '.json').relative_to(root).as_posix()
+    request = {'schema_version':2, 'evidence_class':ORPHAN_CLASS, 'nonce':nonce, 'root':str(root),
+               'repair_id':repair_id, 'original_run_id':run_id, 'proposal_hash':proposal_hash, 'plan_hash':plan_hash,
+               'bundle':bundle, 'operator':actor(bundle), 'write_paths':pathmap, 'audit_hashes':audit_hashes,
+               'audit_month':month, 'window_capture':capture,
+               'read_paths':{'core':'.mxagile/state/core-provenance.json', 'stage':stage_path},
+               'original_host_history':{k:history[k] for k in ('pid','host_exit','descendant_exit')},
+               'scope_inventory':scope,
+               'orphan_evidence':{'history':{'path':str(Path(history_path).resolve()),'sha256':history_hash},
+                                  'scope':{'path':str(Path(scope_path).resolve()),'sha256':scope_hash}}}
+    validate_orphan_evidence(request)
+    existing_retirement(root, request)
+    record = current_state(root, request, runtime)
+    original_capability(root, request, record, runtime)
+    request['original_hashes'] = {name:sha(runtime['doctor_repair'].safe_path(root, relative).read_bytes())
+        for name,relative in {**request['read_paths'], **{name:pathmap[name] for name in ('active','receipt','capability')}}.items()}
+    if read_json(root / pathmap['receipt']) != record:
+        deny('ORIGINAL_RECEIPT_MISMATCH')
+    with contextlib.ExitStack() as stack:
+        handles = []
+        for row in orphan_process_rows(request, bundle):
+            handle = ProcessHandle(row)
+            stack.callback(handle.close)
+            handles.append(handle)
+        request['observed_writers'] = [h.identity for h in handles]
+    request['request_hash'] = digest(request)
+    validate_request(request, bundle)
+    return request
+
+
 def approve(request, approval_path, approval_hash, confirmed, human_reference, bundle):
     validate_capture_paths(Path(request['root']), request['window_capture'])
     approval = read_json(approval_path, approval_hash)
@@ -524,9 +727,10 @@ def approve(request, approval_path, approval_hash, confirmed, human_reference, b
             or approval['nonce'] != request['nonce'] or approval['operator'] != actor(bundle)
             or approval['operator'] != request['operator'] or approval['bundle_hash'] != digest(bundle)
             or approval['window_capture'] != request['window_capture']
-            or approval['no_new_writers_hold'] is not True or approval['action'] not in {'retire','resume'}
-            or (approval['action'] == 'retire' and (approval['journal_sha256'] is not None or approval['original_window_evidence'] is not None))
-            or (approval['action'] == 'resume' and (not isinstance(approval['journal_sha256'], str)
+            or approval['no_new_writers_hold'] is not True
+            or approval['action'] not in {operation_action(request), operation_action(request, True)}
+            or (approval['action'] == operation_action(request) and (approval['journal_sha256'] is not None or approval['original_window_evidence'] is not None))
+            or (approval['action'] == operation_action(request, True) and (not isinstance(approval['journal_sha256'], str)
                 or not re.fullmatch('[a-f0-9]{64}', approval['journal_sha256'])))):
         deny('ACTUAL_OPERATOR_APPROVAL_REQUIRED')
     evidence = approval['caller_decision_evidence']
@@ -558,7 +762,7 @@ def approve(request, approval_path, approval_hash, confirmed, human_reference, b
     if expiry.tzinfo is None or datetime.now(timezone.utc) >= expiry:
         deny('OPERATOR_APPROVAL_EXPIRED')
     packet = None
-    if approval['action'] == 'resume':
+    if approval['action'] == operation_action(request, True):
         witness = approval['original_window_evidence']
         if (not isinstance(witness, dict) or set(witness) != {'path','sha256'}
                 or witness['path'] != request['window_capture']['packet_path']
@@ -607,7 +811,7 @@ def persist_window_capture(request, packet, operator):
     """
     validate_request(request, request['bundle'])
     fields = refresh_operator(request, operator)
-    if fields['action'] != 'retire':
+    if fields['action'] != operation_action(request):
         deny('OPERATOR_APPROVAL_ACTION_MISMATCH')
     validate_window_packet(request, packet)
     if packet['caller_reference'] != fields['caller_reference']:
@@ -704,6 +908,19 @@ def validate_window_packet(request, packet):
 
 
 def validate_window_proof(request, proof):
+    if is_orphan(request):
+        if (not isinstance(proof, dict)
+                or set(proof) != {'kind','writers','admission','observed_at','original_host_history','scope_hash'}
+                or proof['kind'] != ORPHAN_CLASS or proof['writers'] != request['observed_writers']
+                or proof['original_host_history'] != request['original_host_history']
+                or proof['scope_hash'] != digest(request['scope_inventory'])
+                or proof['admission'] != 'EXPLICIT_OPERATOR_NO_NEW_WRITER_HOLD'):
+            deny('ORPHAN_CURRENT_WINDOW_EVIDENCE_REQUIRED')
+        validate_orphan_evidence(request)
+        observed = datetime.fromisoformat(proof['observed_at'])
+        if observed.tzinfo is None or observed > datetime.now(timezone.utc):
+            deny('ORIGINAL_WINDOW_OBSERVATION_INVALID')
+        return
     if (not isinstance(proof, dict) or set(proof) != {'kind','writers','admission','observed_at'}
             or proof['kind'] != 'POSITIVE_WINDOWS_HANDLE_EXIT'
             or proof['writers'] != request['observed_writers']
@@ -730,7 +947,7 @@ def resume_window_approval(request, operator, journal, bundle):
             or operator.request_hash != request['request_hash']):
         deny('VALIDATED_OPERATOR_APPROVAL_REQUIRED')
     fields = dict(operator.actor_fields)
-    if fields['action'] != 'resume':
+    if fields['action'] != operation_action(request, True):
         deny('OPERATOR_APPROVAL_ACTION_MISMATCH')
     packet = json.loads(fields['original_window_json'])
     validate_window_packet(request, packet)
@@ -738,10 +955,12 @@ def resume_window_approval(request, operator, journal, bundle):
         deny('INDEPENDENT_WINDOW_WITNESS_MISMATCH')
     verify_journal_capture(request, journal, fields)
     def check():
-        if process_rows(Path(request['root']), request['host']['pid'], bundle):
+        rows = orphan_process_rows(request, bundle) if is_orphan(request) else process_rows(Path(request['root']), request['host']['pid'], bundle)
+        if rows:
             deny('NEW_OR_UNKNOWN_WRITER_DURING_RESUME_HOLD')
     check()
-    return WindowApproval(request['request_hash'], json.dumps(packet['window'], sort_keys=True), check, _WINDOW_SEAL)
+    seal = _ORPHAN_WINDOW_SEAL if is_orphan(request) else _WINDOW_SEAL
+    return WindowApproval(request['request_hash'], json.dumps(packet['window'], sort_keys=True), check, seal)
 
 
 def encoded_store(value):
@@ -764,6 +983,10 @@ def transaction_values(root, request, original, cap, operator, stamp, audit_orig
                         'original_receipt_path':request['write_paths']['original_receipt'],
                         'original_receipt_sha256':request['original_hashes']['receipt'],
                         'staging_request_hash':read_json(root / request['read_paths']['stage'])['request_hash']})
+    if is_orphan(request):
+        terminal['failure_code'] = 'REPAIR_LEGACY_ORPHAN_RETIRED'
+        terminal['maintainer_retirement'].update(evidence_class=ORPHAN_CLASS,
+                                               original_host_history=request['original_host_history'])
     terminal['transitions'].append({'state':'REPAIR_FAILED','at':stamp})
     revoked = copy.deepcopy(cap)
     revoked['state'] = 'STALE'
@@ -784,6 +1007,10 @@ def transaction_values(root, request, original, cap, operator, stamp, audit_orig
              'payload':{'repair_id':request['repair_id'], 'proposal_hash':request['proposal_hash'], 'state':'REPAIR_FAILED',
                         'repair_result':'FAILED','retirement_request_hash':request['request_hash'],
                         'human_reference':operator['human_reference'],'retirement':'NONPASS_RETIRED'}}
+    if is_orphan(request):
+        event['payload'].update(evidence_class=ORPHAN_CLASS, original_host_history=request['original_host_history'])
+        revoked['audit'][-1]['result'].update(evidence_class=ORPHAN_CLASS,
+                                            original_host_history=request['original_host_history'])
     if events.validate_event(event):
         deny('RETIREMENT_EVENT_INVALID')
     return revoked, terminal, event
@@ -841,10 +1068,14 @@ def check_intermediates(root, request, original, cap, revoked, terminal, event, 
     return classifications, recorded
 
 
+def orphan_outcome(request):
+    return {'evidence_class':ORPHAN_CLASS, 'original_host_history':request['original_host_history']} if is_orphan(request) else {}
+
+
 def retirement_status(root, request):
     journal_path = root / request['write_paths']['journal']
     if not journal_path.exists():
-        return {'phase':'NOT_STARTED','request_hash':request['request_hash'],'PRODUCT_HOLD':True}
+        return {'phase':'NOT_STARTED','request_hash':request['request_hash'],'PRODUCT_HOLD':True, **orphan_outcome(request)}
     journal = read_json(journal_path)
     if journal.get('request') != request or journal.get('request_hash') != request['request_hash']:
         deny('RECOVERY_OPERATION_MISMATCH')
@@ -856,7 +1087,8 @@ def retirement_status(root, request):
                 deny('COMMITTED_RECEIPT_OR_CAPABILITY_CHANGED')
     return {'phase':journal['phase'],'request_hash':request['request_hash'],
             'retirement_result':'NONPASS_RETIRED' if journal['phase'] == 'COMMITTED' else 'HOLD_INCOMPLETE',
-            'repair_result':'FAILED' if journal['phase'] == 'COMMITTED' else None,'historical_only':True,'PRODUCT_HOLD':True}
+            'repair_result':'FAILED' if journal['phase'] == 'COMMITTED' else None,'historical_only':True,'PRODUCT_HOLD':True,
+            **orphan_outcome(request)}
 
 
 def verify_journal_capture(request, journal, fields):
@@ -880,12 +1112,13 @@ def retire(request, runtime, operator, window, *, resume=False, capture_callback
     if (type(operator) is not OperatorApproval or operator.seal is not _APPROVAL_SEAL
             or operator.request_hash != request['request_hash']):
         deny('VALIDATED_OPERATOR_APPROVAL_REQUIRED')
-    if (type(window) is not WindowApproval or window.seal is not _WINDOW_SEAL
+    expected_seal = _ORPHAN_WINDOW_SEAL if is_orphan(request) else _WINDOW_SEAL
+    if (type(window) is not WindowApproval or window.seal is not expected_seal
             or window.request_hash != request['request_hash']):
         deny('VALIDATED_NATIVE_OR_WITNESSED_WINDOW_REQUIRED')
     validated_operator = operator
     operator = dict(operator.actor_fields)
-    if operator['action'] != ('resume' if resume else 'retire'):
+    if operator['action'] != operation_action(request, resume):
         deny('OPERATOR_APPROVAL_ACTION_MISMATCH')
     repair, auth, io = runtime['doctor_repair'], runtime['bounded_authorization'], runtime['projection_io']
     pathmap = request['write_paths']
@@ -1035,12 +1268,13 @@ def retire(request, runtime, operator, window, *, resume=False, capture_callback
         journal.update(phase='COMMITTED', committed_at=datetime.now(timezone.utc).isoformat(), result='NONPASS_RETIRED')
         repair._save(root, pathmap['journal'], journal)
         return {'state':'COMMITTED','repair_result':'FAILED','retirement_result':'NONPASS_RETIRED',
-                'request_hash':request['request_hash'],'original_run_id':request['original_run_id'],'PRODUCT_HOLD':True}
+                'request_hash':request['request_hash'],'original_run_id':request['original_run_id'],'PRODUCT_HOLD':True,
+                **orphan_outcome(request)}
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument('action', choices=('inspect','retire','status'))
+    p.add_argument('action', choices=('inspect','retire','status','orphan-inspect','orphan-retire','orphan-status'))
     p.add_argument('--bundle-manifest', type=Path, required=True)
     p.add_argument('--bundle-sha256', required=True)
     p.add_argument('--project-root', type=Path)
@@ -1049,6 +1283,10 @@ def main(argv=None):
     p.add_argument('--proposal-hash')
     p.add_argument('--plan-hash')
     p.add_argument('--host-pid', type=int)
+    p.add_argument('--history-file', type=Path)
+    p.add_argument('--history-sha256')
+    p.add_argument('--scope-file', type=Path)
+    p.add_argument('--scope-sha256')
     p.add_argument('--window-packet-file', type=Path)
     p.add_argument('--window-ack-file', type=Path)
     p.add_argument('--request-file', type=Path)
@@ -1061,20 +1299,32 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         bundle = verify_bundle(args.bundle_manifest, args.bundle_sha256)
-        if args.action == 'inspect':
-            if not all((args.project_root,args.repair_id,args.original_run_id,args.proposal_hash,args.plan_hash,args.host_pid,args.window_packet_file,args.window_ack_file)) or any((args.request_file,args.request_sha256,args.approval_file,args.approval_sha256,args.human_confirmed,args.human_reference,args.resume)):
+        orphan_args = (args.history_file,args.history_sha256,args.scope_file,args.scope_sha256)
+        if args.action in ('inspect','orphan-inspect'):
+            common = (args.project_root,args.repair_id,args.original_run_id,args.proposal_hash,args.plan_hash,args.window_packet_file,args.window_ack_file)
+            selectors = orphan_args if args.action == 'orphan-inspect' else (args.host_pid,)
+            forbidden = (args.host_pid,) if args.action == 'orphan-inspect' else orphan_args
+            if not all((*common,*selectors)) or any((*forbidden,args.request_file,args.request_sha256,args.approval_file,args.approval_sha256,args.human_confirmed,args.human_reference,args.resume)):
                 deny('INSPECT_GRAMMAR_INVALID')
-            result = inspect(args.project_root.resolve(), args.repair_id, args.original_run_id, args.proposal_hash, args.plan_hash, args.host_pid, bundle,
-                             packet_path=args.window_packet_file, ack_path=args.window_ack_file)
+            if args.action == 'orphan-inspect':
+                result = orphan_inspect(args.project_root.resolve(), args.repair_id, args.original_run_id, args.proposal_hash, args.plan_hash, bundle,
+                    history_path=args.history_file, history_hash=args.history_sha256,
+                    scope_path=args.scope_file, scope_hash=args.scope_sha256,
+                    packet_path=args.window_packet_file, ack_path=args.window_ack_file)
+            else:
+                result = inspect(args.project_root.resolve(), args.repair_id, args.original_run_id, args.proposal_hash, args.plan_hash, args.host_pid, bundle,
+                                 packet_path=args.window_packet_file, ack_path=args.window_ack_file)
         else:
             if not args.request_file or not args.request_sha256:
                 deny('EXACT_REQUEST_REQUIRED')
             request = read_json(args.request_file, args.request_sha256)
             root = validate_request(request, bundle)
+            if is_orphan(request) != args.action.startswith('orphan-'):
+                deny('REQUEST_EVIDENCE_CLASS_ACTION_MISMATCH')
             if any((args.project_root, args.repair_id, args.original_run_id, args.proposal_hash, args.plan_hash, args.host_pid,
-                    args.window_packet_file, args.window_ack_file)):
+                    args.window_packet_file, args.window_ack_file, *orphan_args)):
                 deny('REQUEST_ACTION_GRAMMAR_INVALID')
-            if args.action == 'status':
+            if args.action in ('status','orphan-status'):
                 if any((args.approval_file,args.approval_sha256,args.human_confirmed,args.human_reference,args.resume)):
                     deny('STATUS_IS_READ_ONLY')
                 result = retirement_status(root, request)
@@ -1093,8 +1343,12 @@ def main(argv=None):
                 else:
                     if any(Path(path).exists() for path in request['window_capture'].values()):
                         deny('CAPTURE_DESTINATION_ALREADY_EXISTS')
-                    with MaintenanceWindow(root, request['host'], bundle, observed_writers=request['observed_writers']) as window:
-                        result = retire(request, runtime, operator, native_window_approval(request, window))
+                    if is_orphan(request):
+                        with OrphanMaintenanceWindow(request, bundle) as window:
+                            result = retire(request, runtime, operator, orphan_window_approval(request, window))
+                    else:
+                        with MaintenanceWindow(root, request['host'], bundle, observed_writers=request['observed_writers']) as window:
+                            result = retire(request, runtime, operator, native_window_approval(request, window))
         print(json.dumps(result, sort_keys=True, indent=2))
         return 0
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as exc:

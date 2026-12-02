@@ -9,8 +9,10 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -392,6 +394,218 @@ class JournalTests(unittest.TestCase):
         self.assertTrue(old.exists(), 'retirement must not invoke retention pruning of original evidence')
         self.assertEqual(old.read_bytes(), before)
         self.assert_preimages()
+
+
+class OrphanJournalTests(unittest.TestCase):
+    """Synthetic authority/window adapters; actual stores, capture ACK and audit bytes."""
+    def setUp(self):
+        self.case = JournalTests('test_plain_window_cannot_retire_even_with_validated_caller_transport')
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.request = self.case.request
+        self.root = self.case.root
+        self.request.pop('host')
+        self.request.update(schema_version=2, evidence_class=recovery.ORPHAN_CLASS, observed_writers=[],
+            original_host_history={'pid':2147483647,'host_exit':'UNKNOWN','descendant_exit':'UNKNOWN'},
+            scope_inventory={'root':str(self.root),'original_run_id':self.request['original_run_id'],
+                             'operator':self.request['operator'],'launch_paths':[str(self.root)],
+                             'process_names':['python.exe']})
+        self.request['orphan_evidence'] = {}
+        for name,value in (('history', {'root':str(self.root),'original_run_id':self.request['original_run_id'],
+                                      **self.request['original_host_history']}),
+                           ('scope', self.request['scope_inventory'])):
+            path = self.case.base.directory / ('orphan-' + name + '.json')
+            path.write_text(json.dumps(value), encoding='utf-8')
+            self.request['orphan_evidence'][name] = {'path':str(path),'sha256':recovery.sha(path.read_bytes())}
+        self.case.base.rehash()
+        self.proof = {'kind':recovery.ORPHAN_CLASS,'writers':[],
+                      'admission':'EXPLICIT_OPERATOR_NO_NEW_WRITER_HOLD',
+                      'original_host_history':self.request['original_host_history'],
+                      'scope_hash':recovery.digest(self.request['scope_inventory']),
+                      'observed_at':datetime.now(timezone.utc).isoformat()}
+
+    def approval(self, resume=False):
+        path, raw_hash, reference, evidence = self.case.base.approval_files(
+            action='orphan-resume' if resume else 'orphan-retire',
+            journal=self.root / self.request['write_paths']['journal'] if resume else None)
+        return recovery.approve(self.request, path, raw_hash, True, reference, self.request['bundle'])
+
+    def window(self):
+        return recovery.WindowApproval(self.request['request_hash'], json.dumps(self.proof),
+                                       lambda:None, recovery._ORPHAN_WINDOW_SEAL)
+
+    def test_orphan_prepared_capture_crash_resume_preserves_history_and_originals(self):
+        operator = self.approval()
+        save = repair._save
+        def crash(root, relative, value):
+            saved = save(root, relative, value)
+            if relative == self.request['write_paths']['journal'] and value['phase'] == 'PREPARED':
+                self.assertTrue(Path(self.request['window_capture']['packet_path']).exists())
+                self.assertTrue(Path(self.request['window_capture']['ack_path']).exists())
+                raise KeyboardInterrupt('synthetic fixture after actual PREPARED save')
+            return saved
+        with patch.object(recovery, 'current_state', return_value=copy.deepcopy(self.case.original)):
+            with patch.object(repair, '_save', side_effect=crash), self.assertRaises(KeyboardInterrupt):
+                recovery.retire(self.request, self.case.runtime, operator, self.window(),
+                    capture_callback=lambda packet:recovery.persist_window_capture(self.request, packet, operator))
+            journal_path = self.root / self.request['write_paths']['journal']
+            journal = recovery.read_json(journal_path)
+            self.assertEqual(journal['phase'], 'PREPARED')
+            packet = Path(self.request['window_capture']['packet_path']).read_bytes()
+            ack = Path(self.request['window_capture']['ack_path']).read_bytes()
+            resumed = self.approval(resume=True)
+            with patch.object(recovery, 'orphan_process_rows', return_value=[]):
+                window = recovery.resume_window_approval(self.request, resumed, journal, self.request['bundle'])
+                result = recovery.retire(self.request, self.case.runtime, resumed, window, resume=True)
+            self.assertEqual(result['state'], 'COMMITTED')
+            self.assertEqual(result['original_host_history']['host_exit'], 'UNKNOWN')
+            self.assertEqual(result['original_host_history']['descendant_exit'], 'UNKNOWN')
+            self.assertEqual(Path(self.request['window_capture']['packet_path']).read_bytes(), packet)
+            self.assertEqual(Path(self.request['window_capture']['ack_path']).read_bytes(), ack)
+            final = recovery.read_json(journal_path)
+            self.assertEqual(final['expected_terminal']['failure_code'], 'REPAIR_LEGACY_ORPHAN_RETIRED')
+            self.assertEqual(final['expected_event']['payload']['original_host_history'], self.request['original_host_history'])
+            for name in ('active','receipt','capability'):
+                self.assertEqual(recovery.sha((self.root/self.request['write_paths']['original_'+name]).read_bytes()),
+                                 self.request['original_hashes'][name])
+            first = recovery.retirement_status(self.root, self.request)
+            self.assertEqual(first, recovery.retirement_status(self.root, self.request))
+            self.assertEqual(first['retirement_result'], 'NONPASS_RETIRED')
+        self.case.assert_preimages()
+
+    def test_public_orphan_inspect_is_readonly_and_rejects_replacement_host(self):
+        argv = ['maintainer_recovery.py','orphan-inspect','--bundle-manifest','synthetic-manifest.json',
+                '--bundle-sha256','0'*64,'--project-root',str(self.root),
+                '--repair-id',self.request['repair_id'],'--original-run-id',self.request['original_run_id'],
+                '--proposal-hash',self.request['proposal_hash'],'--plan-hash',self.request['plan_hash'],
+                '--window-packet-file',self.request['window_capture']['packet_path'],
+                '--window-ack-file',self.request['window_capture']['ack_path']]
+        for name in ('history','scope'):
+            pointer = self.request['orphan_evidence'][name]
+            argv += ['--'+name+'-file',pointer['path'],'--'+name+'-sha256',pointer['sha256']]
+        before = {path.relative_to(self.root):path.read_bytes() for path in self.root.rglob('*') if path.is_file()}
+        for suffix,expected in (([],0),(['--host-pid','123'],2)):
+            output, errors = io.StringIO(), io.StringIO()
+            with patch.object(sys,'argv',argv+suffix), patch.object(sys,'stdout',output), patch.object(sys,'stderr',errors), \
+                 patch.object(recovery,'verify_bundle',return_value=self.request['bundle']), \
+                 patch.object(recovery,'load_runtime',return_value=self.case.runtime), \
+                 patch.object(recovery,'current_state',return_value=copy.deepcopy(self.case.original)), \
+                 patch.object(recovery,'orphan_process_rows',return_value=[]), \
+                 patch.object(recovery,'actor',return_value=self.request['operator']):
+                self.assertEqual(recovery.main(),expected,errors.getvalue())
+            if expected == 0:
+                public_request = json.loads(output.getvalue())
+                self.assertEqual(public_request['evidence_class'],recovery.ORPHAN_CLASS)
+                self.assertNotIn('host',public_request)
+                self.assertEqual(public_request['original_host_history']['host_exit'],'UNKNOWN')
+            else:self.assertIn('INSPECT_GRAMMAR_INVALID',errors.getvalue())
+        self.assertEqual(before,{path.relative_to(self.root):path.read_bytes() for path in self.root.rglob('*') if path.is_file()})
+
+    def test_public_status_rejects_cross_class_and_retires_only_with_orphan_approval(self):
+        self.case.base.api_request()
+        path = self.case.base.directory / 'public-orphan-request.json'
+        path.write_text(json.dumps(self.request), encoding='utf-8')
+        argv = ['maintainer_recovery.py','orphan-status','--bundle-manifest','synthetic-manifest.json',
+                '--bundle-sha256','0'*64,'--request-file',str(path),
+                '--request-sha256',recovery.sha(path.read_bytes())]
+        for action,code in (('orphan-status',0),('status',2),('retire',2),('orphan-retire',2)):
+            with self.subTest(action=action):
+                current = list(argv); current[1] = action
+                output, errors = io.StringIO(), io.StringIO()
+                with patch.object(sys,'argv',current), patch.object(sys,'stdout',output), patch.object(sys,'stderr',errors), \
+                     patch.object(recovery,'verify_bundle',return_value=self.request['bundle']), \
+                     patch.object(recovery,'load_runtime',return_value=self.case.runtime), \
+                     patch.object(recovery,'actor',return_value=self.request['operator']):
+                    self.assertEqual(recovery.main(), code)
+                if code == 0:
+                    self.assertEqual(json.loads(output.getvalue())['original_host_history']['host_exit'],'UNKNOWN')
+                elif action != 'orphan-retire':
+                    self.assertIn('REQUEST_EVIDENCE_CLASS_ACTION_MISMATCH',errors.getvalue())
+                else:self.assertIn('CALLER_APPROVAL_REQUIRED',errors.getvalue())
+
+    def test_old_window_seal_and_wrong_action_cannot_open_orphan_transaction(self):
+        operator = self.approval()
+        before = {name:(self.root/self.request['write_paths'][name]).read_bytes() for name in ('active','receipt','capability')}
+        with self.assertRaisesRegex(recovery.Denied, 'VALIDATED_NATIVE_OR_WITNESSED_WINDOW_REQUIRED'):
+            recovery.retire(self.request, self.case.runtime, operator, self.case.window)
+        path, raw_hash, reference, evidence = self.case.base.approval_files(action='retire')
+        with self.assertRaisesRegex(recovery.Denied, 'ACTUAL_OPERATOR_APPROVAL_REQUIRED'):
+            recovery.approve(self.request, path, raw_hash, True, reference, self.request['bundle'])
+        self.case.assert_no_retirement_write(before)
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('pwsh'), 'Windows scoped handle fixture')
+    def test_actual_current_handle_exit_and_new_writer_denial(self):
+        pwsh = str(Path(shutil.which('pwsh')).resolve())
+        bundle = {'runtime_files':{pwsh:recovery.sha(Path(pwsh).read_bytes())}}
+        self.request['scope_inventory']['process_names'] = ['scoped-fixture-writer.exe']
+        scope = Path(self.request['orphan_evidence']['scope']['path'])
+        scope.write_text(json.dumps(self.request['scope_inventory']), encoding='utf-8')
+        self.request['orphan_evidence']['scope']['sha256'] = recovery.sha(scope.read_bytes())
+        child = subprocess.Popen([sys.executable,'-B','-c','import sys; sys.stdin.readline()',str(self.root)], stdin=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: child.poll() is None and child.terminate())
+        ready = threading.Event()
+        class OperatorNotice(io.StringIO):
+            def write(inner, text):
+                if text.startswith('OPERATOR_CLOSE_REQUIRED '):ready.set()
+                return super().write(text)
+        def close_owned_child():
+            if ready.wait(20):
+                child.stdin.write('\n')
+                child.stdin.flush()
+                child.wait(timeout=10)
+        closer = None
+        try:
+            rows = recovery.orphan_process_rows(self.request, bundle)
+            self.assertEqual({row['pid'] for row in rows}, {child.pid},
+                             [(row['pid'],row['name'],row['parent']) for row in rows])
+            row = next(row for row in rows if row['pid'] == child.pid)
+            observed = recovery.ProcessHandle(row)
+            try:self.request['observed_writers'] = [observed.identity]
+            finally:observed.close()
+            closer = threading.Thread(target=close_owned_child)
+            closer.start()
+            with patch.object(sys, 'stderr', OperatorNotice()):
+                with recovery.OrphanMaintenanceWindow(self.request, bundle, timeout=20) as window:
+                    self.assertFalse(window.handles[child.pid].alive())
+                    self.assertEqual(child.wait(timeout=10), 0)
+                    proof = recovery.orphan_window_approval(self.request, window)
+                    self.assertEqual(json.loads(proof.proof_json)['original_host_history']['host_exit'], 'UNKNOWN')
+                    late = subprocess.Popen([sys.executable,'-B','-c','import sys; sys.stdin.readline()',str(self.root)], stdin=subprocess.PIPE, text=True)
+                    try:
+                        with self.assertRaisesRegex(recovery.Denied, 'ORPHAN_NEW_OR_UNKNOWN_WRITER_DURING_HOLD'):
+                            window.check()
+                    finally:
+                        late.stdin.write('\n'); late.stdin.flush()
+                        self.assertEqual(late.wait(timeout=10), 0)
+                        late.stdin.close()
+                    window.check()
+        finally:
+            ready.set()
+            if child.poll() is None:
+                child.stdin.write('\n'); child.stdin.flush()
+            child.wait(timeout=10)
+            if closer:closer.join(timeout=25)
+            child.stdin.close()
+
+    def test_history_scope_and_current_writer_changes_deny(self):
+        recovery.validate_request(self.request, self.request['bundle'])
+        history = copy.deepcopy(self.request['original_host_history'])
+        self.request['original_host_history']['host_exit'] = 'POSITIVE_WINDOWS_HANDLE_EXIT'
+        self.case.base.rehash()
+        with self.assertRaisesRegex(recovery.Denied, 'ORPHAN_HISTORY_MUST_REMAIN_UNKNOWN'):
+            recovery.validate_request(self.request, self.request['bundle'])
+        self.request['original_host_history'] = history
+        self.case.base.rehash()
+        scope = Path(self.request['orphan_evidence']['scope']['path'])
+        scope_raw = scope.read_bytes()
+        scope.write_bytes(b'{}')
+        with self.assertRaisesRegex(recovery.Denied, 'INPUT_HASH_MISMATCH'):
+            recovery.validate_request(self.request, self.request['bundle'])
+        scope.write_bytes(scope_raw)
+        with patch.object(recovery, 'orphan_process_rows', return_value=[{'pid':345}]):
+            with self.assertRaisesRegex(recovery.Denied, 'ORPHAN_CURRENT_WRITER_SET_CHANGED'):
+                with recovery.OrphanMaintenanceWindow(self.request, self.request['bundle']):
+                    self.fail('new writer must deny')
 
 
 if __name__ == '__main__':
