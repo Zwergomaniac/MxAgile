@@ -1,6 +1,7 @@
 """Worktree-local, one-shot capabilities. JSON/tool arguments never attest human consent."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -98,11 +99,16 @@ def file_hash(root, relative):
 
 def snapshot(root, paths):
     root = Path(root).resolve()
-    return {'repository': git(root, 'rev-parse', '--absolute-git-dir').decode().strip(),
-            'worktree': str(root), 'branch': git(root, 'rev-parse', '--abbrev-ref', 'HEAD').decode().strip(),
-            'HEAD': git(root, 'rev-parse', 'HEAD').decode().strip(),
-            'staged_set': digest(git(root, 'ls-files', '--stage', '-z')),
-            'git_configuration': digest(git(root, 'config', '--list', '--show-origin')),
+    queries = (('rev-parse', '--absolute-git-dir', 'HEAD', '--abbrev-ref', 'HEAD'),
+               ('ls-files', '--stage', '-z'), ('config', '--list', '--show-origin'))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        observed, index, configuration = list(pool.map(lambda args: git(root, *args), queries))
+    identity = observed.decode().strip().splitlines()
+    if len(identity) != 3:
+        fail('AUTHORIZATION_REPOSITORY_UNAVAILABLE')
+    return {'repository': identity[0], 'worktree': str(root), 'branch': identity[2],
+            'HEAD': identity[1], 'staged_set': digest(index),
+            'git_configuration': digest(configuration),
             'context_epoch': file_hash(root, '.concord/context-epoch.yaml'),
             'framework_authority': {p: file_hash(root, p) for p in (
                 '.mxagile/state/core-provenance.json', '.mxagile/state/projections-manifest.json',

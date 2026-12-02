@@ -78,6 +78,98 @@ class DiagnosticResolutionTests(unittest.TestCase):
                     'schema': compatibility.contract_for(TARGET)[1], 'artifact_id': self.page['page_id'],
                     'sha256': repair.sha(raw), 'content_b64': repair.encode(raw)}]}
 
+    def test_interrupted_retirement_requires_external_operator_entry(self):
+        args = ['repair', '--reconcile-interrupted', '--project-root', str(self.root),
+                '--candidate-dir', str(self.candidates), '--format', 'json', '--run-id', RUN,
+                '--plan-hash', '1' * 64, '--repair-id', 'REPAIR-' + '2' * 32,
+                '--proposal-hash', '3' * 64]
+        with mock.patch.object(repair, '_save', side_effect=AssertionError('Native retirement cannot write')), \
+                mock.patch.object(authorization, '_save', side_effect=AssertionError('Native retirement cannot revoke')):
+            with self.assertRaisesRegex(repair.RepairError, 'REPAIR_SCOPE_VIOLATION'):
+                diagnostic.controlled_call(self.root, args)
+        import io
+        import sys
+        from contextlib import redirect_stderr
+        with mock.patch.object(sys, 'argv', ['project_compatibility.py'] + args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            compatibility.main()
+        self.assertEqual(error.exception.code, 2)
+
+    def test_five_operation_fresh_host_apply_completes_within_hook_budget(self):
+        import time
+        self.secondary_context()
+        (self.root / SOURCE).unlink()
+        (self.candidates / TARGET).unlink()
+        candidates = {}
+        for index in range(3):
+            page = copy.deepcopy(self.page)
+            page_id = f'PAGE-BUDGET-{index}'
+            page.update(page_id=page_id, page_name=f'Fixture.Budget{index}')
+            page['revision_binding'].update(page_id=page_id, page_name=page['page_name'])
+            candidates[f'planning/ui-inventory/{page_id}.yaml'] = page
+            scenario = dict(self.scenario, scenario_id=f'SCN-BUDGET-{index}', screen_id=page_id)
+            self.fixture.write_yaml(f'planning/scenarios/SCN-BUDGET-{index}.yaml', scenario)
+        for index in range(2):
+            relative = f'planning/scenarios/SCN-BUDGET-UPDATE-{index}.yaml'
+            scenario = dict(self.scenario, scenario_id=f'SCN-BUDGET-UPDATE-{index}', screen_id=f'PAGE-UNRESOLVED-{index}')
+            self.fixture.write_yaml(relative, scenario)
+            candidates[relative] = dict(scenario, screen_id='PAGE-FIXTURE')
+        session = 'synthetic-five-operation-budget'
+        run = repair.technical_run(self.root, session)
+        report = repair.doctor(self.root)
+        request = {'project_root': str(self.root), 'run_id': run, 'source_fingerprint': report['source_fingerprint'], 'candidates': []}
+        for path, artifact in candidates.items():
+            findings = [d for d in report['diagnostics'] if d.get('blocking') and path in (d.get('source_path'), d.get('resolution_target'))]
+            self.assertTrue(findings, path)
+            request['candidates'].append({'target': path, 'schema': compatibility.contract_for(path)[1],
+                'diagnostic_ids': sorted(d['diagnostic_id'] for d in findings),
+                'artifact_id': diagnostic.identity(path, json.dumps(artifact).encode())[0], 'artifact': artifact})
+        encoded = json.dumps(request)
+        tool = self.root / '.mxagile/tools/project_compatibility.py'
+        payload = {'session_id': session, 'tool_use_id': 'five-budget-stage', 'tool_name': 'Bash',
+            'tool_input': {'command': f'python -B "{tool}" repair --stage --project-root "{self.root}" --run-id {run} --format json --staging-request \'{encoded}\''}}
+        with mock.patch.dict(os.environ), repair.execution_scope(self.root, run, None), mock.patch('framework_update_recovery.verify_recovery_tools'):
+            os.environ.pop('MXAGILE_RUN_ID', None)
+            self.assertEqual(enforcement.decide(self.root, payload)['decision'], 'allow')
+            staged = diagnostic.staged_receipt(self.root, run, encoded)
+            payload['tool_use_id'] = 'five-budget-apply'
+            payload['tool_input']['command'] = f'python -B "{tool}" repair --apply --project-root "{self.root}" --candidate-dir "{staged["candidate_dir"]}" --format json --run-id {run} --plan-hash {staged["plan_hash"]}'
+            started = time.perf_counter()
+            result = enforcement.decide(self.root, payload)
+            elapsed = time.perf_counter() - started
+            receipt = diagnostic.applied_receipt(self.root, run, staged['plan_hash'], staged['candidate_dir'])
+            self.assertEqual(result['decision'], 'allow', result)
+            self.assertEqual(receipt['state'], 'REPAIR_VERIFIED', receipt)
+            self.assertEqual(len(receipt['changed_artifacts']), 5)
+            self.assertFalse([d for d in receipt['doctor_after']['diagnostics'] if d.get('blocking')])
+            for operation in receipt['changed_artifacts']:
+                self.assertEqual(diagnostic.current_hash(self.root, operation['path']), operation['after_sha256'])
+            self.assertFalse((self.root / repair.JOURNAL_PATH).exists())
+            self.assertNotIn('MXAGILE_RUN_ID', os.environ)
+            print('SYNTHETIC_HOST_BUDGET ' + json.dumps({'seconds': elapsed, 'budget_seconds': 60, 'operations': 5, 'state': receipt['state']}), flush=True)
+            self.assertLess(elapsed, 60, 'Native hook budget stays 60 seconds; no skipped checks or increased deadline')
+
+    def test_documented_repair_run_selector_keeps_facade_receipt_only(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout, redirect_stderr
+        base = ['project_compatibility.py', 'repair', '--project-root', str(self.root), '--run-id', RUN, '--format', 'json']
+        modes = [(['--stage', '--staging-request', '{}'], 'staged_receipt', {'state': 'DIAGNOSTIC_CANDIDATES_STAGED'}),
+                 (['--apply', '--candidate-dir', str(self.candidates), '--plan-hash', 'bound'], 'applied_receipt', {'repair_result': 'PASS'})]
+        for flags, method, expected in modes:
+            with self.subTest(mode=flags[0]), mock.patch.object(sys, 'argv', base + flags), \
+                    mock.patch.object(diagnostic, method, return_value=expected) as receipt, \
+                    mock.patch.object(diagnostic, 'controlled_call', side_effect=AssertionError('Facade cannot authorize')), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(compatibility.main(), 0)
+                receipt.assert_called_once()
+            with mock.patch.object(sys, 'argv', base + flags), mock.patch.object(diagnostic, method, side_effect=repair.RepairError('HOST_CONTROLLED_EXECUTION_REQUIRED')), redirect_stdout(io.StringIO()):
+                self.assertEqual(compatibility.main(), 3, 'A missing host receipt cannot become shell success')
+            for human in ('--human-confirmed', '--human-reference', '--diagnostic-id'):
+                extra = [human] if human == '--human-confirmed' else [human, 'foreign']
+                with mock.patch.object(sys, 'argv', base + flags + extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    compatibility.main()
+                self.assertEqual(error.exception.code, 2)
+
     def test_secondary_resync_deadlock_only_bound_staging_and_repair_then_resync(self):
         self.secondary_context()
         expected = {'EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED', 'AUXILIARY_INTERRUPTION_REQUIRES_RESYNC',

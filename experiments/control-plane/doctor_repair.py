@@ -107,12 +107,12 @@ def git(root, *args, raw=False):
 
 def identity(root):
     root = Path(root).resolve()
-    values = git(root, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-path', 'index', 'HEAD').splitlines()
-    if len(values) != 4 or Path(values[0]).resolve() != root:
+    values = git(root, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-path', 'index', 'HEAD', '--abbrev-ref', 'HEAD').splitlines()
+    if len(values) != 5 or Path(values[0]).resolve() != root:
         fail('REPAIR_WORKTREE_ROOT_REQUIRED')
     index = Path(values[2])
     return {'project_root': str(root), 'git_dir': str(Path(values[1]).resolve()),
-            'branch': git(root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'head': values[3],
+            'branch': values[4], 'head': values[3],
             'index_sha256': sha(index.read_bytes()) if index.is_file() else 'ABSENT'}
 
 

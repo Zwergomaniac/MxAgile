@@ -3890,6 +3890,9 @@ def main() -> int:
     if args.command == 'doctor':
         if any(value for key, value in resolution_request.items() if key != 'diagnostic_id'):
             parser.error('Doctor accepts diagnostic selection, not Human resolution arguments.')
+    elif args.command == 'repair' and (args.stage or (args.apply and args.candidate_dir)):
+        if any(value for key, value in resolution_request.items() if key != 'run_id'):
+            parser.error('Diagnostic repair does not accept Human resolution selectors.')
     elif args.command not in ('resolve', 'auxiliary', 'repair-last-write') and any(resolution_request.values()):
         parser.error('Human resolution selectors require resolve.')
     if args.command != 'doctor' and (args.category or args.blocking_only):

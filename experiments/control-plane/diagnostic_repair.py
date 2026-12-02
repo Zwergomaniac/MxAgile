@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import uuid
 
 import doctor_repair as repair
@@ -206,7 +207,20 @@ def build_plan(root, directory, files):
     return value
 
 
-def staging_record(root, directory):
+def _staging_directory(root, run_id, request_hash):
+    record = repair.status(root)
+    retired = record.get('interrupted_reconciliation') or record.get('maintainer_retirement', {})
+    if (record.get('state') == 'REPAIR_FAILED' and record.get('audit_status') == 'RECORDED'
+            and record.get('failure_code') in {'REPAIR_HOST_INTERRUPTED', 'REPAIR_OPERATOR_INTERRUPTED_RETIREMENT'}
+            and record.get('proposal', {}).get('run_id') == run_id
+            and retired.get('staging_request_hash') == request_hash):
+        generation = repair.sha((request_hash + ':' + record['proposal']['proposal_hash']).encode())
+    else:
+        generation = request_hash
+    return safe_path(root, f'{STAGING_ROOT}/{run_id}/STAGE-{generation[:32]}')
+
+
+def staging_record(root, directory, *, allow_expired=False):
     parent = safe_path(root, STAGING_ROOT)
     if not directory.is_relative_to(parent):
         return None  # Existing externally supplied candidates confer no staging write authority.
@@ -218,7 +232,7 @@ def staging_record(root, directory):
         record = json.loads(path.read_bytes())
         if (record['record_hash'] != repair.sha(json.dumps({k: v for k, v in record.items() if k != 'record_hash'}, sort_keys=True).encode())
                 or record['run_id'] != relative.parts[0] or record['identity'] != repair.identity(root)
-                or repair.now() >= repair.parse_time(record['expiry'])):
+                or (not allow_expired and repair.now() >= repair.parse_time(record['expiry']))):
             repair.fail('REPAIR_STAGING_INVALID')
         return record
     except (OSError, ValueError, TypeError, KeyError):
@@ -278,8 +292,8 @@ def stage(root, run_id, encoded):
     except (ValueError, TypeError, KeyError):
         repair.fail('REPAIR_STAGING_INVALID')
     request_hash = repair.sha(json.dumps(value, sort_keys=True).encode())
-    directory = safe_path(root, f'{STAGING_ROOT}/{run_id}/STAGE-{request_hash[:32]}')
     with repair._lock(root):
+        directory = _staging_directory(root, run_id, request_hash)
         active = repair.status(root)
         if active and (active['state'] not in repair.TERMINAL or active.get('audit_status') != 'RECORDED'):
             repair.fail('REPAIR_CONCURRENT_TRANSITION')
@@ -327,7 +341,7 @@ def staged_receipt(root, run_id, encoded):
     try:
         value = json.loads(encoded if encoded.lstrip().startswith('{') else repair.decode(encoded))
         request_hash = repair.sha(json.dumps(value, sort_keys=True).encode())
-        directory = safe_path(root, f'{STAGING_ROOT}/{run_id}/STAGE-{request_hash[:32]}')
+        directory = _staging_directory(root, run_id, request_hash)
         record = staging_record(root, directory)
         if record is None or record['request_hash'] != request_hash or value['project_root'] != str(Path(root).resolve()) or value['run_id'] != run_id:
             repair.fail('HOST_CONTROLLED_EXECUTION_REQUIRED')
@@ -552,7 +566,7 @@ def controlled_call(root, args, *, payload=None):
         repair.fail('REPAIR_SCOPE_VIOLATION')
     pairs = dict(zip(pairs_list[::2], pairs_list[1::2]))
     required = {'--project-root', '--candidate-dir', '--format'}
-    if action == ['--apply']:
+    if action != ['--dry-run']:
         required |= {'--run-id', '--plan-hash'}
     if (len(pairs) * 2 != len(pairs_list) or set(pairs) != required or pairs['--format'] != 'json'
             or not Path(pairs['--project-root']).is_absolute() or Path(pairs['--project-root']).resolve() != root
