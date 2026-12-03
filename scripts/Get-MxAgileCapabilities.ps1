@@ -1842,7 +1842,7 @@ function Invoke-StudioProStatusDetector {
     $errorPath = Join-Path ([IO.Path]::GetTempPath()) "mxagile-studio-pro-$([guid]::NewGuid().ToString('N')).err"
     try {
         $powershellPath = (Get-Process -Id $PID).Path
-        $arguments = @('-NoProfile', '-File', $detectorPath, '-Json', '-TimeoutSeconds', '10', '-ProjectPath', $MprPath) |
+        $arguments = @('-NoProfile', '-File', $detectorPath, '-Json', '-TimeoutSeconds', '60', '-ProjectPath', $MprPath) |
             ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }
         $child = Start-Process -FilePath $powershellPath -ArgumentList ($arguments -join ' ') -PassThru -Wait `
             -RedirectStandardOutput $outputPath -RedirectStandardError $errorPath

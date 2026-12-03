@@ -151,6 +151,29 @@ try {
             $null -eq $timeoutDetection.any_studio_pro_running) { Pass $t }
         else { Fail $t 'Unavailable evidence was converted to a positive or negative observation.' }
 
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            $t = 'C2: delayed empty census resolves CLOSED-AUTONOM without forced fallback'
+            Remove-Item Function:\Start-Process
+            $slowDetector = (Get-Content -LiteralPath $detectorScript -Raw).Replace(
+                '@(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop)',
+                'Start-Sleep -Seconds 12')
+            if ($slowDetector -eq (Get-Content -LiteralPath $detectorScript -Raw)) { throw 'Delayed census fixture was not substituted.' }
+            Set-Content -LiteralPath (Join-Path $fixtureRoot 'check-studio-pro-status.ps1') -Value $slowDetector
+            $originalResolverRoot = $resolverRoot
+            try {
+                $resolverRoot = $fixtureRoot
+                $delayedAuthority = Resolve-OperatingModeAuthority
+                if ($delayedAuthority.detection.state -eq 'OBSERVED' -and
+                    $delayedAuthority.mode -eq 'CLOSED-AUTONOM' -and
+                    $delayedAuthority.tool_authority.status -eq 'AUTONOMOUS_ROUTE_ELIGIBLE' -and
+                    $delayedAuthority.tool_authority.mxcli_permitted -and
+                    -not $delayedAuthority.tool_authority.mxcli_fallback_after_mcp_failure) { Pass $t }
+                else { Fail $t "Delayed census did not complete through C2: $($delayedAuthority.detection.reason)" }
+            } finally {
+                $resolverRoot = $originalResolverRoot
+            }
+        }
+
         function Start-Process {
             param($FilePath, $ArgumentList, [switch]$PassThru, [switch]$Wait, $RedirectStandardOutput, $RedirectStandardError)
             [ordered]@{ isOpen = $false; anyStudioProRunning = $false; projectPath = $StudioProProjectPath } |
