@@ -55,10 +55,16 @@ function Get-MxAgileReplaceFileWitness {
     $full = [IO.Path]::GetFullPath($Path)
     $parent = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($full))
     while ($parent) {
-        if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'ATOMIC_REPLACE_REPARSE_PATH' }
+        try { $attributes = [IO.File]::GetAttributes($parent.FullName) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+            $parent = $parent.Parent
+            continue
+        }
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'ATOMIC_REPLACE_REPARSE_PATH' }
         $parent = $parent.Parent
     }
-    if (-not [IO.File]::Exists($full)) { return @{ path = $full; exists = $false } }
+    try { $attributes = [IO.File]::GetAttributes($full) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return @{ path = $full; exists = $false } }
     $file = Get-Item -LiteralPath $full -Force
     if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'ATOMIC_REPLACE_REPARSE_PATH' }
     return [ordered]@{ path = $full; exists = $true; sha256 = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash;

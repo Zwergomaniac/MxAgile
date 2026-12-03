@@ -65,6 +65,77 @@ try {{
         self.assertNotIn('done', (self.root / 'planning/lifecycle/process-state.yaml').read_text())
         return outcome, records
 
+    def test_missing_parent_is_an_absent_tracked_witness(self):
+        missing = self.write('retired/old.yaml', 'retired tracked bytes\n')
+        _git(self.root, 'add', 'retired/old.yaml')
+        missing.unlink()
+        missing.parent.rmdir()
+        setup = f'''
+$absent = Get-MxAgileReplaceFileWitness '{missing}'
+if ($absent.exists -ne $false -or $absent.Count -ne 2 -or $absent.path -ne '{missing}') {{ throw 'Absent file witness changed shape.' }}
+$bound = Get-MxAgileLifecycleReplaceWitness -Root $root -Identity 'missing-parent'
+$tracked = $bound['tracked:retired/old.yaml'] | ConvertFrom-Json
+if ($tracked.exists -ne $false -or $tracked.path -ne '{missing}') {{ throw 'Tracked absence was not bound.' }}
+'''
+        result, records = self.run_replace(0, setup=setup)
+        self.assertTrue(result['success'], result['message'])
+        self.assertEqual(records[-1]['outcome'], 'REPLACED')
+        self.assertFalse(missing.exists())
+        self.assertFalse(missing.parent.exists())
+
+    def test_absent_tracked_file_creation_blocks_retry(self):
+        missing = self.write('retired/old.yaml', 'retired tracked bytes\n')
+        _git(self.root, 'add', 'retired/old.yaml')
+        missing.unlink()
+        missing.parent.rmdir()
+        action = f"[IO.Directory]::CreateDirectory('{missing.parent}') | Out-Null; [IO.File]::WriteAllText('{missing}', 'concurrent creation')"
+        result, records = self.run_replace(1, action=action)
+        self.assertFalse(result['success'])
+        self.assertEqual(result['attempts'], 1)
+        self.assertIn('ATOMIC_REPLACE_WITNESS_DRIFT:tracked:retired/old.yaml', result['message'])
+        self.assertEqual(records[-1]['outcome'], 'DRIFT_NO_RETRY')
+        self.assertEqual(missing.read_text(), 'concurrent creation')
+
+    def test_missing_descendant_does_not_hide_reparse_ancestor(self):
+        directory = self.root / 'physical'
+        directory.mkdir()
+        junction = self.root / 'junction'
+        script = self.write('.concord/reparse.ps1', f'''
+$ErrorActionPreference = 'Stop'
+. '{ROOT / 'scripts' / 'MxAgileAtomicReplace.ps1'}'
+New-Item -ItemType Junction -Path '{junction}' -Target '{directory}' | Out-Null
+try {{
+ $rejected = $false
+ try {{ Get-MxAgileReplaceFileWitness '{junction / 'missing' / 'leaf.yaml'}' | Out-Null }}
+ catch {{ $rejected = $_.Exception.Message -eq 'ATOMIC_REPLACE_REPARSE_PATH' }}
+ if (-not $rejected) {{ throw 'Real reparse ancestor was not rejected.' }}
+}} finally {{ Remove-Item -LiteralPath '{junction}' -Force }}
+''')
+        result = subprocess.run(['pwsh', '-NoProfile', '-File', str(script)], capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_attribute_permission_and_io_errors_are_not_absence(self):
+        for expression in ('[IO.File]::GetAttributes($parent.FullName)', '[IO.File]::GetAttributes($full)'):
+            for exception_type in ('UnauthorizedAccessException', 'IO.IOException'):
+                with self.subTest(expression=expression, exception_type=exception_type):
+                    script = self.write('.concord/read-failure.ps1', f'''
+$ErrorActionPreference = 'Stop'
+. '{ROOT / 'scripts' / 'MxAgileAtomicReplace.ps1'}'
+$body = ${{function:Get-MxAgileReplaceFileWitness}}.ToString()
+$injected = $body.Replace('{expression}', "(& {{ throw [System.{exception_type}]::new('attribute-read-failure') }})")
+if ($injected -eq $body) {{ throw 'Attribute read injection did not bind.' }}
+$rejected = $false
+try {{ & ([ScriptBlock]::Create($injected)) '{self.root / 'user.txt'}' | Out-Null }}
+catch {{
+ $leaf = $_.Exception
+ while ($leaf.InnerException) {{ $leaf = $leaf.InnerException }}
+ $rejected = $leaf -is [System.{exception_type}] -and $leaf.Message -eq 'attribute-read-failure'
+}}
+if (-not $rejected) {{ throw 'Unreadable state became an absent witness or changed error class.' }}
+''')
+                    result = subprocess.run(['pwsh', '-NoProfile', '-File', str(script)], capture_output=True, text=True, timeout=45)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_a_1175_then_success(self):
         result, records = self.run_replace(1)
         self.assertTrue(result['success'], result['message'])
