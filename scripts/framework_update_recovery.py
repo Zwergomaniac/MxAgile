@@ -82,9 +82,88 @@ def authorized_sources(root):
     return {source for source in sources if isinstance(source, str) and source}
 
 
-def validate_source(root, source, ref):
+LOCAL_BINDINGS = ('scripts/install-core.ps1', 'scripts/update-transaction.ps1',
+                  'scripts/generate-mxagile-platform-skills.ps1', 'scripts/projection_io.py',
+                  'scripts/framework_update_recovery.py', 'experiments/control-plane/enforcement.py',
+                  'scripts/Write-MxAgileEpochCheckpoint.ps1', 'scripts/MxAgileAtomicReplace.ps1',
+                  '.mxagile/policies/update-contract.md', '.mxagile/policies/project-compatibility.md')
+
+
+def payload_inventory(stage):
+    inventory = {}
+    for relative in git('-C', str(stage), 'ls-files', '-z').split('\x00'):
+        if relative:
+            path = safe_path(stage, relative)
+            if not path.is_file():
+                fail('UPDATE_PAYLOAD_NOT_REGULAR')
+            inventory[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return inventory
+
+
+def validate_local_source(root, source, ref, commit, evidence, operation):
+    if not isinstance(evidence, dict):
+        fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+    fields = {'project_root', 'source', 'ref', 'commit', 'payload_fingerprint', 'tool_contract_fingerprint',
+              'physical_source_fingerprint', 'git_autocrlf', 'git_metadata_fingerprint', 'previous_core_fingerprint', 'operations',
+              'human_confirmed', 'human_reference', 'run_id'}
+    if set(evidence) != fields:
+        fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+    authorization(evidence['human_confirmed'], evidence['human_reference'], evidence['run_id'])
+    operations = evidence['operations']
+    if (not isinstance(operations, list) or not operations or any(not isinstance(item, str) for item in operations)
+            or len(set(operations)) != len(operations) or not set(operations) <= {'check', 'preflight', 'apply', 'resume'}
+            or operation not in operations):
+        fail('UPDATE_SOURCE_OPERATION_NOT_AUTHORIZED')
+    if (evidence['project_root'] != str(root) or evidence['source'] != source
+            or evidence['ref'] != ref or evidence['commit'] != commit
+            or not re.fullmatch(r'[0-9a-f]{40}', commit or '')):
+        fail('UPDATE_SOURCE_BINDING_MISMATCH')
+    if evidence['git_autocrlf'] not in ('true', 'false', 'input'):
+        fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+    for field in ('payload_fingerprint', 'tool_contract_fingerprint', 'physical_source_fingerprint',
+                  'git_metadata_fingerprint', 'previous_core_fingerprint'):
+        if not isinstance(evidence[field], str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', evidence[field]):
+            fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+    core = safe_path(root, '.mxagile/state/core-provenance.json').read_bytes()
+    if compatibility.digest(core) != evidence['previous_core_fingerprint']:
+        fail('STALE_UPDATE_PLAN')
+    origin = Path(source)
+    safe_path(Path(origin.anchor), origin.relative_to(origin.anchor).as_posix())
+    git_dir = safe_path(origin, '.git')
+    if not git_dir.is_dir() or safe_path(origin, '.git/objects/info/alternates').exists():
+        fail('UPDATE_SOURCE_NOT_AUTHORIZED')
+    metadata = {}
+    for relative in ('HEAD', 'config', 'index', 'packed-refs'):
+        path = safe_path(origin, '.git/' + relative)
+        metadata[relative] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    if compatibility.digest(json.dumps(metadata, sort_keys=True).encode()) != evidence['git_metadata_fingerprint']:
+        fail('UPDATE_SOURCE_METADATA_DRIFT')
+    if (Path(git('-C', source, 'rev-parse', '--show-toplevel')).resolve() != origin
+            or git('-C', source, 'rev-parse', 'HEAD') != commit
+            or git('-C', source, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}') != commit):
+        fail('STALE_UPDATE_TARGET')
+    physical = payload_inventory(origin)
+    if compatibility.digest(json.dumps(physical, sort_keys=True).encode()) != evidence['physical_source_fingerprint']:
+        fail('UPDATE_SOURCE_PHYSICAL_DRIFT')
+    if git('-C', source, '-c', 'core.autocrlf=' + evidence['git_autocrlf'], 'status', '--porcelain=v1', '--untracked-files=all'):
+        fail('UPDATE_SOURCE_DIRTY')
+
+
+def validate_local_payload(stage, evidence):
+    inventory = payload_inventory(stage)
+    if any(relative not in inventory for relative in LOCAL_BINDINGS):
+        fail('UPDATE_CANONICAL_PAYLOAD_REQUIRED')
+    tools = {relative: inventory[relative] for relative in LOCAL_BINDINGS}
+    if (compatibility.digest(json.dumps(inventory, sort_keys=True).encode()) != evidence['payload_fingerprint']
+            or compatibility.digest(json.dumps(tools, sort_keys=True).encode()) != evidence['tool_contract_fingerprint']):
+        fail('UPDATE_SOURCE_PAYLOAD_DRIFT')
+
+
+def validate_source(root, source, ref, *, commit=None, source_evidence=None, operation='check'):
     safe_path(Path(root.anchor), root.relative_to(root.anchor).as_posix())
-    if source not in authorized_sources(root):
+    core = json.loads(safe_path(root, '.mxagile/state/core-provenance.json').read_bytes())
+    local = core.get('source_type') == 'local' and source == core.get('source') and Path(source).is_absolute()
+    if not local and source not in authorized_sources(root):
         fail('UPDATE_SOURCE_NOT_AUTHORIZED')
     if not (source.startswith('https://') or Path(source).is_absolute()) or source.startswith('-'):
         fail('UPDATE_SOURCE_NOT_AUTHORIZED')
@@ -92,6 +171,12 @@ def validate_source(root, source, ref):
         fail('UPDATE_REF_REQUIRED')
     if any(part in ('', '.', '..') for part in ref.split('/')):
         fail('UPDATE_REF_REQUIRED')
+    if local:
+        validate_local_source(root, source, ref, commit, source_evidence, operation)
+        return 'local'
+    if source_evidence is not None:
+        fail('UPDATE_SOURCE_NOT_AUTHORIZED')
+    return 'git'
 
 
 def git(*args):
@@ -104,8 +189,12 @@ def git(*args):
     return result.stdout.strip()
 
 
-def discover(root, source, ref):
-    validate_source(root, source, ref)
+def discover(root, source, ref, commit=None, *, source_evidence=None, operation='check'):
+    kind = validate_source(root, source, ref, commit=commit, source_evidence=source_evidence, operation=operation)
+    if kind == 'local':
+        with distribution(root, source, ref, commit, source_evidence=source_evidence, operation=operation):
+            pass
+        return {'read_only': True, 'source': source, 'ref': ref, 'commit': commit}
     reference = ref if ref.startswith(('refs/heads/', 'refs/tags/')) else 'refs/heads/' + ref
     rows = git('ls-remote', '--', source, reference, reference + '^{}').splitlines()
     matches = {row.split()[1]: row.split()[0] for row in rows if re.fullmatch(r'[0-9a-f]{40}\s+\S+', row)}
@@ -116,23 +205,24 @@ def discover(root, source, ref):
 
 
 @contextmanager
-def distribution(root, source, ref, commit):
-    discovered = discover(root, source, ref)
+def distribution(root, source, ref, commit, *, source_evidence=None, operation='preflight'):
+    if source_evidence is not None:
+        validate_source(root, source, ref, commit=commit, source_evidence=source_evidence, operation=operation)
+        discovered = {'commit': commit}
+    else:
+        discovered = discover(root, source, ref)
     if not re.fullmatch(r'[0-9a-f]{40}', commit or '') or discovered['commit'] != commit:
         fail('STALE_UPDATE_TARGET')
     with tempfile.TemporaryDirectory(prefix='mxagile-update-recovery-') as temporary:
         stage = Path(temporary) / 'distribution'
-        git('clone', '--no-checkout', '--', source, str(stage))
+        options = ['--no-local'] if source_evidence is not None else []
+        git('clone', '--no-checkout', *options, '--', source, str(stage))
         git('-C', str(stage), 'checkout', '--detach', commit)
         validate_sources([stage / '.mxagile', stage / 'products/MxMocketeer/skills'])
-        files = git('-C', str(stage), 'ls-files', '-z').split('\x00')
-        inventory = {}
-        for relative in files:
-            if relative:
-                path = safe_path(stage, relative)
-                if not path.is_file():
-                    fail('UPDATE_PAYLOAD_NOT_REGULAR')
-                inventory[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        inventory = payload_inventory(stage)
+        if source_evidence is not None:
+            validate_source(root, source, ref, commit=commit, source_evidence=source_evidence, operation=operation)
+            validate_local_payload(stage, source_evidence)
         for required in ('scripts/install-core.ps1', 'scripts/update-transaction.ps1', 'scripts/generate-mxagile-platform-skills.ps1',
                          'scripts/projection_io.py', 'scripts/framework_update_recovery.py', 'experiments/control-plane/enforcement.py'):
             if required not in inventory:
@@ -167,7 +257,10 @@ def projection_preflight(root, stage, commit):
         fail('UPDATE_PROJECTION_PREFLIGHT_BLOCKED')
 
 
-def plan(root, source, ref, commit, stage, payload):
+def plan(root, source, ref, commit, stage, payload, *, source_evidence=None, operation='preflight'):
+    if source_evidence is not None:
+        validate_source(root, source, ref, commit=commit, source_evidence=source_evidence, operation=operation)
+        validate_local_payload(stage, source_evidence)
     from build_project_status import build_status
     core = safe_path(root, '.mxagile/state/core-provenance.json').read_bytes()
     transaction = safe_path(root, '.mxagile/state/update-transaction.json')
@@ -185,13 +278,18 @@ def plan(root, source, ref, commit, stage, payload):
              'transaction_fingerprint': compatibility.digest(transaction.read_bytes()) if transaction.exists() else None,
              'source_fingerprint': source_fingerprint,
              'projection_fingerprint': projection_preflight(root, stage, commit)}
+    if source_evidence is not None:
+        validate_source(root, source, ref, commit=commit, source_evidence=source_evidence, operation=operation)
+        validate_local_payload(stage, source_evidence)
+        value['source_evidence_fingerprint'] = compatibility.digest(json.dumps(source_evidence, sort_keys=True).encode())
     value['plan_hash'] = compatibility.digest(json.dumps(value, sort_keys=True).encode())
     return value
 
 
-def preflight(root, source, ref, commit):
-    with distribution(root, source, ref, commit) as (stage, payload):
-        return {'read_only': True, 'plan': plan(root, source, ref, commit, stage, payload)}
+def preflight(root, source, ref, commit, *, source_evidence=None, operation='preflight'):
+    bindings = {'source_evidence': source_evidence, 'operation': operation} if source_evidence is not None else {}
+    with distribution(root, source, ref, commit, **bindings) as (stage, payload):
+        return {'read_only': True, 'plan': plan(root, source, ref, commit, stage, payload, **bindings)}
 
 
 def state(root):
@@ -358,13 +456,17 @@ def authorization(human_confirmed, human_reference, run_id):
         fail('RESOLUTION_RUN_REQUIRED')
 
 
-def apply(root, source, ref, commit, plan_hash, human_reference, human_confirmed, run_id, resume=False):
+def apply(root, source, ref, commit, plan_hash, human_reference, human_confirmed, run_id, resume=False, *, source_evidence=None):
     authorization(human_confirmed, human_reference, run_id)
-    validate_source(root, source, ref)
+    operation = 'resume' if resume else 'apply'
+    bindings = {'source_evidence': source_evidence, 'operation': operation} if source_evidence is not None else {}
+    kind = validate_source(root, source, ref, commit=commit, **bindings)
+    if source_evidence is not None and (source_evidence['human_reference'] != human_reference or source_evidence['run_id'] != run_id):
+        fail('UPDATE_SOURCE_BINDING_MISMATCH')
     _, events = compatibility._auxiliary_runtime()
     safe_path(root, STATE)
-    with distribution(root, source, ref, commit) as (stage, payload):
-        approved = plan(root, source, ref, commit, stage, payload)
+    with distribution(root, source, ref, commit, **bindings) as (stage, payload):
+        approved = plan(root, source, ref, commit, stage, payload, **bindings)
         if plan_hash != approved['plan_hash']:
             fail('STALE_UPDATE_PLAN')
         events._safe_event_dir(root, create=True)
@@ -375,7 +477,7 @@ def apply(root, source, ref, commit, plan_hash, human_reference, human_confirmed
                 fail('UPDATE_RESUME_REQUIRED' if transaction.exists() else 'UPDATE_RESUME_NOT_AVAILABLE')
             if resume and (not prior or any(prior[key] != val for key, val in {'source': source, 'ref': ref, 'commit': commit}.items())):
                 fail('STALE_UPDATE_TARGET')
-            if plan(root, source, ref, commit, stage, payload)['plan_hash'] != plan_hash:
+            if plan(root, source, ref, commit, stage, payload, **bindings)['plan_hash'] != plan_hash:
                 fail('STALE_UPDATE_PLAN')
             import uuid
             value = {**approved, 'schema_version': 1, 'update_id': prior['update_id'] if resume else 'UPDATE-' + uuid.uuid4().hex,
@@ -385,8 +487,8 @@ def apply(root, source, ref, commit, plan_hash, human_reference, human_confirmed
             events.append_event(root, 'update_started', run_id=run_id, actor='framework_update_recovery', host='mxagile',
                                 payload={'source_commit': commit, 'recovery': 'restart', 'operation_class': 'UPDATE_RECOVERY'})
             command = ['pwsh', '-NoProfile', '-File', str(stage / 'scripts/install-core.ps1'), '-ProjectRoot', str(root),
-                       '-IsUpdate:$true', '-ProvenanceCoreSource', source, '-ProvenanceCoreSourceType', 'git',
-                       '-ProvenanceCoreRef', ref, '-ProvenanceCoreCommit', commit]
+                       '-IsUpdate:$true', '-ProvenanceCoreSource', source, '-ProvenanceCoreSourceType', kind,
+                       '-ProvenanceCoreRef', '' if kind == 'local' else ref, '-ProvenanceCoreCommit', commit]
             if resume:
                 command.append('-ResumeUpdate')
             completed = subprocess.run(command, capture_output=True, text=True, timeout=1800)
@@ -581,7 +683,18 @@ def controlled_call(root, args):
     pairs = dict(zip(selectors[::2], selectors[1::2]))
     if len(pairs) * 2 != len(selectors) or not Path(pairs.get('--project-root', '')).is_absolute() or Path(pairs['--project-root']).resolve() != root:
         return None
+    source_evidence = None
+    if '--source-evidence' in pairs:
+        try:
+            source_evidence = json.loads(pairs['--source-evidence'])
+        except (TypeError, ValueError):
+            fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+        if not isinstance(source_evidence, dict):
+            fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+    bindings = {'source_evidence': source_evidence, 'operation': operation} if source_evidence is not None else {}
     names = {'--project-root', '--source', '--ref'}
+    if '--source-evidence' in pairs:
+        names.add('--source-evidence')
     if operation == 'restart-status':
         if set(pairs) != {'--project-root'} or confirmed or reloaded:
             return None
@@ -608,14 +721,18 @@ def controlled_call(root, args):
     if reloaded:
         return None
     if operation == 'check':
-        if set(pairs) != names or confirmed:
+        expected = names | {'--commit'} if source_evidence is not None else names
+        if set(pairs) != expected or confirmed:
             return None
-        validate_source(root, pairs['--source'], pairs['--ref'])
+        if source_evidence is not None:
+            discover(root, pairs['--source'], pairs['--ref'], pairs.get('--commit'), **bindings)
+        else:
+            validate_source(root, pairs['--source'], pairs['--ref'])
         return 'update_discovery'
     if operation == 'preflight':
         if set(pairs) != names | {'--commit'} or confirmed or not re.fullmatch(r'[0-9a-f]{40}', pairs['--commit']):
             return None
-        validate_source(root, pairs['--source'], pairs['--ref'])
+        validate_source(root, pairs['--source'], pairs['--ref'], commit=pairs['--commit'], **bindings)
         return 'update_preflight'
     if operation == 'acknowledge-restart':
         if not set(pairs) <= {'--project-root', '--update-id', '--human-reference', '--run-id'}:
@@ -631,7 +748,9 @@ def controlled_call(root, args):
     if operation not in {'apply', 'resume'} or set(pairs) != names | {'--commit', '--plan-hash', '--human-reference', '--run-id'} or not confirmed:
         return None
     authorization(True, pairs['--human-reference'], pairs['--run-id'])
-    preview = preflight(root, pairs['--source'], pairs['--ref'], pairs['--commit'])['plan']
+    if source_evidence is not None and (source_evidence.get('human_reference') != pairs['--human-reference'] or source_evidence.get('run_id') != pairs['--run-id']):
+        fail('UPDATE_SOURCE_BINDING_MISMATCH')
+    preview = preflight(root, pairs['--source'], pairs['--ref'], pairs['--commit'], **bindings)['plan']
     if preview['plan_hash'] != pairs['--plan-hash']:
         fail('STALE_UPDATE_PLAN')
     transaction = safe_path(root, '.mxagile/state/update-transaction.json')
@@ -652,12 +771,13 @@ def main():
         parser.add_argument('--' + flag)
     parser.add_argument('--human-confirmed', action='store_true')
     parser.add_argument('--contracts-reloaded', action='store_true')
+    parser.add_argument('--source-evidence')
     args = parser.parse_args()
     root = args.project_root.resolve()
     if not args.project_root.is_absolute():
         parser.error('Absolute project root required.')
     if args.command in ('restart-status', 'acknowledge-restart', 'recover-session', 'synchronize-update', 'session-start'):
-        if any((args.source, args.ref, args.commit, args.plan_hash)):
+        if any((args.source, args.ref, args.commit, args.plan_hash, args.source_evidence)):
             parser.error('Session recovery cannot update a source.')
         if args.command != 'acknowledge-restart' and any((args.update_id, args.human_reference, args.run_id, args.human_confirmed)):
             parser.error('Only restart acknowledgement accepts identity or confirmation selectors.')
@@ -676,12 +796,22 @@ def main():
         print(json.dumps(session_start(root, payload), sort_keys=True))
         return 0
     try:
+        source_evidence = None
+        if args.source_evidence is not None:
+            try:
+                source_evidence = json.loads(args.source_evidence)
+            except (TypeError, ValueError):
+                fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+            if not isinstance(source_evidence, dict):
+                fail('UPDATE_SOURCE_EVIDENCE_REQUIRED')
+        bindings = {'source_evidence': source_evidence} if source_evidence is not None else {}
         if args.command == 'check':
-            if args.commit:
+            if args.commit and source_evidence is None:
+                validate_source(root, args.source, args.ref, commit=args.commit)
                 parser.error('check resolves the explicit ref; commit selectors require preflight.')
-            result = discover(root, args.source, args.ref)
+            result = discover(root, args.source, args.ref, args.commit, **bindings)
         elif args.command == 'preflight':
-            result = preflight(root, args.source, args.ref, args.commit)
+            result = preflight(root, args.source, args.ref, args.commit, **bindings)
         elif args.command == 'restart-status':
             result = restart_status(root)
         elif args.command == 'synchronize-update':
@@ -691,7 +821,7 @@ def main():
         elif args.command == 'recover-session':
             result = recover_session(root, args.contracts_reloaded)
         else:
-            result = apply(root, args.source, args.ref, args.commit, args.plan_hash, args.human_reference, args.human_confirmed, args.run_id, args.command == 'resume')
+            result = apply(root, args.source, args.ref, args.commit, args.plan_hash, args.human_reference, args.human_confirmed, args.run_id, args.command == 'resume', **bindings)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except compatibility.ResolutionFailure as exc:

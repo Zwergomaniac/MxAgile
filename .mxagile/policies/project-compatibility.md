@@ -553,8 +553,9 @@ preserved, never implicitly updated or replaced from another source.
 The adapter recognizes `UPDATE_DISCOVERY` and `UPDATE_RECOVERY`, not a blanket bootstrap
 filename exception. It verifies the exact installed tool/root, installed recovery-tool
 hashes, existing source authority, explicit ref and pinned commit. Only the recorded Git
-source or the recorded distribution canonical URL is eligible; source changes need a
-separate explicit source-adoption contract and are not implemented here. HTTPS and explicit
+source or the recorded distribution canonical URL is eligible, plus the strongly verified
+recorded-local case below; source changes need a separate explicit source-adoption contract
+and are not implemented here. HTTPS and explicit
 existing local Git sources are supported; no implicit Local/Company Layer fallback exists.
 Raw `git ls-remote [--refs|--heads] <configured source> <explicit ref>` is allowed only as
 structured update discovery. Git publication and arbitrary Git/shell/PowerShell operations
@@ -566,6 +567,29 @@ Canonical operation syntax (Python with optional `-B`, absolute installed tool/r
 - `preflight --project-root <root> --source <source> --ref <ref> --commit <resolved SHA>`
 - `apply` or `resume` with the same selectors plus `--plan-hash <approved SHA-256>
   --human-reference <USER-...> --run-id <RUN-...> --human-confirmed`
+
+**Recorded local Git input:** an external, independently verified bootstrap helper may
+consume the exact existing `source_type: local` origin, not its own different helper root.
+The genuine Operator independently verifies the helper/dependencies before invocation;
+these checks cannot be self-attested by the candidate. `--source-evidence <JSON>` supplies
+externally expected `project_root`, `source`, `ref`, `commit`, `payload_fingerprint`,
+`tool_contract_fingerprint`, `physical_source_fingerprint`, `git_autocrlf`,
+`git_metadata_fingerprint`, `previous_core_fingerprint`, `operations`, `human_confirmed`,
+`human_reference`, and `run_id`. The physical fingerprint binds the reviewed tracked raw
+Source bytes; payload/tool fingerprints separately bind the exact acquired committed bytes.
+CRLF working bytes need not equal committed LF bytes. The independently reviewed
+`git_autocrlf` (`true`, `false`, or `input`) is used only for read-only Git cleanliness checks,
+without changing Source/config/global settings. Even Git-equivalent raw EOL drift denies.
+The fingerprints bind sorted tracked path/SHA256 inventory, the `LOCAL_BINDINGS` subset, and the Git
+HEAD/config/index/packed-refs bare SHA256-or-null map; aggregate fingerprints retain the
+existing `sha256:<hex>` convention. Human fields follow the existing real
+Operator approval convention; flags/reference syntax alone never attest that it occurred.
+For local `check`, include the exact `--commit`; the same evidence accompanies preflight
+and approved apply/resume. Missing evidence, wrong origin/target/pin, dirty or reparse inputs
+and material drift deny before generator/installer code. Local path/type is not relabeled.
+New origins still require the separate source-adoption contract. The external helper need
+not be installed by this update: its selected older payload's receipt/restart reader remains
+the installed authority, with the existing mandatory restart barrier unchanged.
 
 Discovery/preflight never modify the Consumer. A clean Git checkout is acquired outside
 the project, pinned to the resolved ref/commit; tracked regular-file payload hashes,

@@ -210,6 +210,150 @@ class UpdateRecoveryTests(Phase1BFixture):
         self.assertEqual(self.hook('Agent', {'subagent_type': 'general-purpose', 'prompt': 'write product'})['decision'], 'deny')
         self.assertNotEqual(self.hook('Bash', {'command': 'git push'})['decision'], 'allow')
 
+    def test_recorded_local_source_requires_independent_expected_binding(self):
+        import io
+        from contextlib import redirect_stdout
+        from test_control_plane_guard import _git
+        workspace = tempfile.TemporaryDirectory(prefix='mxagile-update-recovery-')
+        self.addCleanup(workspace.cleanup)
+        source = Path(workspace.name) / 'distribution'
+        source.mkdir()
+        repo = GUARD_DIR.parents[1]
+        paths = ('scripts/install-core.ps1', 'scripts/update-transaction.ps1',
+                 'scripts/generate-mxagile-platform-skills.ps1', 'scripts/projection_io.py',
+                 'scripts/framework_update_recovery.py', 'experiments/control-plane/enforcement.py',
+                 'scripts/Write-MxAgileEpochCheckpoint.ps1', 'scripts/MxAgileAtomicReplace.ps1',
+                 '.mxagile/policies/update-contract.md', '.mxagile/policies/project-compatibility.md')
+        for relative in paths:
+            destination = source / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(subprocess.check_output([
+                'git', '-C', str(repo), 'show', '1897b63acb20300c2e722bd839b705c774268afc:' + relative]))
+        bundled = source / 'products/MxMocketeer/skills/fixture.md'
+        bundled.parent.mkdir(parents=True)
+        bundled.write_bytes(b'# Bundled fixture\n')
+        for relative in ('scripts/MxAgileAtomicReplace.ps1', '.mxagile/policies/project-compatibility.md'):
+            path = source / relative
+            path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        _git(source, 'init', '-q')
+        _git(source, 'config', 'core.autocrlf', 'true')
+        _git(source, 'checkout', '-qb', 'recorded-local')
+        _git(source, 'add', '-A')
+        _git(source, 'commit', '-qm', 'reviewed recorded local payload')
+        commit = _git(source, 'rev-parse', 'HEAD')
+        core_path = self.root / '.mxagile/state/core-provenance.json'
+        self.core.update(source_type='local', source=str(source), ref='', historical_observation='UNKNOWN')
+        core_path.write_text(json.dumps(self.core))
+        digest = lambda value: 'sha256:' + hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+        payload_paths = (*paths, 'products/MxMocketeer/skills/fixture.md')
+        physical = {relative: hashlib.sha256((source / relative).read_bytes()).hexdigest() for relative in payload_paths}
+        inventory = {relative: hashlib.sha256(subprocess.check_output(
+            ['git', '-C', str(source), 'show', commit + ':' + relative])).hexdigest() for relative in payload_paths}
+        metadata = {relative: hashlib.sha256((source / '.git' / relative).read_bytes()).hexdigest()
+                    if (source / '.git' / relative).is_file() else None
+                    for relative in ('HEAD', 'config', 'index', 'packed-refs')}
+        evidence = {'project_root': str(self.root), 'source': str(source), 'ref': 'recorded-local',
+                    'commit': commit, 'physical_source_fingerprint': digest(physical), 'git_autocrlf': 'true',
+                    'payload_fingerprint': digest(inventory),
+                    'tool_contract_fingerprint': digest({relative: inventory[relative] for relative in paths}),
+                    'git_metadata_fingerprint': digest(metadata),
+                    'previous_core_fingerprint': 'sha256:' + hashlib.sha256(core_path.read_bytes()).hexdigest(),
+                    'operations': ['check', 'preflight', 'apply'], 'human_confirmed': True,
+                    'human_reference': 'USER-EXTERNAL-REVIEW-FIXTURE', 'run_id': 'RUN-EXTERNAL-REVIEW-FIXTURE'}
+        # Expected values are fixture reviewer inputs, not candidate-produced approval.
+        namespace = {'__name__': 'old_recorded_recovery', '__file__': str(source / 'scripts/framework_update_recovery.py')}
+        exec(compile((source / 'scripts/framework_update_recovery.py').read_bytes(), namespace['__file__'], 'exec'), namespace)
+        with self.assertRaisesRegex(ValueError, 'UPDATE_SOURCE_NOT_AUTHORIZED'):
+            namespace['validate_source'](self.root, str(source), 'recorded-local')
+        print('Old committed input validator: UPDATE_SOURCE_NOT_AUTHORIZED (separate baseline evidence)', flush=True)
+        def check(value=evidence, origin=source, pin=commit, ref='recorded-local'):
+            args = ['recovery', 'check', '--project-root', str(self.root), '--source', str(origin),
+                    '--ref', ref, '--commit', pin]
+            if value is not None:
+                args += ['--source-evidence', json.dumps(value)]
+            output = io.StringIO()
+            with mock.patch.object(sys, 'argv', args), redirect_stdout(output):
+                result = recovery.main()
+            return result, json.loads(output.getvalue())
+        result, discovered = check()
+        self.assertEqual(result, 0, discovered)
+        self.assertNotEqual(evidence['physical_source_fingerprint'], evidence['payload_fingerprint'])
+        self.assertEqual(discovered['commit'], commit)
+        self.assertTrue(discovered['read_only'])
+        selectors = ['--project-root', str(self.root), '--source', str(source), '--ref', 'recorded-local',
+                     '--commit', commit, '--source-evidence', json.dumps(evidence)]
+        self.assertEqual(recovery.controlled_call(self.root, ['check', *selectors]), 'update_discovery')
+        self.assertEqual(recovery.controlled_call(self.root, ['preflight', *selectors]), 'update_preflight')
+        with self.assertRaisesRegex(ValueError, 'UPDATE_SOURCE_EVIDENCE_REQUIRED'):
+            recovery.controlled_call(self.root, ['check', *selectors[:-1], 'null'])
+        self.assertNotEqual(source, repo)
+        self.assertNotEqual((source / 'scripts/framework_update_recovery.py').read_bytes(),
+                            (repo / 'scripts/framework_update_recovery.py').read_bytes())
+        for changes in ({'project_root': str(self.root.parent)}, {'commit': 'a' * 40},
+                        {'payload_fingerprint': 'sha256:' + '0' * 64}, {'tool_contract_fingerprint': 'sha256:' + '0' * 64},
+                        {'git_metadata_fingerprint': 'sha256:' + '0' * 64}, {'previous_core_fingerprint': 'sha256:' + '0' * 64},
+                        {'physical_source_fingerprint': 'sha256:' + '0' * 64}, {'git_autocrlf': 'unknown'},
+                        {'operations': ['apply']}, {'human_confirmed': False}, {'human_reference': ''}):
+            with self.subTest(changes=changes):
+                self.assertEqual(check({**evidence, **changes})[0], 3)
+        self.assertEqual(check(None)[0], 3)
+        incomplete = dict(evidence)
+        del incomplete['tool_contract_fingerprint']
+        self.assertEqual(check(incomplete)[0], 3)
+        self.assertEqual(check(origin=source.parent)[0], 3)
+        self.assertEqual(check(pin='b' * 40)[0], 3)
+        self.assertEqual(check(ref='other-ref')[0], 3)
+        physical_file = source / 'scripts/MxAgileAtomicReplace.ps1'
+        crlf = physical_file.read_bytes()
+        self.assertIn(b'\r\n', crlf)
+        physical_file.write_bytes(crlf.replace(b'\r\n', b'\n'))
+        changed, blocked = check()
+        self.assertEqual(changed, 3)
+        self.assertEqual(blocked['code'], 'UPDATE_SOURCE_PHYSICAL_DRIFT')
+        physical_file.write_bytes(crlf)
+        installer = source / 'scripts/install-core.ps1'
+        original = installer.read_bytes()
+        installer.write_bytes(original + b'\nSet-Content requirements/UNAPPROVED.yml product-write\n')
+        self.assertEqual(check()[0], 3)
+        installer.write_bytes(original)
+        untouched = core_path.read_bytes()
+        with recovery.distribution(self.root, str(source), 'recorded-local', commit,
+                                   source_evidence=evidence, operation='preflight') as (stage, payload):
+            self.assertEqual(payload, evidence['payload_fingerprint'])
+            self.assertEqual((stage / 'scripts/framework_update_recovery.py').read_bytes(),
+                             (source / 'scripts/framework_update_recovery.py').read_bytes())
+        self.assertEqual(core_path.read_bytes(), untouched)
+        def corrupt_preflight(_root, stage, _commit):
+            (stage / 'scripts/install-core.ps1').write_bytes(original + b'\n# post-review drift\n')
+            return 'projection'
+        with mock.patch('build_project_status.build_status', return_value={'compatibility': {'source_fingerprint': 'consumer'}}), mock.patch.object(
+                recovery, 'projection_preflight', side_effect=corrupt_preflight):
+            with self.assertRaisesRegex(ValueError, 'UPDATE_SOURCE_PAYLOAD_DRIFT'):
+                recovery.preflight(self.root, str(source), 'recorded-local', commit, source_evidence=evidence)
+        self.assertEqual(core_path.read_bytes(), untouched)
+        native_run = subprocess.run
+        commands = []
+        def run(command, **kwargs):
+            if command[0] == 'pwsh' and str(command[3]).endswith('install-core.ps1'):
+                commands.append(command)
+                self.assertEqual(command[command.index('-ProvenanceCoreSourceType') + 1], 'local')
+                self.assertEqual(command[command.index('-ProvenanceCoreSource') + 1], str(source))
+                self.core['commit'] = commit
+                core_path.write_text(json.dumps(self.core))
+                return subprocess.CompletedProcess(command, 0, '', '')
+            return native_run(command, **kwargs)
+        with mock.patch('build_project_status.build_status', return_value={'compatibility': {'source_fingerprint': 'consumer'}}), mock.patch.object(
+                recovery, 'projection_preflight', return_value='projection'), mock.patch.object(recovery.subprocess, 'run', side_effect=run):
+            preview = recovery.preflight(self.root, str(source), 'recorded-local', commit, source_evidence=evidence)['plan']
+            result = recovery.apply(self.root, str(source), 'recorded-local', commit, preview['plan_hash'],
+                                    evidence['human_reference'], True, evidence['run_id'], source_evidence=evidence)
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(result['result'], 'INSTALLED_RESTART_REQUIRED')
+        self.assertFalse(result['delivery_authorized'])
+        self.assertEqual(json.loads(core_path.read_bytes())['historical_observation'], 'UNKNOWN')
+        # The installed1897 reader is older than this externally invoked helper.
+        self.assertTrue(namespace['restart_status'](self.root)['restart_required'])
+
     def test_wrong_source_root_script_and_extra_shell_are_not_update_authority(self):
         check = self.base + ' check ' + self.selectors
         for command in (check.replace(self.source, 'https://example.invalid/other.git'), check.replace(str(self.root), str(self.root.parent)),
