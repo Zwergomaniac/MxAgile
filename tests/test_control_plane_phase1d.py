@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -79,6 +81,152 @@ class DoctorControlPlaneHealthTests(unittest.TestCase):
         settings["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command", "command": "audit"}]})
         settings_path.write_text(json.dumps(settings), encoding="utf-8")
         self.assertEqual(project_compatibility.control_plane_health(self.root)["claude_registration"]["foreign_pre_tool_groups"], 1)
+
+
+def registered_commands(root):
+    subprocess.run(["pwsh", "-NoProfile", "-File", str(REGISTER), "-SettingsPath",
+                    str(root / ".claude/settings.json")], capture_output=True, check=True)
+    settings = json.loads((root / ".claude/settings.json").read_bytes())
+    return {event: groups[0]["hooks"][0]["command"] for event, groups in settings["hooks"].items()}
+
+
+def windows_hook(command, raw, cwd):
+    env = os.environ.copy()
+    env.pop("CLAUDE_PROJECT_DIR", None)
+    return subprocess.run(["pwsh", "-NoProfile", "-Command", command + "; exit $LASTEXITCODE"],
+                          input=raw, cwd=cwd, env=env, capture_output=True, timeout=60)
+
+
+class WindowsLauncherTests(unittest.TestCase):
+    setUp = DoctorControlPlaneHealthTests.setUp
+    tearDown = DoctorControlPlaneHealthTests.tearDown
+    install = DoctorControlPlaneHealthTests.install
+
+    def test_windows_launcher_binds_root_and_preserves_transport(self):
+        self.root = self.root / "project with spaces ' $ literal"
+        self.root.mkdir()
+        commands = registered_commands(self.root)
+        guard = self.root / ".mxagile/tools/control-plane/enforcement.py"
+        helper = self.root / ".mxagile/tools/framework_update_recovery.py"
+        script = ("import base64,json,os,sys\n"
+                  "raw=sys.stdin.buffer.read()\n"
+                  "print(json.dumps({'raw':base64.b64encode(raw).decode(),"
+                  "'root':os.environ.get('CLAUDE_PROJECT_DIR'),'args':sys.argv[1:],'isolated':sys.flags.isolated}))\n"
+                  "print('fixture-stderr',file=sys.stderr)\n")
+        for path in (guard, helper):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(script, encoding="utf-8")
+        nested = self.root / "nested cwd"
+        nested.mkdir()
+        for module in ("base64", "subprocess"):
+            (nested / f"{module}.py").write_text(
+                f"raise RuntimeError('fixture CWD {module} shadow imported')\n", encoding="utf-8")
+        registration = subprocess.run(["pwsh", "-NoProfile", "-File", str(REGISTER), "-SettingsPath",
+                                       str(self.root / ".claude/settings.json")], cwd=nested, capture_output=True)
+        with self.subTest(stage="registrar generator excludes CWD shadows"):
+            self.assertEqual(registration.returncode, 0, registration.stderr.decode())
+        for payload in ({"session_id": "fixture", "cwd": str(nested), "tool_name": "Bash",
+                         "tool_input": {"command": "git status"}},
+                        {"sessionId": "fixture", "cwd": str(self.root), "toolCalls":
+                         [{"id": "fixture-call", "name": "powershell", "args": {"command": "Get-Location"}}]}):
+            raw = (json.dumps(payload, ensure_ascii=False) + "\r\n").encode()
+            for event, args in (("PreToolUse", []), ("PostToolUse", ["--post-tool-use"]),
+                                ("SessionStart", ["session-start", "--project-root", str(self.root)])):
+                with self.subTest(event=event, envelope=list(payload)[0]):
+                    result = windows_hook(commands[event], raw, nested)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                    observed = json.loads(result.stdout)
+                    self.assertEqual(observed, {"raw": base64.b64encode(raw).decode(),
+                                               "root": str(self.root), "args": args, "isolated": 0})
+                    self.assertEqual(result.stderr, b"fixture-stderr\r\n" if os.name == "nt" else b"fixture-stderr\n")
+
+    def test_bash_launcher_preserves_native_transport_and_exit(self):
+        git = shutil.which("git")
+        candidates = [parent / "bin/bash.exe" for parent in Path(git).parents] if git else []
+        bash = next((str(path) for path in candidates if path.is_file()), shutil.which("bash"))
+        if not bash:
+            self.skipTest("Existing Bash unavailable; compatibility not verified")
+        commands = registered_commands(self.root)
+        guard = self.root / ".mxagile/tools/control-plane/enforcement.py"
+        guard.parent.mkdir(parents=True)
+        guard.write_text("import os,sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n"
+                         "sys.stderr.buffer.write(os.environ['CLAUDE_PROJECT_DIR'].encode())\nsys.exit(7)\n", encoding="utf-8")
+        raw = b'{"literal":"$ and spaces"}\r\n'
+        env = os.environ.copy()
+        env.pop("CLAUDE_PROJECT_DIR", None)
+        result = subprocess.run([bash, "--noprofile", "--norc", "-c", commands["PreToolUse"]],
+                                input=raw, cwd=self.root, env=env, capture_output=True, timeout=60)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (7, raw, str(self.root).encode()))
+
+    def test_windows_launcher_failure_and_corrupt_health_are_not_allowed(self):
+        self.install()
+        commands = registered_commands(self.root)
+        guard = self.root / ".mxagile/tools/control-plane/enforcement.py"
+        guard.write_text("import sys\nsys.stdout.buffer.write(b'raw-out')\nsys.stderr.buffer.write(b'raw-error')\nsys.exit(7)\n", encoding="utf-8")
+        result = windows_hook(commands["PreToolUse"], b"raw-input", self.root)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (7, b"raw-out", b"raw-error"))
+        guard.unlink()
+        result = windows_hook(commands["PreToolUse"], b"{}", self.root)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn(b"not recognized", result.stderr)
+        settings_path = self.root / ".claude/settings.json"
+        original = json.loads(settings_path.read_bytes())
+        for command in (commands["PreToolUse"] + " || exit 2", commands["PreToolUse"].replace("-I ", "", 1),
+                        commands["PreToolUse"].replace("control-plane/enforcement.py", "control-plane/foreign.py")):
+            with self.subTest(command=command):
+                settings = json.loads(json.dumps(original))
+                settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = command
+                settings_path.write_text(json.dumps(settings), encoding="utf-8")
+                health = project_compatibility.control_plane_health(self.root)
+                self.assertFalse(health["claude_registration"]["fail_closed"])
+        settings_path.write_text(json.dumps(original), encoding="utf-8")
+        foreign_root = self.root / "different project"
+        foreign_root.mkdir()
+        (foreign_root / ".claude").mkdir()
+        shutil.copy2(settings_path, foreign_root / ".claude/settings.json")
+        self.assertFalse(project_compatibility.control_plane_health(foreign_root)["claude_registration"]["fail_closed"])
+        regenerated = registered_commands(foreign_root)
+        self.assertNotEqual(regenerated["PreToolUse"], commands["PreToolUse"])
+        self.assertTrue(project_compatibility.control_plane_health(foreign_root)["claude_registration"]["fail_closed"])
+
+
+class NativeRegisteredGuardTests(Phase1BFixture):
+    def test_windows_launcher_keeps_actual_guard_denial_and_native_input_unchanged(self):
+        path = self.root / ".mxagile/tools/control-plane/enforcement.py"
+        path.parent.mkdir(parents=True)
+        path.write_text("import sys\nsys.path.insert(0," + repr(str(ROOT / "experiments/control-plane")) + ")\n"
+                        "import enforcement\nsys.exit(enforcement.main())\n", encoding="utf-8")
+        commands = registered_commands(self.root)
+        for payload in ({"cwd": str(self.root), "tool_name": "Write", "tool_input":
+                         {"file_path": str(self.root / "javascriptsource/orders/overview.js")}},
+                        {"sessionId": "fixture", "cwd": str(self.root), "toolCalls":
+                         [{"id": "fixture-call", "name": "powershell", "args": {"command": "Get-Location"}}]}):
+            with self.subTest(envelope=list(payload)[1]):
+                expected = enforcement.hook_output(enforcement.decide(self.root, payload))
+                result = windows_hook(commands["PreToolUse"], json.dumps(payload).encode(), self.root)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(json.loads(result.stdout), expected)
+                self.assertEqual(expected["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertNotIn("GUARD_UNAVAILABLE", expected["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_registered_session_start_uses_actual_helper_read_only_without_translating_payload(self):
+        from framework_update_recovery import session_start
+        path = self.root / ".mxagile/tools/framework_update_recovery.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("import sys\nsys.path.insert(0," + repr(str(ROOT / "scripts")) + ")\n"
+                        "import framework_update_recovery\nsys.exit(framework_update_recovery.main())\n", encoding="utf-8")
+        commands = registered_commands(self.root)
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        for payload in ({"hook_event_name": "SessionStart", "cwd": str(self.root)},
+                        {"sessionId": "fixture", "cwd": str(self.root), "toolCalls": []}):
+            with self.subTest(envelope=list(payload)[0]):
+                expected = session_start(self.root, payload)
+                result = windows_hook(commands["SessionStart"], json.dumps(payload).encode(), self.root)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(json.loads(result.stdout), expected)
+                self.assertIn('"delivery_authorized": false', expected["hookSpecificOutput"]["additionalContext"])
+        after = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(after, before)
 
 
 class ObservedHostToolTests(Phase1BFixture):

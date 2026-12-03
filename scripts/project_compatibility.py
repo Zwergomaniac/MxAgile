@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import contextvars
 import datetime
@@ -3671,6 +3672,36 @@ CONTROL_PLANE_COMPONENTS = ('guard.py', 'enforcement.py', 'child_contract.py', '
                            'run_events.py', 'run-event.schema.json')
 CONTROL_PLANE_MARKER = '.mxagile/tools/control-plane/enforcement.py'
 CONTROL_PLANE_REQUIRED_MATCHERS = ('Write', 'Edit', 'Bash', 'Agent', 'mcp__')
+_CONTROL_PLANE_LAUNCHER = '''import base64,os,subprocess,sys
+root=base64.b64decode(sys.argv[1],validate=True).decode('utf-8')
+target=sys.argv[2]
+args=sys.argv[3:]
+if not os.path.isabs(root):
+    sys.exit(2)
+if target=='.mxagile/tools/control-plane/enforcement.py' and args in ([],['--post-tool-use']):
+    pass
+elif target=='.mxagile/tools/framework_update_recovery.py' and args==['session-start']:
+    args+=['--project-root',root]
+else:
+    sys.exit(2)
+env=os.environ.copy()
+env['CLAUDE_PROJECT_DIR']=root
+sys.exit(subprocess.call([sys.executable,'-B',os.path.join(root,target),*args],env=env))
+'''
+
+
+def control_plane_hook_commands(root: Path) -> dict[str, str]:
+    if not root.is_absolute():
+        raise ValueError('Absolute canonical registration root required')
+    encoded_root = base64.b64encode(str(root.resolve()).encode('utf-8')).decode('ascii')
+    encoded_launcher = base64.b64encode(_CONTROL_PLANE_LAUNCHER.encode('utf-8')).decode('ascii')
+    # Encoded data avoids shell interpolation; the child inherits raw stdin/stdout/stderr.
+    prefix = f'''python -I -B -c "import base64;exec(base64.b64decode('{encoded_launcher}'))" {encoded_root}'''
+    return {
+        'PreToolUse': f'{prefix} {CONTROL_PLANE_MARKER}',
+        'PostToolUse': f'{prefix} {CONTROL_PLANE_MARKER} --post-tool-use',
+        'SessionStart': f'{prefix} .mxagile/tools/framework_update_recovery.py session-start',
+    }
 
 
 def control_plane_health(root: Path) -> dict:
@@ -3714,7 +3745,7 @@ def control_plane_health(root: Path) -> dict:
                 matcher = str(group.get('matcher', ''))
                 registration.update({
                     'state': 'REGISTERED',
-                    'fail_closed': command.rstrip().endswith('|| exit 2'),
+                    'fail_closed': command == control_plane_hook_commands(root)['PreToolUse'],
                     'matcher_complete': all(token in matcher for token in CONTROL_PLANE_REQUIRED_MATCHERS),
                     'command_target_present': (root / CONTROL_PLANE_MARKER).is_file(),
                     'first_in_pre_tool_use': pre_tool[0] is group,
@@ -3730,7 +3761,7 @@ def control_plane_health(root: Path) -> dict:
         if not registration['command_target_present']:
             finding('ADAPTER_FILE_MISSING', 'Registered command points to a missing adapter; the hook blocks every matched call (exit 2).')
         if not registration['fail_closed']:
-            finding('REGISTRATION_NOT_FAIL_CLOSED', 'Registered command does not end with `|| exit 2`.')
+            finding('REGISTRATION_NOT_FAIL_CLOSED', 'Registered command is not the exact canonical root-bound launcher.')
         if not registration['matcher_complete']:
             finding('REGISTRATION_MATCHER_INCOMPLETE', 'Matcher does not cover Write/Edit/Bash/Agent/mcp__ tools.')
         if not registration['python_available']:

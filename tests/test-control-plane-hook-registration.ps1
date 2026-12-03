@@ -39,7 +39,7 @@ try {
     Assert-True ($run.Exit -eq 0 -and $run.Result.status -eq 'REGISTERED') 'fresh settings: REGISTERED'
     $groups = Get-Groups $fresh
     Assert-True ($groups.Count -eq 1 -and (Test-Owned $groups[0])) 'fresh settings: single MxAgile group'
-    Assert-True ($groups[0].hooks[0].command.Contains('|| exit 2')) 'adapter command fails closed (exit 2)'
+    Assert-True ($groups[0].hooks[0].command.StartsWith('python -I -B -c ') -and -not $groups[0].hooks[0].command.Contains('|| exit 2')) 'adapter uses isolated canonical shell-neutral launcher without exit-as-program'
     $post = @((Get-Content -LiteralPath $fresh -Raw | ConvertFrom-Json).hooks.PostToolUse)
     Assert-True ($post.Count -eq 1 -and $post[0].hooks[0].command.Contains('--post-tool-use')) 'fresh settings: bound canonical ownership PostToolUse installed'
     $startup = @((Get-Content -LiteralPath $fresh -Raw | ConvertFrom-Json).hooks.SessionStart)
@@ -73,6 +73,7 @@ try {
 
     # Unknown ownership: file stays byte-identical, exit 3.
     $unknownCases = [ordered]@{
+        'canonical binding absent' = '{}'
         'invalid JSON' = '{"hooks": '
         'mixed group' = ('{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"python ' + $marker + '"},{"type":"command","command":"foreign"}]}]}}')
         'PreToolUse not array' = '{"hooks":{"PreToolUse":{"matcher":"*"}}}'

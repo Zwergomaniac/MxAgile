@@ -13,8 +13,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $Marker = '.mxagile/tools/control-plane/enforcement.py'
 $Matcher = 'Write|Edit|MultiEdit|NotebookEdit|Bash|Task|Agent|mcp__.*'
-# Exit 2 makes Claude block the call when the adapter itself cannot run (fail-closed).
-$Command = 'python -B "$CLAUDE_PROJECT_DIR/.mxagile/tools/control-plane/enforcement.py" || exit 2'
 
 function Write-Status { param([string]$Status, [string]$Detail) [ordered]@{ status = $Status; settings = $SettingsPath; detail = $Detail } | ConvertTo-Json -Compress }
 
@@ -58,15 +56,34 @@ if (-not $hooksProperty) {
     $settings | Add-Member -NotePropertyName hooks -NotePropertyValue ([pscustomobject]@{})
     $hooksProperty = $settings.PSObject.Properties['hooks']
 }
+$commands = [pscustomobject]@{ PreToolUse = ''; PostToolUse = ''; SessionStart = '' }
+if (-not $Remove) {
+    if (-not [System.IO.Path]::IsPathRooted($SettingsPath) -or $SettingsPath -match '^[A-Za-z]:(?![\\/])' -or
+        ([System.IO.Path]::DirectorySeparatorChar -eq '\' -and $SettingsPath -match '^[\\/](?![\\/])')) {
+        Write-Status 'UNKNOWN_OWNERSHIP' 'Absolute canonical settings path required; not modified.'; exit 3
+    }
+    $settingsFile = [System.IO.FileInfo]::new([System.IO.Path]::GetFullPath($SettingsPath))
+    if ($settingsFile.Name -ne 'settings.json' -or $settingsFile.Directory.Name -ne '.claude') {
+        Write-Status 'UNKNOWN_OWNERSHIP' 'Canonical .claude/settings.json binding required; not modified.'; exit 3
+    }
+    $projectRoot = $settingsFile.Directory.Parent.FullName
+    $generate = 'import json,sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);from project_compatibility import control_plane_hook_commands;print(json.dumps(control_plane_hook_commands(Path(sys.argv[2]))))'
+    $generated = & python -I -B -c $generate $PSScriptRoot $projectRoot
+    $generateExit = $LASTEXITCODE
+    if ($generateExit -ne 0) {
+        Write-Status 'UNKNOWN_OWNERSHIP' 'Canonical launcher generation failed; settings not modified.'; exit 3
+    }
+    $commands = $generated | ConvertFrom-Json -ErrorAction Stop
+}
 $registrations = @(
     [pscustomobject]@{ Name = 'PreToolUse'; Marker = $Marker; Operation = ''; Group = [pscustomobject]@{
-        matcher = $Matcher; hooks = @([pscustomobject]@{ type = 'command'; command = $Command; timeout = 60 }) } },
+        matcher = $Matcher; hooks = @([pscustomobject]@{ type = 'command'; command = $commands.PreToolUse; timeout = 60 }) } },
     [pscustomobject]@{ Name = 'PostToolUse'; Marker = $Marker; Operation = ''; Group = [pscustomobject]@{
         matcher = 'Write|Edit|MultiEdit'; hooks = @([pscustomobject]@{ type = 'command'; timeout = 60;
-            command = 'python -B "$CLAUDE_PROJECT_DIR/.mxagile/tools/control-plane/enforcement.py" --post-tool-use || exit 2' }) } },
+            command = $commands.PostToolUse }) } },
     [pscustomobject]@{ Name = 'SessionStart'; Marker = '.mxagile/tools/framework_update_recovery.py'; Operation = 'session-start'; Group = [pscustomobject]@{
         hooks = @([pscustomobject]@{ type = 'command'; timeout = 15;
-            command = 'python -B "$CLAUDE_PROJECT_DIR/.mxagile/tools/framework_update_recovery.py" session-start --project-root "$CLAUDE_PROJECT_DIR"' }) } }
+            command = $commands.SessionStart }) } }
 )
 $ownedCount = 0
 $foreignCount = 0
