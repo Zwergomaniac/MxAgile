@@ -989,6 +989,76 @@ class MissionRebindTests(Phase1BFixture):
         self.assertEqual(self.hook('Edit', product)['decision'], 'allow')
         self.assertEqual(process['waves']['W01']['phase'], 'done')
 
+    def test_stale_epoch_binding_inverse_preserves_epoch_and_product_barrier(self):
+        before = self.registration('not_started', planned=False)
+        after = {**before, 'active_wave': 'W02', 'waves_in_scope': ['W01', 'W02']}
+        self.write_yaml('planning/mission/mission-state.yaml', after)
+        facts = enforcement.guard.load_project_facts(self.root)
+        facts.core_provenance['installed_at'] = '2099-01-01T00:00:00Z'
+        epoch = json.dumps(facts.context_epoch, sort_keys=True)
+        process = (self.root / 'planning/lifecycle/process-state.yaml').read_bytes()
+        with mock.patch.object(enforcement.guard, 'load_project_facts', return_value=facts):
+            inverse = self.hook('Edit', self.mission_edit(after, before))
+            self.assertEqual(inverse['decision'], 'allow', inverse)
+            self.assertIn('CONTEXT_STALE_AFTER_UPDATE',
+                          {f['code'] for f in inverse['verdict']['should_findings']})
+            self.assertEqual(facts.mission['active_wave'], 'W02')
+            product = {'path': str(self.root / 'javascriptsource/orders/overview.js'),
+                       'old_str': 'overview = 1', 'new_str': 'overview = 2'}
+            self.assertEqual(self.hook('Edit', product)['decision'], 'deny')
+            self.write_yaml('planning/mission/mission-state.yaml', before)
+            facts.mission = before
+            self.assertEqual(self.hook('Edit', product)['decision'], 'deny')
+            self.assertEqual(self.hook('Edit', self.mission_edit(before, after))['decision'], 'deny')
+            facts.process_state['waves']['W01']['phase'] = 'implementing'
+            denied = self.hook('Edit', product)
+            self.assertEqual(denied['decision'], 'deny', denied)
+            self.assertIn('CONTEXT_STALE_AFTER_UPDATE', denied['reason'])
+            direct = enforcement.guard.delivery_authorization(facts, 'IMPLEMENTATION_WRITE',
+                                                               validated_mission_rebind=True)
+            self.assertIn('CONTEXT_STALE_AFTER_UPDATE', {f['code'] for f in direct['must_findings']})
+        self.assertEqual(json.dumps(facts.context_epoch, sort_keys=True), epoch)
+        self.assertEqual((self.root / 'planning/lifecycle/process-state.yaml').read_bytes(), process)
+
+    def test_stale_rebind_does_not_relax_other_candidates_or_integrity(self):
+        before = self.registration()
+        after = {**before, 'active_wave': 'W02', 'waves_in_scope': ['W01', 'W02']}
+        facts = enforcement.guard.load_project_facts(self.root)
+        facts.core_provenance['installed_at'] = '2099-01-01T00:00:00Z'
+        native = self.mission_edit(before, after)
+        with mock.patch.object(enforcement.guard, 'load_project_facts', return_value=facts):
+            for changed in ({**after, 'scope': 'Expanded product scope'},
+                            {**after, 'progress': {'mission': 'complete'}},
+                            {**after, 'waves_in_scope': ['W01', 'W02', 'W03']}):
+                with self.subTest(candidate=changed):
+                    self.assertEqual(self.hook('Edit', self.mission_edit(before, changed))['decision'], 'deny')
+            for values in ({**native, 'old_str': 'wrong preimage'},
+                           {**native, 'new_str': 'invalid: [yaml'},
+                           {**native, 'path': str(self.root.parent / 'foreign/planning/mission/mission-state.yaml')}):
+                self.assertEqual(self.hook('Edit', values)['decision'], 'deny')
+            for field, value in (('branch', 'foreign'), ('head', '0' * 40),
+                                 ('doctor_compatibility', 'BLOCKED'), ('load_issues', ['SOURCE_INVALID:fixture'])):
+                saved = getattr(facts, field)
+                setattr(facts, field, value)
+                with self.subTest(integrity=field):
+                    self.assertEqual(self.hook('Edit', native)['decision'], 'deny')
+                setattr(facts, field, saved)
+            saved_epoch = facts.context_epoch
+            facts.context_epoch = {**saved_epoch, 'repository': {**saved_epoch['repository'],
+                                   'checkpoint_time': '2026-01-01T00:00:00'}}
+            self.assertEqual(self.hook('Edit', native)['decision'], 'deny')
+            facts.context_epoch = saved_epoch
+            saved_core = facts.core_provenance
+            facts.core_provenance = {**saved_core, 'artifact_contract': {'fingerprint': 'foreign'}}
+            self.assertEqual(self.hook('Edit', native)['decision'], 'deny')
+            facts.core_provenance = saved_core
+            self.write('.mxagile/state/runs/framework-update-recovery.json', '{}')
+            with mock.patch('framework_update_recovery.require_restarted',
+                            side_effect=ValueError('FRAMEWORK_SESSION_RESTART_REQUIRED')):
+                denied = self.hook('Edit', native)
+                self.assertEqual(denied['decision'], 'deny')
+                self.assertIn('FRAMEWORK_SESSION_RESTART_REQUIRED', denied['reason'])
+
     def test_rebind_keeps_candidate_validation_session_binding_and_normal_closing(self):
         before = self.registration()
         after = {**before, 'active_wave': 'W02', 'waves_in_scope': ['W01', 'W02']}

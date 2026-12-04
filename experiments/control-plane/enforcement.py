@@ -1106,8 +1106,16 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
             and (before.get('progress') or {}).get('mission') == 'active'
             and (after.get('progress') or {}).get('mission') == 'active'
             and before.get('active_wave') != after.get('active_wave')):
+        binding_fields = {'active_wave', 'waves_in_scope'}
+        before_waves = set(before.get('waves_in_scope') or [])
+        after_waves = set(after.get('waves_in_scope') or [])
+        binding_only = ({key: value for key, value in before.items() if key not in binding_fields}
+                        == {key: value for key, value in after.items() if key not in binding_fields}
+                        and after_waves - before_waves <= {after.get('active_wave')}
+                        and before_waves - after_waves <= {before.get('active_wave')})
         result['mission_rebind'] = {'mission_id': after.get('mission_id'),
-                                    'previous_wave': before.get('active_wave'), 'active_wave': after.get('active_wave')}
+                                    'previous_wave': before.get('active_wave'), 'active_wave': after.get('active_wave'),
+                                    'binding_only': binding_only}
     return result
 
 
@@ -1207,6 +1215,7 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                                    'recovery': 'use_validated_write'})
                 else:
                     authorization_facts = facts
+                    validated_mission_rebind = False
                     if (op_class == LIFECYCLE_WRITE and preval_outcome
                             and (binding := preval_outcome.get('mission_rebind'))):
                         if (binding['mission_id'] != facts.mission.get('mission_id')
@@ -1214,8 +1223,10 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                             raise ValueError('MISSION_MISMATCH')
                         # Only the proposed wave binding changes; Plan/Process and all authority facts stay current.
                         authorization_facts = replace(facts, mission={**facts.mission, 'active_wave': binding['active_wave']})
+                        validated_mission_rebind = binding['binding_only']
                     verdict = guard.delivery_authorization(authorization_facts, op_class, run_id,
-                                                          require_implementing=op_class in DELIVERY_CRITICAL)
+                                                          require_implementing=op_class in DELIVERY_CRITICAL,
+                                                          validated_mission_rebind=validated_mission_rebind)
                     if verdict["verdict"] == "pass":
                         if preval_outcome and preval_outcome.get("decision") == "prevalidated":
                             from project_compatibility import record_last_canonical_write

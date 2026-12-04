@@ -889,7 +889,8 @@ def _protected_child_scope(paths: list[str]) -> bool:
     return any(_scope_matches(protected, paths) for protected in PROTECTED_LIFECYCLE_PATHS)
 
 
-def delivery_authorization(facts: ProjectFacts, operation_class: str, request_id: str = "host-pretool", *, require_implementing: bool = True) -> dict[str, Any]:
+def delivery_authorization(facts: ProjectFacts, operation_class: str, request_id: str = "host-pretool", *, require_implementing: bool = True,
+                           validated_mission_rebind: bool = False) -> dict[str, Any]:
     """Delivery authorization derived only from canonical state; used by host enforcement adapters."""
     request = {
         "request_id": request_id,
@@ -898,6 +899,10 @@ def delivery_authorization(facts: ProjectFacts, operation_class: str, request_id
         "wave_id": facts.mission.get("active_wave"),
     }
     findings, checked, wave = _base_checks(facts, request)
+    if validated_mission_rebind and operation_class == 'LIFECYCLE_WRITE' and not require_implementing:
+        # A validated binding-only correction can establish the scope needed for real re-sync.
+        findings = [{**finding, 'disposition': 'advisory'} if finding['code'] == 'CONTEXT_STALE_AFTER_UPDATE'
+                    else finding for finding in findings]
     from commit_finalization import pending, owned_scope, completed_metadata_degraded
     if not owned_scope(facts.root):
         if pending(facts.root):
