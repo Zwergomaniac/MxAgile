@@ -772,6 +772,111 @@ class EnforcementTests(Phase1BFixture):
         self.assertIn("CHILD_HANDOFF_MISSING", denied["reason"])
 
 
+class NativeAdapterTests(Phase1BFixture):
+    def test_done_wave_native_edit_registers_discovery_without_reopening_done(self):
+        self.set_wave('done')
+        planning = self.root / 'planning/execution-waves.md'
+        planned = '# Waves\n\n## Wave W01 - Done\n\n## Wave W02 - Authorized planning\n'
+        result = self.hook('Edit', {'path': str(planning), 'old_str': planning.read_bytes().decode(), 'new_str': planned})
+        self.assertEqual((result['operation_class'], result['decision']), ('LIFECYCLE_WRITE', 'allow'), result)
+        self.write('planning/execution-waves.md', planned)
+        path = self.root / 'planning/lifecycle/process-state.yaml'
+        before = path.read_bytes()
+        document = json.loads(json.dumps(enforcement.guard.yaml.safe_load(before.decode())))
+        prior = document['waves']['W01'].copy()
+        document['waves']['W02'] = {'phase': 'discovery', 'gates': {
+            'gate_to_refinement': {'result': 'not_recorded'}, 'gate_to_ready': {'result': 'not_recorded'}}}
+        candidate = json.dumps(document)
+        result = self.hook('Edit', {'path': str(path), 'old_str': before.decode(), 'new_str': candidate})
+        self.assertEqual((result['operation_class'], result['decision']), ('LIFECYCLE_WRITE', 'allow'), result)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(document['waves']['W01'], prior)
+        self.assertIn('sha256:', enforcement._prevalidate_candidate(self.root, {
+            'tool_name': 'Edit', 'tool_input': {'path': str(path), 'old_str': before.decode(), 'new_str': candidate}})['candidate_fingerprint'])
+        product = {'path': str(self.root / 'javascriptsource/orders/overview.js'),
+                   'old_str': 'overview = 1', 'new_str': 'overview = 2'}
+        self.assertEqual(self.hook('Edit', product)['decision'], 'deny')
+        self.set_wave('implementing')
+        self.assertEqual(self.hook('Edit', product)['decision'], 'allow')
+
+    def decision_input(self):
+        relative = 'planning/decisions/DEC-058.yml'
+        self.write(relative, json.dumps({'ID': 'DEC-058', 'title': 'Year navigation decision',
+            'status': 'PROPOSED', 'decision_type': 'ux_interaction', 'topic': 'Year context',
+            'decision_text': 'Switch the viewing year only.', 'owner': 'developer'}))
+        return {'path': str(self.root / relative), 'old_str': 'Year navigation decision',
+                'new_str': 'Updated year navigation decision'}
+
+    def test_native_and_matching_claude_aliases_keep_candidate_and_postwrite_binding(self):
+        native = self.decision_input()
+        claude = {'file_path': native['path'], 'old_string': native['old_str'], 'new_string': native['new_str']}
+        fingerprints = []
+        for values in (native, claude, {**native, **claude}):
+            result = self.hook('Edit', values)
+            self.assertEqual(result['decision'], 'allow', result)
+            projected = enforcement._prevalidate_candidate(self.root, {'tool_name': 'Edit', 'tool_input': values})
+            self.assertIsNotNone(projected)
+            fingerprints.append(projected['candidate_fingerprint'])
+        self.assertEqual(len(set(fingerprints)), 1)
+        relative = 'planning/decisions/DEC-058.yml'
+        journal = {'run_id': 'RUN-fixture', 'writes': {relative: {'host_session_id': 'fixture'}}}
+        payload = {'hook_event_name': 'PostToolUse', 'tool_name': 'Edit', 'tool_input': native,
+                   'session_id': 'fixture', 'tool_use_id': 'fixture-call'}
+        with mock.patch.object(enforcement.doctor_repair, '_json', return_value=journal), \
+                mock.patch.object(enforcement.doctor_repair, 'attest_write') as attest:
+            enforcement.observe_canonical_write(self.root, payload)
+            attest.assert_called_once_with(self.root, relative, 'RUN-fixture', 'fixture-call')
+            for changed in ({'session_id': 'wrong'}, {'is_error': True},
+                            {'tool_input': {**native, 'file_path': 'other.yml'}}):
+                with self.subTest(postwrite=changed), self.assertRaises((ValueError, enforcement.doctor_repair.RepairError)):
+                    enforcement.observe_canonical_write(self.root, {**payload, **changed})
+            self.assertEqual(attest.call_count, 1)
+
+    def test_native_invalid_conflicting_and_ambiguous_edits_fail_closed(self):
+        self.set_wave('implementing')
+        native = self.decision_input()
+        path = Path(native['path'])
+        before = path.read_bytes()
+        cases = [None, [], {}, {'path': native['path']},
+                 {**native, 'file_path': 'other.yml'}, {**native, 'old_string': 'different'},
+                 {**native, 'new_string': 'different'}, {**native, 'old_str': ''},
+                 {**native, 'new_str': None}, {**native, 'replace_all': 'false'},
+                 {**native, 'edits': []}, {**native, 'old_str': 'not present'},
+                 {**native, 'old_str': 'PROPOSED', 'new_str': 'NOT_A_STATUS'}]
+        for values in cases:
+            with self.subTest(values=values):
+                self.assertEqual(self.hook('Edit', values)['decision'], 'deny')
+                self.assertEqual(path.read_bytes(), before)
+        path.write_bytes(before.replace(b'Year context', b'developer'))
+        ambiguous = {**native, 'old_str': 'developer', 'new_str': 'human'}
+        self.assertEqual(self.hook('Edit', ambiguous)['decision'], 'deny')
+
+    def test_only_bound_nonexecuting_resolver_is_read_safe(self):
+        root = self.root / 'resolver with spaces'
+        script = root / '.mxagile/tools/Resolve-MxAgileMxcli.ps1'
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(GUARD_DIR.parents[1] / 'scripts/Resolve-MxAgileMxcli.ps1', script)
+        command = f'pwsh -NoProfile -File "{script}" -ProjectRoot "{root}" -ConfiguredPath mxcli.exe'
+        with mock.patch.object(enforcement.guard, 'load_project_facts', side_effect=AssertionError('guard called')), \
+                mock.patch.object(enforcement.subprocess, 'run', side_effect=AssertionError('subprocess called')):
+            for tool in ('Bash', 'powershell'):
+                result = enforcement.decide(root, {'tool_name': tool, 'tool_input': {'command': command}})
+                self.assertEqual((result['decision'], result['operation_class']), ('allow', 'READ'), result)
+        invalid = [command + ' -ResolveRecipe', command + ' -AllowPathFallback', command + '; echo done',
+                   command + ' -ResolveRecipe -DbNameOverride unittest',
+                   command + ' -ResolveRecipe -DbNameOverride update-mxcli',
+                   command + ' > $null', command.replace('-NoProfile ', ''),
+                   command.replace('mxcli.exe', 'other.exe'), command.replace(f'-ProjectRoot "{root}"', f'-ProjectRoot "{self.root}"'),
+                   f'& "{script}" -ProjectRoot "{root}" -ConfiguredPath mxcli.exe']
+        for text in invalid:
+            with self.subTest(command=text):
+                self.assertEqual(enforcement.classify_shell(root, text), enforcement.IMPLEMENTATION_WRITE)
+                self.assertEqual(enforcement.decide(root, {'tool_name': 'Bash', 'tool_input': {'command': text}})['decision'], 'deny')
+        script.write_bytes(script.read_bytes() + b'\n# changed tool\n')
+        self.assertNotEqual(enforcement.classify_shell(root, command), enforcement.READ)
+        self.assertEqual(enforcement.decide(root, {'tool_name': 'Bash', 'tool_input': {'command': command}})['decision'], 'deny')
+
+
 class VisualGateTests(Phase1BFixture):
     def test_full_runtime_coverage_passes_with_non_blocking_should_findings(self):
         handoff = self.visual_handoff()

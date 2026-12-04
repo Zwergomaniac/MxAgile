@@ -263,9 +263,32 @@ def classify_resource_ownership(root: Path, tool_input: dict[str, Any], evidence
 SHELL_TOOLS = frozenset({'Bash', 'powershell', 'functions.powershell', 'run_in_terminal'})
 
 
+def _edit_input(values: Any) -> dict[str, Any]:
+    if not isinstance(values, dict) or not set(values) <= {
+            'file_path', 'path', 'old_string', 'old_str', 'new_string', 'new_str', 'replace_all'}:
+        raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+    normalized = values.copy()
+    for alias, canonical in (('path', 'file_path'), ('old_str', 'old_string'), ('new_str', 'new_string')):
+        if alias in normalized:
+            if canonical in normalized and normalized[canonical] != normalized[alias]:
+                raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+            normalized[canonical] = normalized.pop(alias)
+    target = normalized.get('file_path')
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+    if 'replace_all' in normalized and not isinstance(normalized['replace_all'], bool):
+        raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+    # Preserve legacy path-only probes; native Edit always carries replacement fields.
+    if set(normalized) != {'file_path'} or 'path' in values:
+        if (not isinstance(normalized.get('old_string'), str) or not normalized['old_string']
+                or not isinstance(normalized.get('new_string'), str)):
+            raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+    return normalized
+
+
 def classify_tool_call(root: Path, payload: dict[str, Any], evidence: HostBoundaryEvidence | None = None) -> tuple[str, str]:
     tool = str(payload.get("tool_name") or "")
-    tool_input = payload.get("tool_input") or {}
+    tool_input = _edit_input(payload.get('tool_input')) if tool == 'Edit' else (payload.get("tool_input") or {})
     if tool in {"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "TodoWrite", "TaskOutput"}:
         return READ, tool
     if tool == "TaskStop":
@@ -381,6 +404,9 @@ def _classify_segment(root: Path, segment: str) -> str:
     tokens = [_strip(token) for token in raw_tokens]
     head = tokens[0].lower().replace('\\', '/').rsplit('/', 1)[-1].removesuffix('.exe') if tokens else ''
     args = tokens[1:]
+    if (head == 'resolve-mxagilemxcli.ps1' or (head in {'pwsh', 'powershell'}
+            and any('resolve-mxagilemxcli.ps1' in value.lower() for value in args))):
+        return IMPLEMENTATION_WRITE  # Only the exact whole-command reader is read-safe.
     targets = [tokens[index + 1] for index, token in enumerate(raw_tokens[:-1]) if '>' in token and all(char in ';&|<>' for char in token)]
     if targets:
         return max((classify_path(root, target) for target in targets), key=_SEVERITY.index)
@@ -490,10 +516,36 @@ def _classify_segment(root: Path, segment: str) -> str:
     return IMPLEMENTATION_WRITE
 
 
+# Exact existing non-ResolveRecipe script contract, normalized only for Git EOL filtering.
+_MXCLI_RESOLVER_SHA256 = '85a969502f9a293189966f57f5e3d48dc8ac3814438f946f0018277d0e28bb98'
+
+
+def _mxcli_resolver_reader(root: Path, command: str) -> bool:
+    if any(char in command for char in ('$','`','\r','\n')):
+        return False
+    try:
+        tokens = [_strip(token) for token in _shell_tokens(command)]
+        if (len(tokens) != 8 or tokens[:3] != ['pwsh', '-NoProfile', '-File']
+                or tokens[4] != '-ProjectRoot' or tokens[6:] != ['-ConfiguredPath', 'mxcli.exe']):
+            return False
+        script, project = Path(tokens[3]), Path(tokens[5])
+        if (not script.is_absolute() or not project.is_absolute() or project.resolve() != root
+                or script.resolve() != root / '.mxagile/tools/Resolve-MxAgileMxcli.ps1'):
+            return False
+        from projection_io import safe_path
+        installed = safe_path(root, '.mxagile/tools/Resolve-MxAgileMxcli.ps1')
+        return (installed.is_file() and hashlib.sha256(installed.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+                == _MXCLI_RESOLVER_SHA256)
+    except (OSError, ValueError):
+        return False
+
+
 def classify_shell(root: Path, command: str) -> str:
     """Quote-aware chains; unparsed shell execution and redirects fail closed."""
     if '$(' in command or '`' in command or '<(' in command or '>(' in command:
         return IMPLEMENTATION_WRITE
+    if _mxcli_resolver_reader(root, command):
+        return READ
     try:
         segments = []
         current = []
@@ -978,7 +1030,8 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
     if str(guard.SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(guard.SCRIPTS_DIR))
     from project_compatibility import prevalidate_canonical_write, project_candidate_bytes
-    projected = project_candidate_bytes(root, tool_name, payload.get("tool_input") or {})
+    values = _edit_input(payload.get('tool_input')) if tool_name == 'Edit' else (payload.get('tool_input') or {})
+    projected = project_candidate_bytes(root, tool_name, values)
     if projected is None:
         return None
     relative, candidate_bytes, err_code = projected
@@ -1016,6 +1069,16 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
     root = Path(project_root).resolve()
     requested_run_id = os.environ.get("MXAGILE_RUN_ID", "")
     run_id = requested_run_id if re.fullmatch(r"RUN-[A-Za-z0-9-]{4,80}", requested_run_id) else (doctor_repair.technical_run(root, payload['session_id']) if payload.get('session_id') else new_run_id())
+    if payload.get('tool_name') == 'Edit':
+        try:
+            payload = {**payload, 'tool_input': _edit_input(payload.get('tool_input'))}
+        except ValueError:
+            result = {'operation_class': IMPLEMENTATION_WRITE, 'detail': 'invalid Edit', 'decision': 'deny',
+                      'reason': 'CANONICAL_WRITE_PREVALIDATION_FAILED: CANDIDATE_MUTATION_UNAPPLICABLE',
+                      'recovery': 'fix_candidate_payload',
+                      'event': {'type': 'delivery_blocked', 'run_id': run_id, 'operation_class': IMPLEMENTATION_WRITE}}
+            _persist_event(root, result, payload, run_id)
+            return result
     try:
         op_class, detail = classify_tool_call(root, payload, evidence)
     except Exception:  # an unclassifiable call is treated as critical
@@ -1202,7 +1265,8 @@ def observe_canonical_write(root: Path, payload: dict[str, Any]) -> None:
     response = payload.get('tool_response') or {}
     if payload.get('is_error') or (isinstance(response, dict) and response.get('is_error')):
         raise doctor_repair.RepairError('REPAIR_HOST_WRITE_NOT_ATTESTED')
-    raw = str((payload.get('tool_input') or {}).get('file_path') or '')
+    values = _edit_input(payload.get('tool_input')) if payload.get('tool_name') == 'Edit' else (payload.get('tool_input') or {})
+    raw = str(values.get('file_path') or '')
     if not raw:
         return
     path = Path(raw)
