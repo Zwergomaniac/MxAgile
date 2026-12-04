@@ -191,6 +191,41 @@ class WindowsLauncherTests(unittest.TestCase):
 
 
 class NativeRegisteredGuardTests(Phase1BFixture):
+    def test_windows_utf8_pipe_preserves_nonascii_native_edit_preimage(self):
+        path = self.root / '.mxagile/tools/control-plane/enforcement.py'
+        path.parent.mkdir(parents=True)
+        path.write_text('import sys\nsys.path.insert(0,' + repr(str(ROOT / 'experiments/control-plane')) + ')\n'
+                        'import enforcement\nprint("fixture-stdin-encoding:"+sys.stdin.encoding,file=sys.stderr)\n'
+                        'sys.exit(enforcement.main())\n', encoding='utf-8')
+        commands = registered_commands(self.root)
+        mission = self.root / 'planning/mission/mission-state.yaml'
+        document = enforcement.guard.yaml.safe_load(mission.read_bytes())
+        document['scope'] = 'Änderungen — gelöscht; Grüße für die Planung. MODEL/PRODUCTDATA HOLD.'
+        before = enforcement.guard.yaml.safe_dump(document, allow_unicode=True, sort_keys=False).encode('utf-8')
+        mission.write_bytes(before)
+        values = {'path': str(mission), 'old_str': before.decode('utf-8'),
+                  'new_str': before.decode('utf-8').replace('Grüße', 'Weitere Grüße')}
+        payload = {'cwd': str(self.root), 'tool_name': 'Edit', 'tool_input': values}
+        expected = enforcement.hook_output(enforcement.decide(self.root, payload))
+        self.assertEqual(expected['hookSpecificOutput']['permissionDecision'], 'allow', expected)
+        raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        env = os.environ.copy()
+        env.pop('CLAUDE_PROJECT_DIR', None)
+        env['PYTHONUTF8'] = '0'
+        env['PYTHONIOENCODING'] = 'cp1252'
+        pipe = ('$OutputEncoding=[System.Text.UTF8Encoding]::new($false);'
+                '[Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false);'
+                '$raw=[Console]::In.ReadToEnd();$raw | ' + commands['PreToolUse'] + ';exit $LASTEXITCODE')
+        result = subprocess.run(['pwsh', '-NoProfile', '-Command', pipe], input=raw,
+                                cwd=self.root, env=env, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(b'fixture-stdin-encoding:cp1252', result.stderr)
+        self.assertEqual(json.loads(result.stdout), expected)
+        self.assertEqual(mission.read_bytes(), before)
+        malformed = windows_hook(commands['PreToolUse'], b'{"tool_name":"Edit","bad":"\xff"}', self.root)
+        self.assertEqual(malformed.returncode, 0)
+        self.assertEqual(json.loads(malformed.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+
     def test_windows_launcher_keeps_actual_guard_denial_and_native_input_unchanged(self):
         path = self.root / ".mxagile/tools/control-plane/enforcement.py"
         path.parent.mkdir(parents=True)

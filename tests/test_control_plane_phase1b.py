@@ -877,6 +877,62 @@ class NativeAdapterTests(Phase1BFixture):
         self.assertEqual(enforcement.decide(root, {'tool_name': 'Bash', 'tool_input': {'command': command}})['decision'], 'deny')
 
 
+class GitIndexReaderTests(Phase1BFixture):
+    def reader_binding(self) -> str:
+        script = self.root / '.mxagile/tools/git_index_integrity.py'
+        script.parent.mkdir(parents=True, exist_ok=True)
+        payload = (GUARD_DIR.parents[1] / 'scripts/git_index_integrity.py').read_bytes().replace(b'\r\n', b'\n')
+        script.write_bytes(payload)
+        self.write('.mxagile/state/core-provenance.json', json.dumps({'schema_version': '1',
+            'commit': '7e9166b2ea01f1954a2fe6b107a689ef05b57cbf',
+            'recovery_tools': {'git_index_integrity.py': hashlib.sha256(payload).hexdigest()}}))
+        return f'python -B "{script}" --project-root "{self.root}"'
+
+    def test_only_bound_default_index_inspection_is_read_safe_without_execution(self):
+        command = self.reader_binding()
+        for phase in ('done', 'discovery'):
+            self.set_wave(phase)
+            with mock.patch.object(enforcement.guard, 'load_project_facts', side_effect=AssertionError('guard called')), \
+                    mock.patch.object(enforcement.subprocess, 'run', side_effect=AssertionError('subprocess called')):
+                for text in (command, command.replace('python -B ', 'python ', 1)):
+                    for tool in ('Bash', 'powershell'):
+                        result = self.hook(tool, {'command': text})
+                        self.assertEqual((result['decision'], result['operation_class']), ('allow', 'READ'), result)
+
+    def test_invalid_index_reader_forms_and_untrusted_tool_remain_critical(self):
+        command = self.reader_binding()
+        self.set_wave('done')
+        invalid = [command + ' --recovery index-rebuild', command + ' --verify-before baseline.json',
+                   command + ' --user-authorized', command + ' --scope-reviewed', command + ' --command-exit 0',
+                   command + ' --help', command + ' --extra unittest', command + ' --extra update-mxcli',
+                   command.replace('git_index_integrity.py"', 'git_index_integrity.py --bad"') + ' --extra unittest',
+                   command.replace('git_index_integrity.py"', 'git_index_integrity.py --bad"') + ' --extra update-mxcli',
+                   command.removeprefix('python -B ') + ' --extra unittest',
+                   command + '; echo done', command + ' > output.json', command.replace('python -B ', 'python -B -B '),
+                   command.replace('python -B ', 'python -c '), command.replace('python -B ', 'py -B '),
+                   command.replace('--project-root "' + str(self.root), '--project-root "' + str(self.root.parent)),
+                   command.replace(str(self.root / '.mxagile/tools/git_index_integrity.py'),
+                                   str(self.root.parent / 'foreign/git_index_integrity.py')),
+                   'python .mxagile/tools/git_index_integrity.py --project-root .']
+        for text in invalid:
+            with self.subTest(command=text):
+                self.assertEqual(enforcement.classify_shell(self.root, text), enforcement.IMPLEMENTATION_WRITE)
+                self.assertEqual(self.hook('powershell', {'command': text})['decision'], 'deny')
+        core = self.root / '.mxagile/state/core-provenance.json'
+        saved = core.read_bytes()
+        for content in (b'{}', b'{bad', saved.replace(b'7e9166b2', b'not-sha!'),
+                        saved.replace(b'git_index_integrity.py', b'foreign.py')):
+            core.write_bytes(content)
+            self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.IMPLEMENTATION_WRITE)
+        core.write_bytes(saved)
+        script = self.root / '.mxagile/tools/git_index_integrity.py'
+        script.write_bytes(script.read_bytes() + b'\n# altered tool\n')
+        self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.IMPLEMENTATION_WRITE)
+        self.assertEqual(self.hook('powershell', {'command': command})['decision'], 'deny')
+        self.assertEqual(self.hook('Edit', {'path': str(self.root / 'javascriptsource/orders/overview.js'),
+            'old_str': 'overview = 1', 'new_str': 'overview = 2'})['decision'], 'deny')
+
+
 class MissionRebindTests(Phase1BFixture):
     def mission_edit(self, before: dict, after: dict) -> dict:
         return {'path': str(self.root / 'planning/mission/mission-state.yaml'),

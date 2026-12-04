@@ -444,6 +444,9 @@ def _classify_segment(root: Path, segment: str) -> str:
             return HIGH_RISK_MUTATION
         return GIT_CLASSES.get(subcommand, HIGH_RISK_MUTATION)
     scripts = [a.replace('\\', '/').rsplit('/', 1)[-1] for a in args if a.endswith('.py')]
+    if (head == 'git_index_integrity.py' or (head in {'python', 'python3', 'py'}
+            and any('git_index_integrity.py' in value.lower() for value in args))):
+        return IMPLEMENTATION_WRITE  # Only the exact whole-command reader is read-safe.
     if head in {'python', 'python3', 'py'} and 'doctor_repair.py' in scripts:
         index = next(i for i, a in enumerate(args) if a.replace('\\', '/').rsplit('/', 1)[-1] == 'doctor_repair.py')
         if (all(a == '-B' for a in args[:index]) and len(args[index + 1:]) == 3
@@ -540,11 +543,40 @@ def _mxcli_resolver_reader(root: Path, command: str) -> bool:
         return False
 
 
+def _git_index_reader(root: Path, command: str) -> bool:
+    if any(char in command for char in ('$', '`', '\r', '\n')):
+        return False
+    try:
+        tokens = [_strip(token) for token in _shell_tokens(command)]
+        if not tokens or tokens.pop(0) != 'python':
+            return False
+        if tokens[:1] == ['-B']:
+            tokens.pop(0)
+        if len(tokens) != 3 or tokens[1] != '--project-root':
+            return False
+        script, project = Path(tokens[0]), Path(tokens[2])
+        if (not script.is_absolute() or not project.is_absolute() or project.resolve() != root
+                or script.resolve() != root / '.mxagile/tools/git_index_integrity.py'):
+            return False
+        from projection_io import safe_path
+        installed = safe_path(root, '.mxagile/tools/git_index_integrity.py')
+        core = json.loads(safe_path(root, '.mxagile/state/core-provenance.json').read_bytes())
+        if (not isinstance(core, dict) or core.get('schema_version') != '1'
+                or not re.fullmatch(r'[0-9a-f]{40}', str(core.get('commit') or ''))):
+            return False
+        expected = core.get('recovery_tools')
+        digest = expected.get('git_index_integrity.py') if isinstance(expected, dict) else None
+        return (isinstance(digest, str) and bool(re.fullmatch(r'[0-9a-f]{64}', digest))
+                and installed.is_file() and hashlib.sha256(installed.read_bytes()).hexdigest() == digest)
+    except (OSError, ValueError):
+        return False
+
+
 def classify_shell(root: Path, command: str) -> str:
     """Quote-aware chains; unparsed shell execution and redirects fail closed."""
     if '$(' in command or '`' in command or '<(' in command or '>(' in command:
         return IMPLEMENTATION_WRITE
-    if _mxcli_resolver_reader(root, command):
+    if _mxcli_resolver_reader(root, command) or _git_index_reader(root, command):
         return READ
     try:
         segments = []
@@ -1308,8 +1340,9 @@ def observe_canonical_write(root: Path, payload: dict[str, Any]) -> None:
 
 
 def main() -> int:
-    raw = sys.stdin.read(1_000_000)
     try:
+        sys.stdin.reconfigure(encoding='utf-8', errors='strict')
+        raw = sys.stdin.read(1_000_000)
         payload = json.loads(raw or "{}")
         # Claude sets CLAUDE_PROJECT_DIR for hooks; the tool-call cwd may be a subdirectory.
         root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or ".").resolve()
