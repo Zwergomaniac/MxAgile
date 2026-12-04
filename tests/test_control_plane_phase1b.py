@@ -877,6 +877,92 @@ class NativeAdapterTests(Phase1BFixture):
         self.assertEqual(enforcement.decide(root, {'tool_name': 'Bash', 'tool_input': {'command': command}})['decision'], 'deny')
 
 
+class MissionRebindTests(Phase1BFixture):
+    def mission_edit(self, before: dict, after: dict) -> dict:
+        return {'path': str(self.root / 'planning/mission/mission-state.yaml'),
+                'old_str': enforcement.guard.yaml.safe_dump(before, sort_keys=False).replace('\n', os.linesep),
+                'new_str': enforcement.guard.yaml.safe_dump(after, sort_keys=False)}
+
+    def registration(self, phase: str = 'discovery', *, planned: bool = True) -> dict:
+        self.set_wave('done')
+        process = enforcement.guard.yaml.safe_load((self.root / 'planning/lifecycle/process-state.yaml').read_text())
+        process['waves']['W02'] = {'phase': phase, 'gates': {
+            'gate_to_refinement': {'result': 'not_recorded'}, 'gate_to_ready': {'result': 'not_recorded'}}}
+        self.write_yaml('planning/lifecycle/process-state.yaml', process)
+        if planned:
+            self.write('planning/execution-waves.md', '# Waves\n\n## Wave W01 - Done\n\n## Wave W02 - Planning\n')
+        mission = enforcement.guard.yaml.safe_load((self.root / 'planning/mission/mission-state.yaml').read_text())
+        mission.update(scope='REQ-139 planning only; MODEL/PRODUCTDATA HOLD', waves_in_scope=['W01'])
+        self.write_yaml('planning/mission/mission-state.yaml', mission)
+        return mission
+
+    def test_premature_rebind_denied_and_binding_inverse_preserves_done(self):
+        before = self.registration('not_started', planned=False)
+        after = {**before, 'active_wave': 'W02', 'waves_in_scope': ['W01', 'W02']}
+        process = (self.root / 'planning/lifecycle/process-state.yaml').read_bytes()
+        with self.subTest(operation='premature'):
+            result = self.hook('Edit', self.mission_edit(before, after))
+            self.assertEqual(result['decision'], 'deny', result)
+        self.write_yaml('planning/mission/mission-state.yaml', after)
+        facts = enforcement.guard.load_project_facts(self.root)
+        with mock.patch.object(enforcement.guard, 'load_project_facts', return_value=facts):
+            result = self.hook('Edit', self.mission_edit(after, before))
+        self.assertEqual((result['operation_class'], result['decision']), ('LIFECYCLE_WRITE', 'allow'), result)
+        self.assertEqual(facts.mission['active_wave'], 'W02')
+        self.assertEqual(before['scope'], after['scope'])
+        self.assertEqual((self.root / 'planning/lifecycle/process-state.yaml').read_bytes(), process)
+        self.assertEqual(enforcement.guard.yaml.safe_load(process)['waves']['W01']['phase'], 'done')
+        self.assertEqual((self.root / 'planning/mission/mission-state.yaml').read_bytes().decode(), self.mission_edit(after, before)['old_str'])
+
+    def test_registered_rebind_preserves_current_blockers_and_product_authority(self):
+        before = self.registration()
+        after = {**before, 'active_wave': 'W02', 'waves_in_scope': ['W01', 'W02']}
+        self.assertEqual(self.hook('Edit', self.mission_edit(before, after))['decision'], 'allow')
+        self.assertEqual(self.hook('Edit', self.mission_edit(before, {**after, 'mission_id': MISSION + '-other'}))['decision'], 'deny')
+        blocked = {**before, 'blockers': [{'type': 'DECISION_REQUIRED', 'description': 'Actual current blocker', 'blast_radius': 'MISSION'}]}
+        self.write_yaml('planning/mission/mission-state.yaml', blocked)
+        self.assertEqual(self.hook('Edit', self.mission_edit(blocked, {**after, 'blockers': []}))['decision'], 'deny')
+        self.write_yaml('planning/mission/mission-state.yaml', after)
+        product = {'path': str(self.root / 'javascriptsource/orders/overview.js'),
+                   'old_str': 'overview = 1', 'new_str': 'overview = 2'}
+        self.assertEqual(self.hook('Edit', product)['decision'], 'deny')
+        self.assertEqual(self.hook('Edit', {**product, 'mission_rebind': {'active_wave': 'W01'}})['decision'], 'deny')
+        process = enforcement.guard.yaml.safe_load((self.root / 'planning/lifecycle/process-state.yaml').read_text())
+        process['waves']['W02']['phase'] = 'implementing'
+        self.write_yaml('planning/lifecycle/process-state.yaml', process)
+        self.assertEqual(self.hook('Edit', product)['decision'], 'allow')
+        self.assertEqual(process['waves']['W01']['phase'], 'done')
+
+    def test_rebind_keeps_candidate_validation_session_binding_and_normal_closing(self):
+        before = self.registration()
+        after = {**before, 'active_wave': 'W02', 'waves_in_scope': ['W01', 'W02']}
+        native = self.mission_edit(before, after)
+        path = Path(native['path'])
+        preimage = path.read_bytes()
+        invalid = [{**native, 'new_str': 'not: [valid'}, {**native, 'new_str': 'active_wave: W02'},
+                   {**native, 'old_str': 'missing preimage'}, {**native, 'file_path': 'foreign.yml'},
+                   {**native, 'path': str(self.root.parent / 'foreign/planning/mission/mission-state.yaml')},
+                   self.mission_edit(before, {**after, 'active_wave': 'W99'})]
+        for values in invalid:
+            with self.subTest(candidate=values):
+                self.assertEqual(self.hook('Edit', values)['decision'], 'deny')
+                self.assertEqual(path.read_bytes(), preimage)
+        path.write_bytes(preimage + preimage)
+        self.assertEqual(self.hook('Edit', native)['decision'], 'deny')
+        path.write_bytes(preimage)
+        relative = 'planning/mission/mission-state.yaml'
+        journal = {'run_id': 'RUN-fixture', 'writes': {relative: {'host_session_id': 'owner'}}}
+        with mock.patch.object(enforcement.doctor_repair, '_json', return_value=journal), \
+                mock.patch.object(enforcement.doctor_repair, 'attest_write') as attest:
+            with self.assertRaises(enforcement.doctor_repair.RepairError):
+                enforcement.observe_canonical_write(self.root, {'hook_event_name': 'PostToolUse',
+                    'tool_name': 'Edit', 'tool_input': native, 'session_id': 'foreign', 'tool_use_id': 'call-fixture'})
+            attest.assert_not_called()
+        closing = {**before, 'progress': {**before['progress'], 'mission': 'complete'}}
+        closing.pop('active_wave')
+        self.assertEqual(self.hook('Edit', self.mission_edit(before, closing))['decision'], 'allow')
+
+
 class VisualGateTests(Phase1BFixture):
     def test_full_runtime_coverage_passes_with_non_blocking_should_findings(self):
         handoff = self.visual_handoff()

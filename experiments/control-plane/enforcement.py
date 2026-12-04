@@ -15,7 +15,7 @@ import sys
 import subprocess
 import uuid
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1033,6 +1033,13 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
     values = _edit_input(payload.get('tool_input')) if tool_name == 'Edit' else (payload.get('tool_input') or {})
     projected = project_candidate_bytes(root, tool_name, values)
     if projected is None:
+        raw_target = (values.get('file_path') or values.get('path')) if isinstance(values, dict) else None
+        if isinstance(raw_target, str) and any(key in values for key in ('content', 'old_string', 'new_string', 'edits')):
+            target = (Path(raw_target) if Path(raw_target).is_absolute() else root / raw_target).resolve()
+            if (target.parts[-3:] == ('planning', 'mission', 'mission-state.yaml')
+                    and target != root / 'planning/mission/mission-state.yaml'):
+                return {'decision': 'deny', 'reason': 'CANONICAL_WRITE_PREVALIDATION_FAILED: CANDIDATE_TARGET_OUTSIDE_PROJECT',
+                        'recovery': 'fix_candidate_payload'}
         return None
     relative, candidate_bytes, err_code = projected
     if err_code is not None or candidate_bytes is None:
@@ -1061,8 +1068,15 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
             and not commit_finalization.publication_authorized(root)):
         return {'decision': 'deny', 'reason': 'CANONICAL_FINALIZATION_REQUIRED', 'recovery': 'finalize-wave',
                 'prevalidation': preval}
-    return {"decision": "prevalidated", "target_path": relative, "prevalidation": preval,
-            "candidate_fingerprint": "sha256:" + hashlib.sha256(candidate_bytes).hexdigest()}
+    result = {"decision": "prevalidated", "target_path": relative, "prevalidation": preval,
+              "candidate_fingerprint": "sha256:" + hashlib.sha256(candidate_bytes).hexdigest()}
+    if (relative == 'planning/mission/mission-state.yaml'
+            and (before.get('progress') or {}).get('mission') == 'active'
+            and (after.get('progress') or {}).get('mission') == 'active'
+            and before.get('active_wave') != after.get('active_wave')):
+        result['mission_rebind'] = {'mission_id': after.get('mission_id'),
+                                    'previous_wave': before.get('active_wave'), 'active_wave': after.get('active_wave')}
+    return result
 
 
 def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostBoundaryEvidence | None = None) -> dict[str, Any]:
@@ -1160,7 +1174,16 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                     result.update({'decision': 'deny', 'reason': f'CANONICAL_WRITE_NOT_PROJECTABLE ({target})',
                                    'recovery': 'use_validated_write'})
                 else:
-                    verdict = guard.delivery_authorization(facts, op_class, run_id, require_implementing=op_class in DELIVERY_CRITICAL)
+                    authorization_facts = facts
+                    if (op_class == LIFECYCLE_WRITE and preval_outcome
+                            and (binding := preval_outcome.get('mission_rebind'))):
+                        if (binding['mission_id'] != facts.mission.get('mission_id')
+                                or binding['previous_wave'] != facts.mission.get('active_wave')):
+                            raise ValueError('MISSION_MISMATCH')
+                        # Only the proposed wave binding changes; Plan/Process and all authority facts stay current.
+                        authorization_facts = replace(facts, mission={**facts.mission, 'active_wave': binding['active_wave']})
+                    verdict = guard.delivery_authorization(authorization_facts, op_class, run_id,
+                                                          require_implementing=op_class in DELIVERY_CRITICAL)
                     if verdict["verdict"] == "pass":
                         if preval_outcome and preval_outcome.get("decision") == "prevalidated":
                             from project_compatibility import record_last_canonical_write
