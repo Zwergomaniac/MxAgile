@@ -139,6 +139,43 @@ class CommitTransactionTests(GuardFixture):
         result = transition.guard.delivery_authorization(facts, 'IMPLEMENTATION_WRITE')
         self.assertEqual(result['verdict'], 'pass', result['must_findings'])
 
+    def test_native_preflight_requires_existing_current_typed_scope(self):
+        from copilot_native_host import commit_preflight
+        plan = self.prepare()
+        proposal = plan['proposal']
+        host, payload = self.host(), self.payload()
+        with self.assertRaisesRegex(ValueError, 'MAIN_COMMIT_AUTHORITY_NOT_ATTESTED'):
+            commit_preflight(self.root, proposal['proposal_id'], RUN, evidence=host, payload=payload)
+        actor = transition._commit_actor(self.root, RUN, host, payload)
+        auth.grant_main_commit(self.root, proposal['proposal_id'], host.authorize_main_commit(proposal, actor),
+                              lambda value: transition._validate_commit_proposal(self.root, value))
+        self.assertEqual(commit_preflight(self.root, proposal['proposal_id'], RUN,
+                                         evidence=host, payload=payload)['decision'], 'allow')
+        foreign = enforcement.HostBoundaryEvidence(attest_execution_identity=lambda request:
+            ExecutionIdentity(request, 'MAIN', 'FOREIGN-HOST', 'FOREIGN-CALL'))
+        with self.assertRaisesRegex(ValueError, 'MAIN_COMMIT_HOST_SCOPE_MISMATCH'):
+            commit_preflight(self.root, proposal['proposal_id'], RUN, evidence=foreign, payload=payload)
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+
+    def test_native_preflight_keeps_approved_preimage_and_index_checks(self):
+        from copilot_native_host import commit_preflight
+        plan = self.prepare()
+        proposal = plan['proposal']
+        host, payload = self.host(), self.payload()
+        actor = transition._commit_actor(self.root, RUN, host, payload)
+        auth.grant_main_commit(self.root, proposal['proposal_id'], host.authorize_main_commit(proposal, actor),
+                              lambda value: transition._validate_commit_proposal(self.root, value))
+        _git(self.root, 'add', '--', 'user.txt')
+        index = _git(self.root, 'ls-files', '--stage')
+        with self.assertRaisesRegex(ValueError, 'AUTHORIZATION_STALE'):
+            commit_preflight(self.root, proposal['proposal_id'], RUN, evidence=host, payload=payload)
+        self.assertEqual(_git(self.root, 'ls-files', '--stage'), index)
+        self.write('payload.txt', 'foreign postimage\n')
+        with self.assertRaisesRegex(ValueError, 'AUTHORIZATION_STALE'):
+            commit_preflight(self.root, proposal['proposal_id'], RUN, evidence=host, payload=payload)
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
+
     def test_commit_advances_epoch_and_preserves_unrelated_dirty_files(self):
         plan = self.prepare()
         result = self.execute(plan)

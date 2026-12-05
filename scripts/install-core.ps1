@@ -1001,7 +1001,7 @@ try {
     Copy-Item -LiteralPath $doctorSource -Destination (Join-Path $destToolsDir "project_compatibility.py") -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'projection_io.py') -Destination (Join-Path $destToolsDir 'projection_io.py') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'local_runtime_exclusions.py') -Destination (Join-Path $destToolsDir 'local_runtime_exclusions.py') -Force
-    foreach ($boundedTool in @('execution_identity.py', 'protected_git.py', 'bounded_authorization.py', 'runtime_transition_recovery.py')) {
+    foreach ($boundedTool in @('execution_identity.py', 'protected_git.py', 'bounded_authorization.py', 'runtime_transition_recovery.py', 'copilot_native_host.py', 'copilot-native-extension.mjs')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $boundedTool) -Destination (Join-Path $destToolsDir $boundedTool) -Force
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'wave_ids.py') -Destination (Join-Path $destToolsDir 'wave_ids.py') -Force
@@ -1090,6 +1090,7 @@ try {
     }
     $recoveryTools['Write-MxAgileEpochCheckpoint.ps1'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'Write-MxAgileEpochCheckpoint.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
     $recoveryTools['MxAgileAtomicReplace.ps1'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'MxAgileAtomicReplace.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $recoveryTools['copilot-native-extension.mjs'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'copilot-native-extension.mjs') -Algorithm SHA256).Hash.ToLowerInvariant()
     $coreProv = [ordered]@{
         schema_version        = "1"
         activation_state      = 'CORE_APPLIED_PROJECTIONS_PENDING'
@@ -1148,6 +1149,8 @@ try {
                 ".mxagile/tools/project_compatibility.py",
                 ".mxagile/tools/local_runtime_exclusions.py",
                 ".mxagile/tools/execution_identity.py",
+                ".mxagile/tools/copilot_native_host.py",
+                ".mxagile/tools/copilot-native-extension.mjs",
                 ".mxagile/tools/protected_git.py",
                 ".mxagile/tools/bounded_authorization.py",
                 ".mxagile/tools/runtime_transition_recovery.py",

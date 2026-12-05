@@ -14,6 +14,16 @@ spec.loader.exec_module(impact)
 
 
 class ImpactTests(unittest.TestCase):
+    def test_native_transport_maps_identity_transaction_and_installer_consumers(self):
+        for path in ('scripts/copilot_native_host.py', 'scripts/copilot-native-extension.mjs'):
+            with self.subTest(path=path):
+                plan = impact.select([path])
+                self.assertEqual(plan['unmapped'], [])
+                self.assertEqual(plan['tier'], 2)
+                self.assertTrue({'test-execution-identity.ps1', 'test-commit-transaction.ps1',
+                                 'test_bounded_authorization.py', 'test-core-installer.ps1',
+                                 'test-framework-update-recovery.ps1'} <= set(plan['suites']))
+
     def test_epoch_fault_helper_and_finalization_select_their_consumer(self):
         for path in ('tests/epoch_publish_fault.py', 'experiments/control-plane/commit_finalization.py'):
             with self.subTest(path=path):

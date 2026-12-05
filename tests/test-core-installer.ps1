@@ -52,6 +52,18 @@ function Test-GenericInstallation {
         $projectionIo = Join-Path $mxagilePath 'tools/projection_io.py'
         Assert-Condition (Test-Path $projectionIo -PathType Leaf) "Bound recovery must receive its canonical projection_io dependency."
         Assert-Condition ((Get-FileHash $projectionIo).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot '../scripts/projection_io.py')).Hash) "Installed projection_io must match the canonical payload."
+        foreach ($nativePayload in @('copilot_native_host.py', 'copilot-native-extension.mjs')) {
+            $installedNative = Join-Path $mxagilePath "tools\$nativePayload"
+            Assert-Condition (Test-Path $installedNative -PathType Leaf) "Core must distribute native transport $nativePayload."
+            Assert-Condition ((Get-FileHash $installedNative).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot "..\scripts\$nativePayload")).Hash) "Native transport must match canonical bytes: $nativePayload."
+        }
+        $freshRecoveryTools = (Get-Content -LiteralPath (Join-Path $mxagilePath 'state\core-provenance.json') -Raw | ConvertFrom-Json).recovery_tools
+        $launcherHash = (Get-FileHash -LiteralPath (Join-Path $mxagilePath 'tools\copilot-native-extension.mjs') -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-Condition ($freshRecoveryTools.'copilot-native-extension.mjs' -eq $launcherHash) 'Fresh Core provenance must fingerprint the exact owned native launcher.'
+        $nativeWorker = & python -E -B (Join-Path $mxagilePath 'tools\copilot_native_host.py') --project-root $projectRoot 2>&1
+        $nativeExit = $LASTEXITCODE
+        Assert-Condition ($nativeExit -eq 2 -and ($nativeWorker -join "`n") -match 'NATIVE_(PIPE_PRODUCER|HOST_MODE)_UNVERIFIED') 'Installed public worker must reject non-native custody before importing operational Core or granting identity.'
+        Assert-Condition (-not (Test-Path (Join-Path $projectRoot '.github\extensions\mxagile-native'))) 'Core transport installation must not auto-create an operator issuer or unconfigured native extension.'
         $finalizer = Join-Path $mxagilePath 'tools/control-plane/commit_finalization.py'
         Assert-Condition (Test-Path $finalizer -PathType Leaf) 'Canonical Main finalization must be installed with the control plane.'
         Assert-Condition ((Get-FileHash $finalizer).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot '../experiments/control-plane/commit_finalization.py')).Hash) 'Installed finalization must match the canonical source.'
@@ -170,6 +182,13 @@ function Test-GenericInstallation {
         foreach ($path in $mocketeerHashes.Keys) {
             Assert-Condition ((Get-FileHash -LiteralPath $path).Hash -eq $mocketeerHashes[$path]) "Fresh Install and Core update must reproduce identical Mocketeer bytes: $path"
         }
+        $updatedRecoveryTools = (Get-Content -LiteralPath (Join-Path $mxagilePath 'state\core-provenance.json') -Raw | ConvertFrom-Json).recovery_tools
+        foreach ($tool in $freshRecoveryTools.PSObject.Properties) {
+            Assert-Condition ($updatedRecoveryTools.($tool.Name) -eq $tool.Value) "Unchanged Core update must preserve the recovery fingerprint: $($tool.Name)"
+        }
+        Assert-Condition (@($updatedRecoveryTools.PSObject.Properties).Count -eq @($freshRecoveryTools.PSObject.Properties).Count) 'Unchanged Core update must retain the exact recovery-tool inventory.'
+        & python -B -c $finalizerImport $projectRoot
+        Assert-Condition ($LASTEXITCODE -eq 0) 'Updated recovery fingerprints and installed finalizer dependencies must verify together.'
         Write-Host "Mocketeer Fresh Install / Core update parity PASSED."
 
         Write-Host "Test-GenericInstallation PASSED."

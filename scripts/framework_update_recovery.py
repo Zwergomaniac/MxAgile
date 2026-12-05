@@ -531,6 +531,9 @@ def verify_recovery_tools(root, core):
     helper = safe_path(root, '.mxagile/tools/MxAgileAtomicReplace.ps1')
     if helper.is_file():
         actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
+    launcher = safe_path(root, '.mxagile/tools/copilot-native-extension.mjs')
+    if launcher.is_file():
+        actual[launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
     if actual != core.get('recovery_tools') or compatibility.contract_snapshot(root) != core.get('artifact_contract'):
         fail('UPDATE_RECOVERY_STATE_INVALID')
 

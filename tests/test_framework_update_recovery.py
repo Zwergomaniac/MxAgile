@@ -164,6 +164,25 @@ class UpdateRecoveryTests(Phase1BFixture):
             self.core['recovery_tools'][name] = hashlib.sha256(tool.read_bytes()).hexdigest()
         (self.root / '.mxagile/state/core-provenance.json').write_text(json.dumps(self.core))
 
+    def test_exact_native_launcher_fingerprint_detects_drift_and_deletion(self):
+        recovery.verify_recovery_tools(self.root, self.core)
+        launcher = self.tools / 'copilot-native-extension.mjs'
+        original = (GUARD_DIR.parents[1] / 'scripts' / launcher.name).read_bytes()
+        launcher.write_bytes(original)
+        self.core['recovery_tools'][launcher.name] = hashlib.sha256(original).hexdigest()
+        (self.tools / 'operator-owned.mjs').write_text('// not a Core recovery tool\n')
+        recovery.verify_recovery_tools(self.root, self.core)
+        for mutation in ('drift', 'deletion'):
+            with self.subTest(mutation=mutation):
+                if mutation == 'drift':
+                    launcher.write_bytes(original + b'\n// changed launcher\n')
+                else:
+                    launcher.unlink()
+                with self.assertRaisesRegex(ValueError, 'UPDATE_RECOVERY_STATE_INVALID'):
+                    recovery.verify_recovery_tools(self.root, self.core)
+                launcher.write_bytes(original)
+                recovery.verify_recovery_tools(self.root, self.core)
+
     def test_dependency_health_is_bound_core_cache_work_not_delivery_authority(self):
         command = f'python -B "{self.tools / "dependency_health.py"}" --project-root "{self.root}" --check-updates'
         result = self.hook('Bash', {'command': command})

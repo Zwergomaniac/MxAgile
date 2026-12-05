@@ -174,5 +174,169 @@ class ExecutionIdentityTests(unittest.TestCase):
             self.assertNotIn('execution_identity', result)
 
 
+class CopilotNativeHostTests(unittest.TestCase):
+    """Synthetic RPC fixtures; native pipe/dispatcher acceptance is reported separately."""
+
+    def setUp(self):
+        import copilot_native_host as host
+        from datetime import datetime, timezone
+        self.host_module = host
+        self.directory = tempfile.TemporaryDirectory(prefix='mxagile-native-host-')
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        self.timestamp = datetime.now(timezone.utc).isoformat()
+        self.call = {'requestId': 'REQ-native', 'toolCallId': 'CALL-native',
+                     'toolName': host.TOOL, 'arguments': {
+                         'action': 'preflight', 'proposal_id': 'BOP-fixture', 'run_id': 'RUN-native-fixture'}}
+        self.events = [
+            {'type': 'session.start', 'data': {'sessionId': 'SESSION-native',
+                'context': {'cwd': str(self.root), 'gitRoot': str(self.root)}}},
+            {'type': 'tool.execution_start', 'timestamp': self.timestamp,
+             'data': {key: self.call[key] for key in ('toolCallId', 'toolName', 'arguments')}}]
+        self.rpc = mock.Mock()
+        self.rpc.runtime_id = 'SIMULATED-runtime'
+        self.rpc.request.side_effect = lambda method, params: {'events': self.events}
+        self.host = host.NativeHost(self.root, 'SESSION-native', self.rpc)
+
+    def identity(self):
+        from execution_identity import identity_request, resolve_identity
+        payload = self.host.payload(self.call)
+        request = identity_request(self.root, 'RUN-native-fixture', payload)
+        return resolve_identity(request, self.host.attestor(self.call))
+
+    def test_current_root_identity_is_exact_and_has_no_scope_or_push_grant(self):
+        actor = self.identity()
+        self.assertEqual(actor.execution_role, 'MAIN')
+        self.assertEqual(actor.request.tool_use_id, 'CALL-native')
+        self.assertIsNone(self.host.evidence.authorize_main_commit)
+        with mock.patch.object(self.host_module, 'commit_preflight', return_value={'decision': 'allow'}) as preflight:
+            result = self.host.handle(self.call)
+            self.assertEqual(result['decision'], 'allow')
+            self.assertEqual(preflight.call_args.kwargs['payload'], self.host.payload(self.call))
+        self.call['arguments']['action'] = 'push'
+        self.assertEqual(self.host.handle(self.call)['decision'], 'deny')
+
+    def test_native_child_does_not_inherit_joined_root(self):
+        self.events[1].update(agentId='AGENT-child')
+        self.events[1]['data'].update(ownerNativeSessionId='SESSION-child', parentToolCallId='CALL-parent')
+        self.assertEqual(self.identity().execution_role, 'SUBAGENT')
+        with mock.patch.object(self.host_module, 'commit_preflight') as preflight:
+            self.assertEqual(self.host.handle(self.call)['reason'], 'SUBAGENT_COMMIT_DENIED')
+            preflight.assert_not_called()
+
+    def test_unknown_owner_wrong_root_completed_duplicate_and_stale_fail_closed(self):
+        import copy
+        original = copy.deepcopy(self.events)
+        for case in ('missing', 'root', 'session', 'completed', 'duplicate', 'stale', 'partial_child'):
+            with self.subTest(case=case):
+                self.events[:] = copy.deepcopy(original)
+                if case == 'missing':
+                    self.events.pop()
+                elif case == 'root':
+                    self.events[0]['data']['context']['cwd'] = str(self.root.parent)
+                elif case == 'session':
+                    self.events[0]['data']['sessionId'] = 'SESSION-foreign'
+                elif case == 'completed':
+                    self.events.append({'type': 'tool.execution_complete', 'data': {'toolCallId': 'CALL-native'}})
+                elif case == 'duplicate':
+                    self.events.append(copy.deepcopy(self.events[1]))
+                elif case == 'stale':
+                    self.events[1]['timestamp'] = '2000-01-01T00:00:00+00:00'
+                else:
+                    self.events[1]['data']['parentToolCallId'] = 'CALL-parent'
+                self.assertIsNone(self.identity())
+
+    def test_native_roots_must_be_explicit_absolute_strings_even_in_worker_root(self):
+        contexts = [None, [], {}, {'cwd': str(self.root)}, {'gitRoot': str(self.root)}]
+        for field in ('cwd', 'gitRoot'):
+            for value in ('', None, '.', self.root.name, 42, {}):
+                contexts.append({'cwd': str(self.root), 'gitRoot': str(self.root), field: value})
+        with mock.patch('os.getcwd', return_value=str(self.root)):
+            for context in contexts:
+                with self.subTest(context=context):
+                    self.events[0]['data']['context'] = context
+                    self.assertIsNone(self.identity())
+                    with mock.patch.object(self.host_module, 'commit_preflight') as preflight:
+                        result = self.host.handle(self.call)
+                        self.assertEqual(result['decision'], 'deny')
+                        self.assertEqual(result['reason'], 'EXECUTION_IDENTITY_NOT_ATTESTED')
+                        preflight.assert_not_called()
+            self.events[0]['data'].pop('context')
+            self.assertIsNone(self.identity())
+
+    def test_caller_cannot_change_native_call_binding_or_claim_role(self):
+        from execution_identity import identity_request, resolve_identity
+        payload = self.host.payload(self.call)
+        attestor = self.host.attestor(self.call)
+        for key, value in [('session_id', 'SESSION-other'), ('tool_use_id', 'CALL-borrowed'),
+                           ('tool_name', 'Bash'), ('tool_input', {'execution_role': 'MAIN'})]:
+            with self.subTest(key=key):
+                changed = {**payload, key: value}
+                request = identity_request(self.root, 'RUN-native-fixture', changed)
+                self.assertIsNone(resolve_identity(request, attestor))
+        self.call['arguments']['execution_role'] = 'MAIN'
+        self.assertEqual(self.host.handle(self.call)['decision'], 'deny')
+
+    def test_prepare_uses_existing_api_without_inventing_scope_approval(self):
+        import head_transition
+        self.call['arguments'] = {'action': 'prepare', 'paths': ['payload.txt'],
+                                 'message': 'fixture', 'run_id': 'RUN-native-fixture'}
+        self.events[1]['data']['arguments'] = self.call['arguments']
+        with mock.patch.object(head_transition, 'prepare_commit', return_value={
+                'proposal': {'proposal_id': 'BOP-native'}, 'proposal_hash': 'HASH', 'state': 'PROPOSED'}) as prepare:
+            result = self.host.handle(self.call)
+        self.assertEqual(result['state'], 'PROPOSED')
+        self.assertEqual(prepare.call_args.args, (self.root, ['payload.txt'], 'fixture', 'RUN-native-fixture'))
+        self.assertIsNone(self.host.scoped_approver())
+
+    def test_issuer_must_return_typed_approval_for_this_current_native_actor(self):
+        import bounded_authorization as authorization
+        actor = self.identity()
+        provider = mock.Mock(return_value=authorization.MainCommitApproval('BOP-native', 'HASH', 'fixture-only', actor))
+        self.host.evidence = enforcement.HostBoundaryEvidence(authorize_main_commit=provider)
+        self.assertEqual(self.host.scoped_approver()({}, actor).execution_identity, actor)
+        provider.return_value = dataclasses.replace(provider.return_value,
+            execution_identity=dataclasses.replace(actor, runtime_id='FOREIGN'))
+        with self.assertRaisesRegex(ValueError, 'MAIN_COMMIT_AUTHORITY_NOT_ATTESTED'):
+            self.host.scoped_approver()({}, actor)
+
+    def test_signed_sdk_worker_mode_is_not_native_cli_provenance(self):
+        check = self.host_module._native_cli_mode
+        self.assertTrue(check([r'C:\trusted\copilot.exe', '--experimental', '-p', 'read source.mjs']))
+        for arguments in ([r'C:\trusted\copilot.exe', r'C:\trusted\copilot.exe', r'C:\trusted\extension_bootstrap.mjs'],
+                          [r'C:\trusted\copilot.exe', '--run-as-node', 'helper.mjs'],
+                          [r'C:\trusted\copilot.exe', '--eval', 'forged RPC']):
+            self.assertFalse(check(arguments))
+
+    def test_scope_approval_cannot_be_borrowed_by_another_host_or_session(self):
+        from execution_identity import summary
+        actor = self.identity()
+        record = {'audit': [{'state': 'AUTHORIZED', 'actor': {'execution_identity': summary(actor)}}]}
+        self.host_module._scope_owner(record, actor)
+        for key in ('runtime_id', 'session_id'):
+            approved = {**summary(actor), key: 'FOREIGN'}
+            with self.assertRaisesRegex(ValueError, 'MAIN_COMMIT_HOST_SCOPE_MISMATCH'):
+                self.host_module._scope_owner({'audit': [{'state': 'AUTHORIZED', 'actor': {'execution_identity': approved}}]}, actor)
+
+    def test_live_query_failure_and_disconnection_do_not_execute(self):
+        self.rpc.request.side_effect = ConnectionError('native disconnected')
+        with mock.patch.object(self.host_module, 'commit_preflight') as preflight:
+            self.assertEqual(self.host.handle(self.call)['decision'], 'deny')
+            preflight.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'native adapter is Windows-only')
+    def test_public_worker_rejects_helper_pipe_and_copied_root_event(self):
+        import json
+        import subprocess
+        result = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'scripts' / 'copilot_native_host.py'),
+                                 '--project-root', str(self.root)],
+                                input=json.dumps({'sessionId': 'SESSION-native', 'events': self.events,
+                                                  'execution_role': 'MAIN'}),
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('NATIVE_PIPE_PRODUCER_UNVERIFIED', result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()
