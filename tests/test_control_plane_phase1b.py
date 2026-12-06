@@ -201,6 +201,116 @@ class BlockedRealityTests(unittest.TestCase):
         self.assertIn('CONTEXT_STALE_AFTER_UPDATE', {f['code'] for f in findings})
 
 
+class ModelReaderTests(unittest.TestCase):
+    tearDown = BlockedRealityTests.tearDown
+    decide = BlockedRealityTests.decide
+
+    def setUp(self):
+        BlockedRealityTests.setUp(self)
+        self.facts.process_state = {'waves': {'W01': {'phase': 'discovery'}}}
+        self.executable = self.root / 'mxcli.exe'
+        self.executable.write_bytes(b'unit fixture producer, not the current mxcli executable')
+        self.model = self.root / 'CapTrack-Personalsteuerung.mpr'
+        self.model.write_bytes(b'unit fixture model, not CAP')
+        self.producer = mock.patch.object(enforcement, '_MXCLI_MODEL_READER_SHA256',
+                                         hashlib.sha256(self.executable.read_bytes()).hexdigest(), create=True)
+        self.producer.start()
+        self.addCleanup(self.producer.stop)
+
+    def command(self, form):
+        return f'& "{self.executable}" {form.split()[0]} -p "{self.model}" ' + ' '.join(form.split()[1:])
+
+    def test_exact_rootbound_model_readers_allow_in_discovery(self):
+        forms = ('describe appsecurity', 'describe appsecurity AppSecurity',
+                 'describe page CAP_Core.Konfiguration_Overview_HTML',
+                 'show microflows CAP_Core', 'describe userrole Administrator',
+                 'describe modulerole CAP_Core.Administrator', 'describe microflow CAP_Core.ACT_Test',
+                 'describe nanoflow CAP_Core.NF_Test', 'describe navigation Responsive',
+                 'describe module CAP_Core', 'describe entity CAP_Core.Settings',
+                 'show modules', 'show entities', 'show entities CAP_Core',
+                 'show pages CAP_Core', 'show nanoflows CAP_Core')
+        for form in forms:
+            with self.subTest(form=form):
+                command = self.command(form)
+                self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.READ)
+                result = self.decide('functions.powershell', {'command': command})
+                self.assertEqual(result['decision'], 'allow')
+                self.assertEqual(result['operation_class'], enforcement.READ)
+
+    def test_reader_arguments_and_shell_effects_fail_closed(self):
+        valid = self.command('describe appsecurity')
+        unsafe = [valid + suffix for suffix in (
+            ' --mcp-run', ' --mcp-run=false', ' --mcp-check', ' --mcp-check=true',
+            ' --mcp http://localhost:7782/mcp', ' --mcp=http://localhost:7782/mcp',
+            ' --mcp-dial localhost:7782', ' --mcp-trace', ' --mcp-verbose',
+            ' --output output.mdl', ' -o output.mdl', ' --write', ' --all',
+            ' --apply', ' --execute', ' --fix', ' --engine auto', ' --mdl 0',
+            ' --format svg', ' --json', ' --quiet', ' --read-only', ' --unknown',
+            ' ; echo done', ' && git status', ' | head', ' > output.mdl',
+            ' > $null', ' 2>&1', '\nGet-Location', ' extra')]
+        unsafe += [self.command(form) for form in (
+            'exec changes.mdl', 'apply changes.mdl', 'create page CAP_Core.New',
+            'describe demouser Admin', 'describe settings Settings', 'show settings',
+            'show unknown', 'show modules CAP_Core', 'describe page',
+            'describe page CAP_Core.*', 'describe page CAP_Core.Name;drop',
+            'describe page CAP_Core.Name extra', 'describe appsecurity Admin')]
+        unsafe += [valid.replace('-p', '--project'), valid.replace('-p', '-p -p'),
+                   valid.replace('& ', '& & ', 1), valid.replace('& ', '', 1),
+                   'pwsh -Command ' + valid,
+                   valid.replace('appsecurity', '$(Get-Location)'),
+                   valid.replace('appsecurity', '`appsecurity'),
+                   valid.replace('appsecurity', '"appsecurity"tail')]
+        for command in unsafe:
+            with self.subTest(command=command):
+                self.assertNotEqual(enforcement.classify_shell(self.root, command), enforcement.READ)
+                self.assertEqual(self.decide('functions.powershell', {'command': command})['decision'], 'deny')
+        self.assertEqual(self.decide('Task', {'read_only': True})['decision'], 'deny')
+        self.assertEqual(self.decide('Bash', {'command': 'git commit -m test'})['decision'], 'deny')
+
+    def test_reader_requires_same_root_existing_model_and_pinned_executable(self):
+        valid = self.command('show microflows CAP_Core')
+        foreign = self.root / 'foreign'
+        foreign.mkdir()
+        shutil.copyfile(self.executable, foreign / 'mxcli.exe')
+        shutil.copyfile(self.model, foreign / self.model.name)
+        other_root = Path(tempfile.mkdtemp(prefix='mxagile-reader-other-root-', dir=self.root.parent))
+        self.addCleanup(shutil.rmtree, other_root)
+        shutil.copyfile(self.executable, other_root / 'mxcli.exe')
+        shutil.copyfile(self.model, other_root / self.model.name)
+        for command in (valid.replace(str(self.executable), 'mxcli.exe'),
+                        valid.replace(str(self.model), self.model.name),
+                        valid.replace(str(self.executable), str(foreign / 'mxcli.exe')),
+                        valid.replace(str(self.model), str(foreign / self.model.name)),
+                        valid.replace(str(self.executable), str(other_root / 'mxcli.exe')),
+                        valid.replace(str(self.model), str(other_root / self.model.name)),
+                        valid.replace(str(self.model), str(self.root / 'missing.mpr')),
+                        valid.replace(str(self.model), str(self.root / 'foreign' / '..' / self.model.name))):
+            with self.subTest(command=command):
+                self.assertNotEqual(enforcement.classify_shell(self.root, command), enforcement.READ)
+        self.executable.write_bytes(b'tampered producer')
+        self.assertNotEqual(enforcement.classify_shell(self.root, valid), enforcement.READ)
+        self.executable.unlink()
+        self.assertNotEqual(enforcement.classify_shell(self.root, valid), enforcement.READ)
+
+    def test_reader_rejects_reparse_model_executable_and_root_ancestor(self):
+        from types import SimpleNamespace
+        original = Path.lstat
+        command = self.command('describe appsecurity')
+        cache = self.root / '.mxcli' / 'cache' / 'unit-contents.db'
+        unit = self.root / 'mprcontents' / 'ab' / 'unit.mxunit'
+        for path in (cache, unit):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'owned unit-test input/cache')
+        for target in (self.model, self.executable, self.root, cache, unit, cache.parent, unit.parent):
+            def lstat(path, *args, **kwargs):
+                info = original(path, *args, **kwargs)
+                if path == target:
+                    return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=1024)
+                return info
+            with self.subTest(target=target), mock.patch.object(Path, 'lstat', lstat):
+                self.assertNotEqual(enforcement.classify_shell(self.root, command), enforcement.READ)
+
+
 class RecoveryScopeTests(Phase1BFixture):
     def recovery_tools(self):
         enforcement.guard._run_doctor(enforcement.guard.ProjectFacts(root=self.root))

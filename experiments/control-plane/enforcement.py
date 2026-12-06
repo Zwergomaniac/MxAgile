@@ -622,11 +622,80 @@ def _routing_decision_writer(root: Path, command: str) -> bool:
         return False
 
 
+# Observed project-declared mxcli 0.35.0 producer; not a caller-supplied integrity claim.
+_MXCLI_MODEL_READER_SHA256 = '63328321714e100789c6701e8317eb2671b5fbaf16eb6c342861d009dc3a1feb'
+
+
+def _mxcli_model_reader(root: Path, command: str) -> bool:
+    """Only literal stdout model reads from this exact executable and root MPR."""
+    text = command.strip(' \t')
+    if not (text.startswith('& ') or text.startswith('&\t')):
+        return False
+    text = text[1:].lstrip(' \t')
+    if any(char in text for char in ('$','`','\r','\n',';','&','|','<','>','(',')','{','}','[',']','*','?','#')):
+        return False
+    try:
+        raw = _shell_tokens(text)
+        if any(not re.fullmatch(r'''"[^"]+"|'[^']+'|[^\s"']+''', token) for token in raw):
+            return False
+        tokens = [token[1:-1] if token[0] in {'"', "'"} else token for token in raw]
+        if len(tokens) not in {5, 6} or tokens[1] not in {'show', 'describe'} or tokens[2] != '-p':
+            return False
+        selector, names = tokens[4], tokens[5:]
+        simple = r'[A-Za-z_][A-Za-z0-9_]*'
+        qualified = simple + r'\.' + simple
+        if tokens[1] == 'show':
+            if selector == 'modules':
+                if names:
+                    return False
+            elif selector not in {'entities', 'pages', 'microflows', 'nanoflows'} or (
+                    names and not re.fullmatch(simple, names[0])):
+                return False
+        elif selector == 'appsecurity':
+            if names not in ([], ['AppSecurity']):
+                return False
+        else:
+            shape = (simple if selector in {'module', 'userrole', 'navigation'} else
+                     qualified if selector in {'entity', 'page', 'microflow', 'nanoflow', 'modulerole'} else None)
+            if shape is None or len(names) != 1 or not re.fullmatch(shape, names[0]):
+                return False
+        executable, model = Path(tokens[0]), Path(tokens[3])
+        if (not root.is_absolute() or any(not path.is_absolute() or '..' in path.parts
+                                        for path in (root, executable, model))
+                or executable != root / 'mxcli.exe' or model.parent != root or model.suffix != '.mpr'):
+            return False
+        from projection_io import safe_path
+        safe_path(Path(root.anchor), root.relative_to(root.anchor).as_posix())
+        executable = safe_path(root, 'mxcli.exe')
+        model = safe_path(root, model.name)
+        if not executable.is_file() or not model.is_file():
+            return False
+        # This producer reads external model units and materializes only derived .mxcli caches.
+        # Protect their existing descendants too, not just the explicit executable/MPR paths.
+        pending = ['mprcontents', '.mxcli']
+        while pending:
+            relative = pending.pop()
+            path = safe_path(root, relative)
+            if path.exists():
+                if path.is_dir():
+                    pending.extend(child.relative_to(root).as_posix() for child in path.iterdir())
+                elif relative in {'mprcontents', '.mxcli'} or not path.is_file():
+                    return False
+        digest = hashlib.sha256()
+        with executable.open('rb') as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(block)
+        return digest.hexdigest() == _MXCLI_MODEL_READER_SHA256
+    except (OSError, ValueError):
+        return False
+
+
 def classify_shell(root: Path, command: str) -> str:
     """Quote-aware chains; unparsed shell execution and redirects fail closed."""
     if '$(' in command or '`' in command or '<(' in command or '>(' in command:
         return IMPLEMENTATION_WRITE
-    if _mxcli_resolver_reader(root, command) or _git_index_reader(root, command):
+    if (_mxcli_resolver_reader(root, command) or _git_index_reader(root, command)
+            or _mxcli_model_reader(root, command)):
         return READ
     if _routing_decision_writer(root, command):
         # Strongest existing class: derived routing record plus active Epoch artifact-reference append.
