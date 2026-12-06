@@ -877,6 +877,160 @@ class NativeAdapterTests(Phase1BFixture):
         self.assertEqual(enforcement.decide(root, {'tool_name': 'Bash', 'tool_input': {'command': command}})['decision'], 'deny')
 
 
+class RoutingWriterTests(GuardFixture):
+    def setUp(self):
+        super().setUp()
+        tools = self.root / '.mxagile/tools'
+        tools.mkdir(parents=True, exist_ok=True)
+        for name in ('Save-MxAgileRoutingDecision.ps1', 'Read-MxAgileEpochCheckpoint.ps1'):
+            shutil.copyfile(GUARD_DIR.parents[1] / 'scripts' / name, tools / name)
+        self.input = self.write('.concord/scratch/user038/routing-input.json', json.dumps({
+            'schema_version': '1.0', 'mission_id': MISSION, 'decision_id': 'ROUTE-user038-fixture',
+            'session_identity': None, 'work_package': 'Owned classifier fixture', 'requested_agent_type': None,
+            'work_class': 'bounded_semantic', 'scope': {'summary': 'One fixture source', 'paths': ['docs/source.md']},
+            'artifact_count': 1, 'semantic': True, 'deterministic': False, 'capability_state': 'unsupported',
+            'requested_profile': None, 'route': 'MAIN_AGENT', 'reason': 'No observed fixture spawn tool',
+            'fallback_reason': None, 'delegation_attempted': False, 'spawn_outcome': 'not_attempted',
+            'delegation_id': None, 'result_reference': None, 'main_consumed': False, 'compaction_occurred': False,
+            'result_reused': False, 'stale_result_rejected': False, 'batch_restarted': False,
+            'references': [{'path': 'docs/source.md', 'identity': 'fixture-source'}]}))
+        self.write('docs/source.md', 'Owned routing source; not CAP or model acceptance.\n')
+        self.argv = ['pwsh', '-NoProfile', '-File', str(tools / 'Save-MxAgileRoutingDecision.ps1'),
+                     '-ProjectRoot', str(self.root), '-InputFile', str(self.input)]
+        self.command = ' '.join(f'"{value}"' if i in (3, 5, 7) else value for i, value in enumerate(self.argv))
+        self.discovery()
+
+    def discovery(self, phase='discovery'):
+        self.set_wave(phase)
+        self.resync()
+        path = self.root / '.concord/context-epoch.yaml'
+        epoch = enforcement.guard.yaml.safe_load(path.read_text())
+        epoch['lifecycle']['current_phase'] = phase
+        epoch['artifacts'] = []
+        self.write_yaml('.concord/context-epoch.yaml', epoch)
+
+    def hook(self, command=None, **payload):
+        return enforcement.decide(self.root, {'tool_name': 'powershell',
+            'tool_input': {'command': command or self.command}, **payload})
+
+    def test_exact_writer_is_lifecycle_not_model_and_still_guarded(self):
+        for phase in ('discovery', 'refinement'):
+            self.discovery(phase)
+            with mock.patch.object(enforcement.subprocess, 'run', side_effect=AssertionError('classifier executed writer')):
+                self.assertEqual(enforcement.classify_shell(self.root, self.command), enforcement.LIFECYCLE_WRITE)
+            result = self.hook()
+            self.assertEqual((result['operation_class'], result['decision']), ('LIFECYCLE_WRITE', 'allow'), result)
+            unknown = self.command.replace('Save-MxAgileRoutingDecision.ps1', 'Unknown.ps1')
+            self.assertEqual(enforcement.classify_shell(self.root, unknown), enforcement.IMPLEMENTATION_WRITE)
+            self.assertIn('MUTATION_PHASE_BLOCKED', self.hook(unknown)['reason'])
+        self.write('.mxagile/state/update-transaction.json', json.dumps({'state': 'PARTIAL_UPDATE'}))
+        self.assertEqual(self.hook()['decision'], 'deny')
+        (self.root / '.mxagile/state/update-transaction.json').unlink()
+        epoch = self.root / '.concord/context-epoch.yaml'
+        before = epoch.read_text()
+        epoch.write_text(before.replace(MISSION, 'MISSION-stale'))
+        self.assertEqual(self.hook()['decision'], 'deny')
+        epoch.write_text(before)
+        with mock.patch.object(enforcement.guard, 'load_project_facts', side_effect=RuntimeError('unavailable')):
+            self.assertEqual(self.hook()['decision'], 'deny')
+        self.assertEqual(self.hook(agent_type='mxagile-diagnostic-agent')['decision'], 'deny')
+
+    def test_unsafe_argv_and_untrusted_producers_fail_closed(self):
+        invalid = [self.command + suffix for suffix in (' -Force', ' -InputFile other.json', '; echo done',
+                   ' && git status', ' | Out-Null', ' > output.json', ' > .concord/scratch/output.json',
+                   ' > $null', ' --extra unittest', ' --extra update-mxcli')]
+        invalid += [self.command.replace('-NoProfile ', ''), self.command.replace('pwsh ', 'powershell ', 1),
+                    self.command.replace('-File ', '-Command ', 1),
+                    self.command.replace(f'-ProjectRoot "{self.root}"', f'-ProjectRoot "{self.root.parent}"'),
+                    self.command.replace(str(self.input), str(self.root / 'docs/source.md')),
+                    self.command.replace(str(self.input), str(self.root / '.concord/scratch/../context-epoch.yaml')),
+                    self.command.replace(str(self.input), str(self.root.parent / 'outside.json')),
+                    self.command.replace(str(self.input), '$env:INPUT'),
+                    self.command.replace(str(self.argv[3]), str(self.root / 'foreign/Save-MxAgileRoutingDecision.ps1')),
+                    self.command.replace(str(self.input), '.concord/scratch/user038/routing-input.json'),
+                    f'& "{self.argv[3]}" -ProjectRoot "{self.root}" -InputFile "{self.input}"']
+        for command in invalid:
+            with self.subTest(command=command):
+                self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.IMPLEMENTATION_WRITE)
+                self.assertEqual(self.hook(command)['decision'], 'deny')
+        for name in ('Save-MxAgileRoutingDecision.ps1', 'Read-MxAgileEpochCheckpoint.ps1'):
+            path = self.root / '.mxagile/tools' / name
+            original = path.read_bytes()
+            for data in (None, original + b'\n# changed producer\n'):
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(data)
+                self.assertEqual(enforcement.classify_shell(self.root, self.command), enforcement.IMPLEMENTATION_WRITE)
+                self.assertEqual(self.hook()['decision'], 'deny')
+            path.write_bytes(original)
+
+    def test_writer_paths_reject_reparse_points(self):
+        target = self.root / '.concord/scratch/linked.json'
+        try:
+            target.symlink_to(self.input)
+        except OSError as exc:
+            self.skipTest(f'Fixture symlink privilege unavailable: {exc}')
+        command = self.command.replace(str(self.input), str(target))
+        self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.IMPLEMENTATION_WRITE)
+        target.unlink()
+        routing_dir = self.root / '.concord/routing-decisions'
+        routing_dir.mkdir()
+        record = routing_dir / 'ROUTE-user038-fixture.json'
+        checkpoint = self.root / '.concord/context-epoch.yaml'
+        source = self.root / 'docs/source.md'
+        for path in (record, checkpoint, source):
+            original = path.read_bytes() if path.exists() else None
+            if path.exists():
+                path.unlink()
+            path.symlink_to(self.input)
+            with self.subTest(path=path):
+                self.assertEqual(enforcement.classify_shell(self.root, self.command), enforcement.IMPLEMENTATION_WRITE)
+            path.unlink()
+            if original is not None:
+                path.write_bytes(original)
+        producer = Path(self.argv[3])
+        original = producer.read_bytes()
+        other = self.write('producer.ps1', original.decode('utf-8'))
+        producer.unlink()
+        producer.symlink_to(other)
+        self.assertEqual(enforcement.classify_shell(self.root, self.command), enforcement.IMPLEMENTATION_WRITE)
+
+    def test_real_canonical_writer_only_persists_record_and_epoch_reference(self):
+        if not shutil.which('pwsh'):
+            self.skipTest('PowerShell unavailable; actual writer fixture NOT RUN')
+        self.assertEqual(self.hook()['decision'], 'allow')
+        before_epoch = enforcement.guard.yaml.safe_load((self.root / '.concord/context-epoch.yaml').read_text())
+        before_files = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob('*')
+                        if p.is_file() and '.git' not in p.relative_to(self.root).parts}
+        observed = subprocess.run(self.argv, cwd=self.root, capture_output=True, text=True, timeout=60)
+        self.assertEqual(observed.returncode, 0, observed.stdout + observed.stderr)
+        self.assertEqual(json.loads(observed.stdout)['state'], 'RECORDED')
+        relative = '.concord/routing-decisions/ROUTE-user038-fixture.json'
+        record = json.loads((self.root / relative).read_text())
+        self.assertEqual(record['route'], 'MAIN_AGENT')
+        self.assertEqual(record['source_fingerprints'], [{'path': 'docs/source.md', 'identity': 'fixture-source',
+            'sha256': hashlib.sha256((self.root / 'docs/source.md').read_bytes()).hexdigest()}])
+        self.assertTrue(record['recorded_at'])
+        after_epoch = enforcement.guard.yaml.safe_load((self.root / '.concord/context-epoch.yaml').read_text())
+        self.assertEqual(after_epoch.pop('artifacts'), [{'id': 'ROUTE-user038-fixture', 'type': 'routing_decision',
+                                                      'path_or_reference': relative}])
+        before_epoch.pop('artifacts')
+        self.assertEqual(after_epoch, before_epoch)
+        after_files = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob('*')
+                       if p.is_file() and '.git' not in p.relative_to(self.root).parts}
+        changed = {p for p in before_files.keys() | after_files.keys() if before_files.get(p) != after_files.get(p)}
+        self.assertEqual(changed, {relative, '.concord/context-epoch.yaml'})
+        invalid = json.loads(self.input.read_text())
+        for update in ({'mission_id': 'MISSION-wrong'}, {'reason': 'ghp_' + 'x' * 24},
+                       {'semantic': 'true'}, {'references': [{'path': '../outside', 'identity': ''}]}):
+            self.input.write_text(json.dumps({**invalid, **update}))
+            rejected = subprocess.run(self.argv, cwd=self.root, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual((self.root / relative).read_bytes(), after_files[relative])
+            self.assertEqual((self.root / '.concord/context-epoch.yaml').read_bytes(), after_files['.concord/context-epoch.yaml'])
+
+
 class GitIndexReaderTests(Phase1BFixture):
     def reader_binding(self) -> str:
         script = self.root / '.mxagile/tools/git_index_integrity.py'

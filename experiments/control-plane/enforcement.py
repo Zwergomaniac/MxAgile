@@ -404,6 +404,8 @@ def _classify_segment(root: Path, segment: str) -> str:
     tokens = [_strip(token) for token in raw_tokens]
     head = tokens[0].lower().replace('\\', '/').rsplit('/', 1)[-1].removesuffix('.exe') if tokens else ''
     args = tokens[1:]
+    if any('save-mxagileroutingdecision.ps1' in value.lower() for value in [head, *args]):
+        return IMPLEMENTATION_WRITE  # Only the exact whole-command, pinned writer is non-model.
     if (head == 'resolve-mxagilemxcli.ps1' or (head in {'pwsh', 'powershell'}
             and any('resolve-mxagilemxcli.ps1' in value.lower() for value in args))):
         return IMPLEMENTATION_WRITE  # Only the exact whole-command reader is read-safe.
@@ -572,12 +574,63 @@ def _git_index_reader(root: Path, command: str) -> bool:
         return False
 
 
+# These exact producer/dependency bytes define the routing-only side effects, not an authorization grant.
+_ROUTING_WRITER_PRODUCERS = {
+    'Save-MxAgileRoutingDecision.ps1': 'a6dfbec0f35097a78804a2bd5c76b66bff93a16cf3c910aaa56188f98c7e34d8',
+    'Read-MxAgileEpochCheckpoint.ps1': '8a1b6c143ea34b93f016e65a3e28762262a84bcc31560fd5d07f6b11c7c8fd8a',
+}
+
+
+def _routing_decision_writer(root: Path, command: str) -> bool:
+    if any(char in command for char in ('$', '`', '\r', '\n')):
+        return False
+    try:
+        tokens = [_strip(token) for token in _shell_tokens(command)]
+        if (len(tokens) != 8 or tokens[:3] != ['pwsh', '-NoProfile', '-File']
+                or tokens[4] != '-ProjectRoot' or tokens[6] != '-InputFile'):
+            return False
+        script, project, input_file = (Path(tokens[index]) for index in (3, 5, 7))
+        if (any(not path.is_absolute() or '..' in path.parts for path in (script, project, input_file))
+                or project.resolve() != root
+                or script.resolve() != root / '.mxagile/tools/Save-MxAgileRoutingDecision.ps1'):
+            return False
+        relative_input = input_file.relative_to(root).as_posix()
+        if not relative_input.startswith('.concord/scratch/') or input_file.suffix != '.json':
+            return False
+        from projection_io import safe_path
+        for name, digest in _ROUTING_WRITER_PRODUCERS.items():
+            installed = safe_path(root, '.mxagile/tools/' + name)
+            if (not installed.is_file()
+                    or hashlib.sha256(installed.read_bytes().replace(b'\r\n', b'\n')).hexdigest() != digest):
+                return False
+        metadata = json.loads(safe_path(root, relative_input).read_text(encoding='utf-8-sig'))
+        if not isinstance(metadata, dict) or not re.fullmatch(r'ROUTE-[A-Za-z0-9._-]+', str(metadata.get('decision_id') or '')):
+            return False
+        # The pinned writer validates content/mission; protect every path it follows or replaces from reparse escape.
+        safe_path(root, '.concord/routing-decisions/' + metadata['decision_id'] + '.json')
+        for checkpoint in ('.concord/context-epoch.yaml', 'planning/lifecycle/context-epoch.yaml'):
+            safe_path(root, checkpoint)
+        references = metadata.get('references')
+        if not isinstance(references, list):
+            return False
+        for reference in references:
+            if not isinstance(reference, dict) or not isinstance(reference.get('path'), str):
+                return False
+            safe_path(root, reference['path'].replace('\\', '/'))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def classify_shell(root: Path, command: str) -> str:
     """Quote-aware chains; unparsed shell execution and redirects fail closed."""
     if '$(' in command or '`' in command or '<(' in command or '>(' in command:
         return IMPLEMENTATION_WRITE
     if _mxcli_resolver_reader(root, command) or _git_index_reader(root, command):
         return READ
+    if _routing_decision_writer(root, command):
+        # Strongest existing class: derived routing record plus active Epoch artifact-reference append.
+        return LIFECYCLE_WRITE
     try:
         segments = []
         current = []
