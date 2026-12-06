@@ -882,6 +882,139 @@ class EnforcementTests(Phase1BFixture):
         self.assertIn("CHILD_HANDOFF_MISSING", denied["reason"])
 
 
+class NativeWriteAdapterTests(Phase1BFixture):
+    def setUp(self):
+        super().setUp()
+        self.set_wave('discovery')
+        self.relative = 'planning/ui-inventory/PAGE-KONFIGURATION-OVERVIEW.yaml'
+        self.candidate = json.dumps({
+            'page_id': 'PAGE-KONFIGURATION-OVERVIEW',
+            'source_mockup': 'input-resources/ui-ux/orders/index.html',
+            'purpose': 'DRAFT_CODE_MODEL_OBSERVATION_NOT_BROWSER_OR_MOCKUP_APPROVAL: Grüße',
+        }, ensure_ascii=False) + '\n'
+        self.native = {'path': str(self.root / self.relative), 'file_text': self.candidate}
+        self.legacy = {'file_path': self.native['path'], 'content': self.candidate}
+
+    def test_native_legacy_and_matching_aliases_prevalidate_identical_inventory_bytes(self):
+        import project_compatibility
+        expected = 'sha256:' + hashlib.sha256(self.candidate.encode('utf-8')).hexdigest()
+        for values in (self.native, self.legacy, {**self.native, **self.legacy}):
+            with self.subTest(values=values):
+                payload = {'tool_name': 'Write', 'tool_input': values}
+                result = self.hook('Write', values)
+                self.assertEqual((result['operation_class'], result['decision']), ('DELIVERY_WRITE', 'allow'), result)
+                projected = enforcement._prevalidate_candidate(self.root, payload)
+                self.assertEqual(projected['decision'], 'prevalidated')
+                self.assertTrue(projected['prevalidation']['valid'])
+                self.assertEqual(projected['candidate_fingerprint'], expected)
+                journal = project_compatibility.last_canonical_write_journal(self.root)
+                self.assertEqual(journal['target_path'], self.relative)
+                self.assertEqual(journal['authorized_result_fingerprint'], expected)
+                self.assertFalse((self.root / self.relative).exists())
+        self.assertEqual(self.hook('Write', {'file_path': self.relative})['decision'], 'allow')
+
+    def test_invalid_write_contract_is_rejected_at_every_entrypoint(self):
+        cases = [None, [], {}, {'path': self.native['path']}, {'file_text': self.candidate},
+                 {'path': '', 'file_text': self.candidate}, {'path': ' ', 'file_text': self.candidate},
+                 {'path': 123, 'file_text': self.candidate}, {'path': 'bad\x00path', 'file_text': self.candidate},
+                 {**self.native, 'file_text': None}, {**self.native, 'file_text': 123},
+                 {**self.native, 'file_path': 'different.yaml'}, {**self.native, 'content': 'different'},
+                 {**self.native, 'content': None}, {**self.native, 'old_str': 'extra'},
+                 {**self.legacy, 'unexpected': True}, {**self.legacy, 'content': []}]
+        for values in cases:
+            with self.subTest(values=values):
+                payload = {'tool_name': 'Write', 'tool_input': values}
+                result = enforcement.decide(self.root, payload)
+                self.assertEqual(result['decision'], 'deny', result)
+                self.assertIn('CANDIDATE_MUTATION_UNAPPLICABLE', result['reason'])
+                with self.assertRaises(ValueError):
+                    enforcement.classify_tool_call(self.root, payload)
+                with self.assertRaises(ValueError):
+                    enforcement._prevalidate_candidate(self.root, payload)
+                with self.assertRaises(ValueError):
+                    enforcement.observe_canonical_write(self.root, {**payload, 'hook_event_name': 'PostToolUse'})
+        self.assertFalse((self.root / self.relative).exists())
+
+    def test_invalid_inventory_bytes_are_denied_before_journaling(self):
+        import project_compatibility
+        for content in ('', 'invalid: [yaml', '{}', json.dumps({'page_id': 'NOT-A-PAGE',
+                        'source_mockup': 'input-resources/ui-ux/orders/index.html', 'purpose': 'Observed'})):
+            for values in ({**self.native, 'file_text': content}, {**self.legacy, 'content': content}):
+                with self.subTest(values=values):
+                    result = self.hook('Write', values)
+                    self.assertEqual(result['decision'], 'deny', result)
+                    self.assertIn('CANONICAL_WRITE_PREVALIDATION_FAILED', result['reason'])
+                    self.assertFalse(result['prevalidation']['valid'])
+                    self.assertIsNone(project_compatibility.last_canonical_write_journal(self.root))
+        self.assertFalse((self.root / self.relative).exists())
+
+    def test_write_aliases_preserve_discovery_protected_target_and_unknown_tool_denials(self):
+        for path, operation, reason in (
+                ('App.mpr', 'IMPLEMENTATION_WRITE', 'MUTATION_PHASE_BLOCKED'),
+                ('.git/config', 'CANONICAL_REPAIR', 'BOUND_CANONICAL_REPAIR_REQUIRED')):
+            for values in ({'path': path, 'file_text': self.candidate}, {'file_path': path, 'content': self.candidate}):
+                with self.subTest(values=values):
+                    result = self.hook('Write', values)
+                    self.assertEqual((result['operation_class'], result['decision']), (operation, 'deny'), result)
+                    self.assertIn(reason, result['reason'])
+        self.set_wave('implementing')
+        self.assertEqual(self.hook('Write', {'path': 'App.mpr', 'file_text': 'fixture only'})['decision'], 'allow')
+        self.set_wave('discovery')
+        for tool in ('create', 'functions.create', 'UnknownTool'):
+            result = self.hook(tool, self.native)
+            self.assertEqual((result['operation_class'], result['decision']), ('IMPLEMENTATION_WRITE', 'deny'), result)
+        result = self.hook('Bash', {'command': f"Set-Content '{self.relative}' -Value '{self.candidate.strip()}'"})
+        self.assertEqual(result['decision'], 'deny', result)
+        self.assertIn('CANONICAL_WRITE_NOT_PROJECTABLE', result['reason'])
+
+    def test_native_outside_root_aliases_fail_closed_at_every_entrypoint(self):
+        for path in (str(self.root.parent / 'foreign' / self.relative), '../foreign/' + self.relative):
+            for values in ({'path': path, 'file_text': self.candidate},
+                           {'file_path': path, 'file_text': self.candidate},
+                           {'path': path, 'content': self.candidate}):
+                with self.subTest(values=values):
+                    payload = {'tool_name': 'Write', 'tool_input': values}
+                    result = self.hook('Write', values)
+                    self.assertEqual(result['decision'], 'deny', result)
+                    self.assertIn('CANDIDATE_TARGET_OUTSIDE_PROJECT', result['reason'])
+                    with self.assertRaises(ValueError):
+                        enforcement.classify_tool_call(self.root, payload)
+                    with self.assertRaises(ValueError):
+                        enforcement._prevalidate_candidate(self.root, payload)
+                    with self.assertRaises(ValueError):
+                        enforcement.observe_canonical_write(self.root, {**payload, 'hook_event_name': 'PostToolUse'})
+        result = self.hook('Write', {'file_path': str(self.root.parent / 'foreign/planning/mission/mission-state.yaml'),
+                                     'content': self.candidate})
+        self.assertEqual(result['decision'], 'deny', result)
+        self.assertIn('CANDIDATE_TARGET_OUTSIDE_PROJECT', result['reason'])
+
+    def test_native_write_postobservation_binds_actual_candidate_and_rejects_conflicts(self):
+        payload = {'tool_name': 'Write', 'tool_input': self.native, 'session_id': 'fixture-write-session',
+                   'tool_use_id': 'fixture-write-call'}
+        result = enforcement.decide(self.root, payload)
+        self.assertEqual((result['operation_class'], result['decision']), ('DELIVERY_WRITE', 'allow'), result)
+        journal = enforcement.doctor_repair._json(self.root, enforcement.doctor_repair.JOURNAL_PATH)
+        entry = journal['writes'][self.relative]
+        self.assertEqual(entry['authorized_sha256'], hashlib.sha256(self.candidate.encode('utf-8')).hexdigest())
+        self.assertFalse(entry['before_existed'])
+        target = self.root / self.relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        post = {**payload, 'hook_event_name': 'PostToolUse'}
+        target.write_bytes(self.candidate.replace('\n', '\r\n').encode('utf-8'))
+        with self.assertRaises(enforcement.doctor_repair.RepairError):
+            enforcement.observe_canonical_write(self.root, post)
+        target.write_bytes(self.candidate.encode('utf-8'))
+        for changed in ({'session_id': 'foreign'}, {'is_error': True},
+                        {'tool_input': {**self.native, 'file_path': 'different.yaml'}},
+                        {'tool_input': {**self.native, 'content': 'different'}}):
+            with self.subTest(changed=changed), self.assertRaises((ValueError, enforcement.doctor_repair.RepairError)):
+                enforcement.observe_canonical_write(self.root, {**post, **changed})
+        enforcement.observe_canonical_write(self.root, post)
+        journal = enforcement.doctor_repair._json(self.root, enforcement.doctor_repair.JOURNAL_PATH)
+        self.assertEqual(journal['writes'][self.relative]['ownership_state'], 'ATTESTED_HOST_WRITE')
+        self.assertEqual((self.root / self.relative).read_bytes(), self.candidate.encode('utf-8'))
+
+
 class NativeAdapterTests(Phase1BFixture):
     def test_done_wave_native_edit_registers_discovery_without_reopening_done(self):
         self.set_wave('done')

@@ -286,9 +286,44 @@ def _edit_input(values: Any) -> dict[str, Any]:
     return normalized
 
 
+def _write_input(root: Path, values: Any) -> dict[str, Any]:
+    if not isinstance(values, dict) or not set(values) <= {'file_path', 'path', 'content', 'file_text'}:
+        raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+    normalized = values.copy()
+    for alias, canonical in (('path', 'file_path'), ('file_text', 'content')):
+        if alias in normalized:
+            if canonical in normalized and normalized[canonical] != normalized[alias]:
+                raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+            normalized[canonical] = normalized.pop(alias)
+    target = normalized.get('file_path')
+    if not isinstance(target, str) or not target.strip() or '\x00' in target:
+        raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+    # Preserve legacy path-only probes; native Write must expose its complete candidate.
+    if set(values) != {'file_path'} and not isinstance(normalized.get('content'), str):
+        raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE')
+    # Native aliases expose project-scoped candidates, not external-write authority.
+    if 'path' in values or 'file_text' in values:
+        try:
+            path = Path(target)
+            candidate = (path if path.is_absolute() else root / path).resolve()
+        except (OSError, ValueError):
+            raise ValueError('CANDIDATE_MUTATION_UNAPPLICABLE') from None
+        if not candidate.is_relative_to(root.resolve()):
+            raise ValueError('CANDIDATE_TARGET_OUTSIDE_PROJECT')
+    return normalized
+
+
+def _mutation_input(root: Path, tool: str, values: Any) -> dict[str, Any]:
+    if tool == 'Write':
+        return _write_input(root, values)
+    if tool == 'Edit':
+        return _edit_input(values)
+    return values or {}
+
+
 def classify_tool_call(root: Path, payload: dict[str, Any], evidence: HostBoundaryEvidence | None = None) -> tuple[str, str]:
     tool = str(payload.get("tool_name") or "")
-    tool_input = _edit_input(payload.get('tool_input')) if tool == 'Edit' else (payload.get("tool_input") or {})
+    tool_input = _mutation_input(root, tool, payload.get('tool_input'))
     if tool in {"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "TodoWrite", "TaskOutput"}:
         return READ, tool
     if tool == "TaskStop":
@@ -1184,7 +1219,7 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
     if str(guard.SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(guard.SCRIPTS_DIR))
     from project_compatibility import prevalidate_canonical_write, project_candidate_bytes
-    values = _edit_input(payload.get('tool_input')) if tool_name == 'Edit' else (payload.get('tool_input') or {})
+    values = _mutation_input(root, tool_name, payload.get('tool_input'))
     projected = project_candidate_bytes(root, tool_name, values)
     if projected is None:
         raw_target = (values.get('file_path') or values.get('path')) if isinstance(values, dict) else None
@@ -1245,12 +1280,13 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
     root = Path(project_root).resolve()
     requested_run_id = os.environ.get("MXAGILE_RUN_ID", "")
     run_id = requested_run_id if re.fullmatch(r"RUN-[A-Za-z0-9-]{4,80}", requested_run_id) else (doctor_repair.technical_run(root, payload['session_id']) if payload.get('session_id') else new_run_id())
-    if payload.get('tool_name') == 'Edit':
+    if payload.get('tool_name') in {'Write', 'Edit'}:
         try:
-            payload = {**payload, 'tool_input': _edit_input(payload.get('tool_input'))}
-        except ValueError:
-            result = {'operation_class': IMPLEMENTATION_WRITE, 'detail': 'invalid Edit', 'decision': 'deny',
-                      'reason': 'CANONICAL_WRITE_PREVALIDATION_FAILED: CANDIDATE_MUTATION_UNAPPLICABLE',
+            payload = {**payload, 'tool_input': _mutation_input(root, payload['tool_name'], payload.get('tool_input'))}
+        except ValueError as exc:
+            code = 'CANDIDATE_TARGET_OUTSIDE_PROJECT' if str(exc) == 'CANDIDATE_TARGET_OUTSIDE_PROJECT' else 'CANDIDATE_MUTATION_UNAPPLICABLE'
+            result = {'operation_class': IMPLEMENTATION_WRITE, 'detail': 'invalid ' + payload['tool_name'], 'decision': 'deny',
+                      'reason': 'CANONICAL_WRITE_PREVALIDATION_FAILED: ' + code,
                       'recovery': 'fix_candidate_payload',
                       'event': {'type': 'delivery_blocked', 'run_id': run_id, 'operation_class': IMPLEMENTATION_WRITE}}
             _persist_event(root, result, payload, run_id)
@@ -1453,7 +1489,7 @@ def observe_canonical_write(root: Path, payload: dict[str, Any]) -> None:
     response = payload.get('tool_response') or {}
     if payload.get('is_error') or (isinstance(response, dict) and response.get('is_error')):
         raise doctor_repair.RepairError('REPAIR_HOST_WRITE_NOT_ATTESTED')
-    values = _edit_input(payload.get('tool_input')) if payload.get('tool_name') == 'Edit' else (payload.get('tool_input') or {})
+    values = _mutation_input(root, payload['tool_name'], payload.get('tool_input'))
     raw = str(values.get('file_path') or '')
     if not raw:
         return
