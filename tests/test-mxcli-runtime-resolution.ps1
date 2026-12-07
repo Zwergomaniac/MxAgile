@@ -1,4 +1,4 @@
-param([switch]$ContractOnly)
+param([switch]$ContractOnly, [switch]$RecipeFixtureOnly)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -36,6 +36,58 @@ function New-FakeBinary {
 
 try {
     New-Item -ItemType Directory -Path $projectRoot, $pathRoot -Force | Out-Null
+    if ($RecipeFixtureOnly) {
+        Write-Host "SOURCE FIXTURE ONLY; PowerShell $($PSVersionTable.PSVersion); StrictMode Latest; no consumer execution."
+        $stubPath = Join-Path $projectRoot 'capability-stub.ps1'
+        $helpPath = Join-Path $projectRoot 'recorded-help.txt'
+        # Copy the unchanged recorded payload from the existing Python fixtures.
+        & python -c 'import sys; from pathlib import Path; sys.dont_write_bytecode=True; sys.path.insert(0, sys.argv[1]); import test_runtime_recipe as f; Path(sys.argv[2]).write_text(f.RECORDED_RUN_HELP, encoding="utf-8", newline="")' $TestsDir $helpPath
+        if ($LASTEXITCODE -ne 0) { throw 'Could not prepare recorded-help fixture.' }
+        $stub = @'
+$global:LASTEXITCODE = 0
+if ($args.Count -eq 1 -and $args[0] -eq '--version') {
+    'mxcli 0.35-fixture'
+} elseif ($args.Count -eq 2 -and $args[0] -eq 'help' -and $args[1] -eq 'run') {
+    Get-Content -LiteralPath (Join-Path $PSScriptRoot 'recorded-help.txt') -Raw -Encoding UTF8
+} else {
+    throw 'Fixture stub only supports version and help run; runtime execution forbidden.'
+}
+'@
+        Set-Content -LiteralPath $stubPath -Value $stub -Encoding UTF8
+        $fixtureC2 = '{"operating_mode":{"mode":"CLOSED-AUTONOM","detection":{"source":"fixture"},"tool_authority":{"status":"AUTONOMOUS_ROUTE_ELIGIBLE","mxcli_permitted":true}}}'
+        $nonemptyChecks = '{"readiness":["APPLICATION_REACHABLE"],"fixture":["seed-data-ready"],"identity":["requested-role"],"authentication":["demo-user-switch"]}'
+        foreach ($checksJson in @($nonemptyChecks, '{}', 'null')) {
+            $result = (& $Resolver -ProjectRoot $projectRoot -ConfiguredPath $stubPath -ResolveRecipe -ProjectMpr (Join-Path $projectRoot 'Fixture.mpr') -OperatingModeResolutionJson $fixtureC2 -RequestedBackend hsqldb -DbNameOverride bound_fixture_db -RequiredChecksJson $checksJson -Detach | ConvertFrom-Json)
+            Assert-True "Source wrapper composes recipe for RequiredChecks=$checksJson" ($result.status -eq 'RESOLVED')
+            if ($result.status -ne 'RESOLVED') {
+                Write-Host ($result | ConvertTo-Json -Compress -Depth 20)
+                continue
+            }
+            $expectedChecksJson = if ($checksJson -eq $nonemptyChecks) { $checksJson } else { '{"readiness":["APPLICATION_REACHABLE"]}' }
+            $expectedChecks = $expectedChecksJson | ConvertFrom-Json
+            $actualChecks = $result.recipe.required_checks
+            $checkNames = @($expectedChecks.PSObject.Properties.Name)
+            $checksMatch = @($actualChecks.PSObject.Properties).Count -eq $checkNames.Count
+            foreach ($name in $checkNames) {
+                $actualProperty = $actualChecks.PSObject.Properties[$name]
+                if ($null -eq $actualProperty -or
+                    ($actualProperty.Value | ConvertTo-Json -Compress) -ne ($expectedChecks.$name | ConvertTo-Json -Compress)) {
+                    $checksMatch = $false
+                }
+            }
+            Assert-True 'All nonempty explicit checks survive; null/empty retain readiness default' $checksMatch
+            Assert-True 'Source wrapper retains full unchanged help SHA' ($result.capability_evidence.help_sha256 -eq 'sha256:7a8369d5ceedf9ab8d008666b01a7ba741ae1702bb1073888b23cd8ca58a7b18')
+            $expectedArguments = @('run', '--local', '--detach', '--db-type', 'hsqldb', '-p', (Join-Path $projectRoot 'Fixture.mpr'), '--db-name', 'bound_fixture_db')
+            Assert-True 'Source wrapper binds one project flag, HSQLDB and explicit fixture DB' (
+                ($result.recipe.arguments | ConvertTo-Json -Compress) -eq ($expectedArguments | ConvertTo-Json -Compress)
+            )
+        }
+        $missingC2 = (& $Resolver -ProjectRoot $projectRoot -ConfiguredPath $stubPath -ResolveRecipe -ProjectMpr (Join-Path $projectRoot 'Fixture.mpr') | ConvertFrom-Json)
+        Assert-True 'Source wrapper retains missing-C2 guard' ($missingC2.status -eq 'AMBIGUOUS' -and $missingC2.blockers[0].code -eq 'OPERATING_MODE_UNOBSERVED' -and $null -eq $missingC2.recipe)
+        Write-Host "RESULTS: $passCount passed, $failCount failed"
+        if ($failCount -gt 0) { exit 1 }
+        return
+    }
     $binaryName = if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
         [System.Runtime.InteropServices.OSPlatform]::Windows
     )) { 'mxcli.exe' } else { 'mxcli' }

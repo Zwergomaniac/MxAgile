@@ -155,7 +155,7 @@ try {
         db_name_override = $DbNameOverride
         detach = $Detach.IsPresent
         runtime_overrides = $runtimeOverrides
-        required_checks = if ($requiredChecks -and $requiredChecks.PSObject.Properties.Count -gt 0) {
+        required_checks = if ($requiredChecks -and @($requiredChecks.PSObject.Properties).Count -gt 0) {
             $requiredChecks
         } else {
             @{ readiness = @('APPLICATION_REACHABLE') }

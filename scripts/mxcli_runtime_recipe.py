@@ -66,18 +66,53 @@ def _get_c2(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
 def _local_backends(help_text: str, options: set[str]) -> set[str]:
     if "--db-type" not in options:
         return set()
-    candidates = {name for name in KNOWN_BACKENDS if re.search(rf"\b{re.escape(name)}\b", help_text, re.IGNORECASE)}
+    declarations = []
+    evidence_lines = []
+    in_options = False
+    in_examples = False
+    for line in help_text.splitlines():
+        heading = line.strip()
+        if heading.endswith(":"):
+            in_options = heading in {"Options:", "Flags:", "Global Flags:"}
+            in_examples = heading in {"Examples:", "Example:"}
+            continue
+        if in_options and re.match(r"^\s+--db-type\s+(?:string|<backend>)(?=\s|$)", line):
+            declarations.append(line)
+        if line and not line[0].isspace():
+            in_options = False
+        if not in_examples:
+            evidence_lines.append(line)
+    if len(declarations) != 1:
+        return set()
+
+    contradicted = re.compile(
+        r"\b(?:external|remote)\b|\b(?:not|non)[ -]+(?:local|embedded|isolated|built-in)\b|\brequires?\s+(?:a\s+)?(?:database\s+)?server\b",
+        re.IGNORECASE,
+    )
     local = set()
-    for backend in candidates:
+    for backend in KNOWN_BACKENDS:
         backend_lines = []
-        for line in help_text.splitlines():
-            if not re.search(rf"\b{re.escape(backend)}\b", line, re.IGNORECASE):
-                continue
-            names_on_line = {name for name in KNOWN_BACKENDS if re.search(rf"\b{re.escape(name)}\b", line, re.IGNORECASE)}
+        for line in evidence_lines:
+            names_on_line = {name for name in KNOWN_BACKENDS if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", line, re.IGNORECASE)}
             if names_on_line == {backend}:
                 backend_lines.append(line)
+        if backend == "hsqldb" and any(contradicted.search(line) for line in backend_lines):
+            continue
         if any(re.search(r"\b(local|embedded|isolated)\b", line, re.IGNORECASE) for line in backend_lines):
             local.add(backend)
+        elif backend == "hsqldb":
+            # Mixed backend declarations do not establish every backend as
+            # isolated. Only HSQLDB's own explicit built-in, server-free clause
+            # supplies the missing evidence in the recorded Cobra declaration.
+            clause = re.search(r"(?<![\w-])hsqldb\s*\(([^)]*)\)", declarations[0], re.IGNORECASE)
+            if (
+                clause
+                and re.search(r"\blocal\s+run\b", declarations[0], re.IGNORECASE)
+                and re.search(r"\bbuilt-in\s+file\s+database\b", clause.group(1), re.IGNORECASE)
+                and re.search(r"\b(?:no|without)\s+(?:a\s+)?(?:database\s+)?server\b", clause.group(1), re.IGNORECASE)
+                and not contradicted.search(clause.group(1))
+            ):
+                local.add(backend)
     return local
 
 
@@ -88,6 +123,35 @@ def _one_flag(options: set[str], choices: tuple[str, ...], label: str) -> tuple[
     if len(present) > 1:
         return None, f"Multiple advertised spellings for {label}: {', '.join(present)}."
     return None, f"The selected binary help does not advertise an option for {label}."
+
+
+def _project_flag(help_text: str, options: set[str]) -> tuple[str | None, str | None]:
+    """Accept known project spellings only from one option declaration."""
+    choices = ("-p", "--project")
+    declarations = []
+    in_options = False
+    for line in help_text.splitlines():
+        if line.strip() in {"Options:", "Flags:", "Global Flags:"}:
+            in_options = True
+            continue
+        if (line and not line[0].isspace()) or line.strip().endswith(":"):
+            in_options = False
+        if not in_options:
+            continue
+        declaration = re.match(
+            r"^\s+((?:--[a-z][a-z0-9-]*|-[a-z])(?:,\s*(?:--[a-z][a-z0-9-]*|-[a-z]))*)(?=\s|$)",
+            line,
+        )
+        if declaration:
+            flags = OPTION_PATTERN.findall(declaration.group(1))
+            if set(flags).intersection(choices):
+                declarations.append(flags)
+    if len(declarations) == 1:
+        flags = declarations[0]
+        if len(flags) == len(set(flags)) and set(flags).issubset(choices) and set(flags) == options.intersection(choices):
+            return next(choice for choice in choices if choice in flags), None
+    _, error = _one_flag(options, choices, "project path")
+    return None, error or "The selected binary help does not establish one unambiguous project option declaration."
 
 
 def _project_path(project_root: Path, value: str) -> Path:
@@ -189,7 +253,7 @@ def resolve_runtime_recipe(request: dict[str, Any], project_config: dict[str, An
     else:
         return _block(result, "BACKEND_SELECTION_AMBIGUOUS", "Multiple local backends are advertised and the verification contract did not select one.", "AMBIGUOUS")
 
-    project_flag, project_error = _one_flag(options, ("-p", "--project"), "project path")
+    project_flag, project_error = _project_flag(help_text, options)
     if project_error:
         return _block(result, "PROJECT_ARGUMENT_UNAVAILABLE", project_error)
     db_name_flag, db_name_error = _one_flag(options, ("--db-name", "--dbname"), "database identity")
