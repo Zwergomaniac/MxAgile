@@ -1021,7 +1021,12 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
     command = str((payload.get('tool_input') or {}).get('command') or '')
     if any(marker in command for marker in ('$(', '`', '<(', '>(')):
         return None
-    raw = _shell_tokens(command)
+    try:
+        raw = _shell_tokens(command)
+    except ValueError:
+        if shell == 'Bash':
+            raise  # Preserve the existing Bash parsing boundary.
+        return None  # An unparsed native payload cannot be an exact recovery call.
     if shell != 'Bash' and raw[:1] == ['&']:
         raw = raw[1:]
     if any(token and all(char in ';&|<>\n' for char in token) for token in raw):

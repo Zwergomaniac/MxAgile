@@ -216,6 +216,45 @@ class BlockedRealityTests(unittest.TestCase):
                     result = enforcement.decide(self.root, {'tool_name': 'powershell', 'tool_input': {'command': command}})
                 self.assertEqual((result['decision'], result['reason']), ('deny', expected))
 
+    def test_native_node_transport_reaches_guard_without_recovery_authority(self):
+        command = "\n".join(["Set-Location '.concord\\r8'; @'",
+                             "const label = 'fixture';", "'@ | node -"])
+        self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.IMPLEMENTATION_WRITE)
+        with self.assertRaisesRegex(ValueError, 'No closing quotation'):
+            enforcement._shell_tokens(command)
+        with mock.patch('commit_finalization.pending', return_value=False), \
+                mock.patch('commit_finalization.completed_metadata_degraded', return_value=False), \
+                mock.patch.object(enforcement.guard, 'delivery_authorization', wraps=enforcement.guard.delivery_authorization) as authorize:
+            result = self.decide('powershell', {'command': command})
+        authorize.assert_called_once()
+        self.assertEqual((result['decision'], result['operation_class']), ('deny', enforcement.IMPLEMENTATION_WRITE))
+        self.assertNotIn('GUARD_UNAVAILABLE', result['reason'])
+        self.assertNotIn('controlled_recovery', result)
+
+    def test_native_unparsed_payload_never_gains_recovery_even_for_foreign_runner(self):
+        commands = ["unknown-interpreter 'unclosed",
+                    f'python "{self.root / ".mxagile/tools/control-plane/doctor_repair.py"}" inspect "unclosed',
+                    f'python "{self.root / "foreign/doctor_repair.py"}" inspect "unclosed']
+        for shell in sorted(enforcement.SHELL_TOOLS - {'Bash'}):
+            for active_repair in ({}, {'state': 'PROPOSED', 'authorization_open': True}):
+                self.facts.canonical_repair = active_repair
+                for command in commands:
+                    with self.subTest(shell=shell, repair=active_repair, command=command):
+                        self.assertIsNone(enforcement._controlled_recovery(self.facts, {
+                            'tool_name': shell, 'tool_input': {'command': command}}))
+                        self.assertNotEqual(enforcement.classify_shell(self.root, command), enforcement.READ)
+
+    def test_bash_parse_failure_and_native_pending_barrier_remain_closed(self):
+        payload = {'tool_name': 'Bash', 'tool_input': {'command': "unknown 'unclosed"}}
+        with self.assertRaisesRegex(ValueError, 'No closing quotation'):
+            enforcement._controlled_recovery(self.facts, payload)
+        payload['tool_name'] = 'powershell'
+        with mock.patch('commit_finalization.pending', return_value=True), \
+                mock.patch.object(enforcement.guard, 'load_project_facts', side_effect=AssertionError('pending bypass')), \
+                mock.patch.object(enforcement, '_persist_event'):
+            result = enforcement.decide(self.root, payload)
+        self.assertEqual((result['decision'], result['reason']), ('deny', 'COMMIT_FINALIZATION_PENDING'))
+
     def test_bound_finalization_still_requires_exact_root_and_unchained_runner(self):
         script = self.root / '.mxagile/tools/control-plane/commit_finalization.py'
         command = f'python -B "{script}" status --project-root "{self.root}"'
