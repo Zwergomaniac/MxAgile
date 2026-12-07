@@ -227,6 +227,78 @@ RECORDED_RUN_HELP = (
 
 
 class RuntimeRecipeTests(unittest.TestCase):
+    def test_complete_explicit_runtime_controls_are_bound_without_dropping_checks(self) -> None:
+        controls = {
+            "app_port": 63672, "admin_port": 63673, "serve_port": 63674,
+            "listen_addr": "127.0.0.1", "mxbuild_path": str(ROOT / "Fixture Tools" / "mxbuild.exe"),
+            "runtime_log": str(ROOT / "fixture-runtime.log"),
+            "runtime_settings": ["ScheduledEventExecution=NONE", "ApplicationRootUrl=http://127.0.0.1:63672/"],
+            "app_url": "http://127.0.0.1:63672/",
+        }
+        fixture_request = request(RECORDED_RUN_HELP, requested_backend="hsqldb", runtime_overrides=controls)
+        config = project_config(db_name="fixture_db", db_user_env_key="DB_USER", db_password_env_key="DB_PASSWORD", admin_username_env_key="ADMIN_USER", admin_password_env_key="ADMIN_PASSWORD", constant_overrides=[{"name": "Module.Secret", "env_key": "SECRET_KEY"}])
+        result = resolve_runtime_recipe(fixture_request, config)
+        self.assertEqual(result["status"], "RESOLVED", result["blockers"])
+        self.assertEqual(result["recipe"]["arguments"], [
+            "run", "--local", "--detach", "--db-type", "hsqldb", "-p", str(ROOT / "Project.mpr"), "--db-name", "fixture_db",
+            "--app-port", "63672", "--admin-port", "63673", "--serve-port", "63674", "--listen-addr", "127.0.0.1",
+            "--mxbuild-path", controls["mxbuild_path"], "--runtime-log", controls["runtime_log"],
+            "--runtime-setting", controls["runtime_settings"][0], "--runtime-setting", controls["runtime_settings"][1],
+            "--constant", "Module.Secret=${ENV:SECRET_KEY}",
+        ])
+        for key, value in controls.items():
+            self.assertEqual(result["recipe"]["expected"][key], value)
+        self.assertEqual(result["recipe"]["required_checks"], fixture_request["required_checks"])
+        self.assertEqual(result["recipe"]["credential_references"], {key: config["local_runtime"][key] for key in ("db_user_env_key", "db_password_env_key", "admin_username_env_key", "admin_password_env_key")})
+        self.assertEqual(result["recipe"]["secret_bindings"][0]["env_key"], "SECRET_KEY")
+        self.assertEqual(result["capability_evidence"]["help_sha256"], "sha256:7a8369d5ceedf9ab8d008666b01a7ba741ae1702bb1073888b23cd8ca58a7b18")
+
+    def test_unhandled_and_malformed_runtime_overrides_cannot_resolve(self) -> None:
+        for overrides in (["--admin-port", "63673"], None, {"extra_args": ["--ensure-db"]}, {"runtime_setting": ["ScheduledEventExecution=NONE"]}):
+            with self.subTest(overrides=overrides):
+                result = resolve_runtime_recipe(request(RECORDED_RUN_HELP, runtime_overrides=overrides), project_config(db_name="fixture_db"))
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertIsNone(result["recipe"])
+                self.assertIn(result["blockers"][0]["code"], {"RUNTIME_OVERRIDES_INVALID", "RUNTIME_OVERRIDE_UNSUPPORTED"})
+
+    def test_explicit_runtime_control_values_and_settings_fail_closed(self) -> None:
+        invalid = (
+            {"admin_port": True}, {"admin_port": 0}, {"serve_port": 65536}, {"serve_port": "63674"},
+            {"listen_addr": "localhost"}, {"mxbuild_path": ""}, {"runtime_log": None},
+            {"runtime_settings": "ScheduledEventExecution=NONE"}, {"runtime_settings": [42]},
+            {"runtime_settings": ["ScheduledEventExecution"]}, {"runtime_settings": ["=NONE"]},
+            {"runtime_settings": ["ScheduledEventExecution="]},
+            {"runtime_settings": ["ScheduledEventExecution=NONE", "ScheduledEventExecution=ALL"]},
+        )
+        for overrides in invalid:
+            with self.subTest(overrides=overrides):
+                result = resolve_runtime_recipe(request(RECORDED_RUN_HELP, runtime_overrides=overrides), project_config(db_name="fixture_db"))
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertIsNone(result["recipe"])
+                self.assertTrue(result["blockers"][0]["code"].endswith("_INVALID"))
+
+    def test_requested_runtime_controls_require_unambiguous_option_declarations(self) -> None:
+        controls = {"admin_port": 63673, "serve_port": 63674, "listen_addr": "127.0.0.1", "mxbuild_path": str(ROOT / "mxbuild.exe"), "runtime_log": str(ROOT / "fixture.log"), "runtime_settings": ["ScheduledEventExecution=NONE"]}
+        # BASE_HELP and the following additions are synthetic negative help.
+        for key, value in controls.items():
+            with self.subTest(missing_control=key):
+                result = resolve_runtime_recipe(request(BASE_HELP, runtime_overrides={key: value}), project_config(db_name="fixture_db"))
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertIsNone(result["recipe"])
+        for key, flag, kind in (("admin_port", "--admin-port", "int"), ("runtime_settings", "--runtime-setting", "stringArray")):
+            declaration = f"  {flag} {kind} Explicit control\n"
+            evidence = (
+                "Examples:\n" + declaration,
+                declaration.replace(flag, flag + "-extra"),
+                declaration + declaration.replace("Explicit control", "Conflicting control"),
+                declaration.replace(kind, "bool"),
+            )
+            for addition in evidence:
+                with self.subTest(control=key, evidence=addition):
+                    result = resolve_runtime_recipe(request(BASE_HELP + addition, runtime_overrides={key: controls[key]}), project_config(db_name="fixture_db"))
+                    self.assertEqual(result["status"], "BLOCKED")
+                    self.assertIsNone(result["recipe"])
+
     def test_same_declaration_project_aliases_compose_one_fixture_argument(self) -> None:
         # Only this synthetic recipe fixture establishes a local backend.
         # The project declaration is copied exactly from the recorded help.

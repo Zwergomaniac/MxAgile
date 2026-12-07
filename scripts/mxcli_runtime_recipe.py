@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import re
 from pathlib import Path
@@ -154,6 +155,34 @@ def _project_flag(help_text: str, options: set[str]) -> tuple[str | None, str | 
     return None, error or "The selected binary help does not establish one unambiguous project option declaration."
 
 
+def _runtime_control_declared(help_text: str, flag: str, value_type: str) -> bool:
+    """Require one typed declaration for an explicitly requested run control."""
+    declarations = []
+    in_options = False
+    for line in help_text.splitlines():
+        if line.strip() in {"Options:", "Flags:", "Global Flags:"}:
+            in_options = True
+            continue
+        if (line and not line[0].isspace()) or (line.strip().endswith(":") and not line.lstrip().startswith("-")):
+            in_options = False
+        if not in_options:
+            continue
+        declaration = re.match(
+            r"^\s+((?:--[a-z][a-z0-9-]*|-[a-z])(?:,\s*(?:--[a-z][a-z0-9-]*|-[a-z]))*)(?=\s|$)(.*)$",
+            line,
+        )
+        if declaration:
+            flags = OPTION_PATTERN.findall(declaration.group(1))
+            if flag in flags:
+                declarations.append((flags, declaration.group(2).split()))
+    return bool(
+        len(declarations) == 1
+        and declarations[0][0] == [flag]
+        and declarations[0][1]
+        and declarations[0][1][0] == value_type
+    )
+
+
 def _project_path(project_root: Path, value: str) -> Path:
     candidate = Path(value)
     resolved = candidate.resolve() if candidate.is_absolute() else (project_root / candidate).resolve()
@@ -294,7 +323,15 @@ def resolve_runtime_recipe(request: dict[str, Any], project_config: dict[str, An
         return _block(result, "DB_IDENTITY_UNRESOLVED", "Database identity must be declared in local_runtime.db_name or supplied as an explicit runtime override; it is never inferred from the project or mxcli defaults.")
     arguments.extend([db_name_flag, str(db_name)])
 
-    session_overrides = request.get("runtime_overrides") if isinstance(request.get("runtime_overrides"), dict) else {}
+    session_overrides = request.get("runtime_overrides", {})
+    if not isinstance(session_overrides, dict):
+        return _block(result, "RUNTIME_OVERRIDES_INVALID", "Explicit runtime overrides must be an object.")
+    supported_overrides = {
+        "app_port", "db_host", "db_port", "constant_overrides", "app_url",
+        "admin_port", "serve_port", "listen_addr", "mxbuild_path", "runtime_log", "runtime_settings",
+    }
+    if set(session_overrides) - supported_overrides:
+        return _block(result, "RUNTIME_OVERRIDE_UNSUPPORTED", "The requested runtime overrides contain unhandled keys; refusing to omit them.")
     app_port = session_overrides.get("app_port", local_runtime.get("app_port", 8080))
     if "app_port" in session_overrides or "app_port" in local_runtime:
         port_flag, port_error = _one_flag(options, ("--app-port", "--port"), "application port")
@@ -311,6 +348,51 @@ def resolve_runtime_recipe(request: dict[str, Any], project_config: dict[str, An
             if flag_error:
                 return _block(result, f"{config_key.upper()}_CONTROL_UNAVAILABLE", flag_error)
             arguments.extend([flag, str(session_overrides.get(config_key, local_runtime.get(config_key)))])
+
+    expected_controls = {}
+    for config_key, flag, value_type in (
+        ("admin_port", "--admin-port", "int"),
+        ("serve_port", "--serve-port", "int"),
+        ("listen_addr", "--listen-addr", "string"),
+        ("mxbuild_path", "--mxbuild-path", "string"),
+        ("runtime_log", "--runtime-log", "string"),
+        ("runtime_settings", "--runtime-setting", "stringArray"),
+    ):
+        if config_key not in session_overrides:
+            continue
+        value = session_overrides[config_key]
+        if config_key == "runtime_settings":
+            if not isinstance(value, list):
+                return _block(result, "RUNTIME_SETTINGS_INVALID", "Runtime settings must be an array of non-secret Key=Value strings.")
+            setting_keys = set()
+            for setting in value:
+                if not isinstance(setting, str) or any(char in setting for char in "\x00\r\n"):
+                    return _block(result, "RUNTIME_SETTINGS_INVALID", "Each runtime setting must be a non-secret Key=Value string.")
+                key, separator, setting_value = setting.partition("=")
+                if not separator or not setting_value or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", key) or key in setting_keys:
+                    return _block(result, "RUNTIME_SETTINGS_INVALID", "Runtime settings require unique keys and nonempty values; duplicate or malformed settings are not resolved.")
+                setting_keys.add(key)
+        else:
+            if value_type == "int":
+                valid = type(value) is int and 1 <= value <= 65535
+            else:
+                valid = isinstance(value, str) and bool(value.strip()) and not any(char in value for char in "\x00\r\n")
+                if config_key == "listen_addr" and valid:
+                    try:
+                        ipaddress.ip_address(value)
+                    except ValueError:
+                        valid = False
+            if not valid:
+                return _block(result, config_key.upper() + "_INVALID", "The explicitly requested runtime control has an invalid value.")
+        if config_key != "runtime_settings" or value:
+            if not _runtime_control_declared(help_text, flag, value_type):
+                return _block(result, config_key.upper() + "_CONTROL_UNAVAILABLE", "The selected binary help does not establish one supported declaration for the requested runtime control.")
+            if config_key == "runtime_settings":
+                for setting in value:
+                    arguments.extend([flag, setting])
+            else:
+                arguments.extend([flag, str(value)])
+        expected_controls[config_key] = list(value) if config_key == "runtime_settings" else value
 
     constant_overrides = session_overrides.get("constant_overrides", local_runtime.get("constant_overrides", []))
     secret_bindings: list[dict[str, Any]] = []
@@ -346,7 +428,7 @@ def resolve_runtime_recipe(request: dict[str, Any], project_config: dict[str, An
         "project_runtime_metadata": {"declared_db_type": profile_backend},
         "database": {"name": str(db_name), "source": db_name_source},
         "arguments": arguments,
-        "expected": {"backend": selected_backend, "database_name": str(db_name), "app_url": app_url, "app_port": app_port},
+        "expected": {"backend": selected_backend, "database_name": str(db_name), "app_url": app_url, "app_port": app_port, **expected_controls},
         "credential_references": {
             key: local_runtime[key] for key in ("db_user_env_key", "db_password_env_key", "admin_username_env_key", "admin_password_env_key")
             if isinstance(local_runtime.get(key), str)

@@ -56,8 +56,19 @@ if ($args.Count -eq 1 -and $args[0] -eq '--version') {
         Set-Content -LiteralPath $stubPath -Value $stub -Encoding UTF8
         $fixtureC2 = '{"operating_mode":{"mode":"CLOSED-AUTONOM","detection":{"source":"fixture"},"tool_authority":{"status":"AUTONOMOUS_ROUTE_ELIGIBLE","mxcli_permitted":true}}}'
         $nonemptyChecks = '{"readiness":["APPLICATION_REACHABLE"],"fixture":["seed-data-ready"],"identity":["requested-role"],"authentication":["demo-user-switch"]}'
+        $fixtureOverrides = [ordered]@{
+            app_port = 63672
+            admin_port = 63673
+            serve_port = 63674
+            listen_addr = '127.0.0.1'
+            mxbuild_path = (Join-Path $projectRoot 'Fixture Tools/mxbuild.exe')
+            runtime_log = (Join-Path $projectRoot 'fixture-runtime.log')
+            runtime_settings = @('ScheduledEventExecution=NONE', 'ApplicationRootUrl=http://127.0.0.1:63672/')
+            app_url = 'http://127.0.0.1:63672/'
+        }
+        $fixtureOverridesJson = $fixtureOverrides | ConvertTo-Json -Compress
         foreach ($checksJson in @($nonemptyChecks, '{}', 'null')) {
-            $result = (& $Resolver -ProjectRoot $projectRoot -ConfiguredPath $stubPath -ResolveRecipe -ProjectMpr (Join-Path $projectRoot 'Fixture.mpr') -OperatingModeResolutionJson $fixtureC2 -RequestedBackend hsqldb -DbNameOverride bound_fixture_db -RequiredChecksJson $checksJson -Detach | ConvertFrom-Json)
+            $result = (& $Resolver -ProjectRoot $projectRoot -ConfiguredPath $stubPath -ResolveRecipe -ProjectMpr (Join-Path $projectRoot 'Fixture.mpr') -OperatingModeResolutionJson $fixtureC2 -RequestedBackend hsqldb -DbNameOverride bound_fixture_db -RequiredChecksJson $checksJson -RuntimeOverridesJson $fixtureOverridesJson -Detach | ConvertFrom-Json)
             Assert-True "Source wrapper composes recipe for RequiredChecks=$checksJson" ($result.status -eq 'RESOLVED')
             if ($result.status -ne 'RESOLVED') {
                 Write-Host ($result | ConvertTo-Json -Compress -Depth 20)
@@ -77,8 +88,13 @@ if ($args.Count -eq 1 -and $args[0] -eq '--version') {
             }
             Assert-True 'All nonempty explicit checks survive; null/empty retain readiness default' $checksMatch
             Assert-True 'Source wrapper retains full unchanged help SHA' ($result.capability_evidence.help_sha256 -eq 'sha256:7a8369d5ceedf9ab8d008666b01a7ba741ae1702bb1073888b23cd8ca58a7b18')
-            $expectedArguments = @('run', '--local', '--detach', '--db-type', 'hsqldb', '-p', (Join-Path $projectRoot 'Fixture.mpr'), '--db-name', 'bound_fixture_db')
-            Assert-True 'Source wrapper binds one project flag, HSQLDB and explicit fixture DB' (
+            $expectedArguments = @(
+                'run', '--local', '--detach', '--db-type', 'hsqldb', '-p', (Join-Path $projectRoot 'Fixture.mpr'), '--db-name', 'bound_fixture_db',
+                '--app-port', '63672', '--admin-port', '63673', '--serve-port', '63674', '--listen-addr', '127.0.0.1',
+                '--mxbuild-path', $fixtureOverrides.mxbuild_path, '--runtime-log', $fixtureOverrides.runtime_log,
+                '--runtime-setting', $fixtureOverrides.runtime_settings[0], '--runtime-setting', $fixtureOverrides.runtime_settings[1]
+            )
+            Assert-True 'Source wrapper binds complete explicit controls, one project flag and fixture DB' (
                 ($result.recipe.arguments | ConvertTo-Json -Compress) -eq ($expectedArguments | ConvertTo-Json -Compress)
             )
         }
