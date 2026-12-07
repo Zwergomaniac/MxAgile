@@ -183,6 +183,48 @@ class BlockedRealityTests(unittest.TestCase):
         self.assertIn('UPDATE_IDENTITY_NOT_OBSERVABLE', {f['code'] for f in findings})
         self.assertNotIn('CONTEXT_STALE_AFTER_UPDATE', {f['code'] for f in findings})
 
+    def test_ui_transport_reaches_existing_authorization_not_finalization_parser(self):
+        command = "\n".join([
+            "Set-Location -LiteralPath .concord\\r8;$code=@'",
+            "async page => { const label = \"don't\"; return String.raw`fixture`; }",
+            "'@;playwright-cli -s=fixture run-code $code",
+        ])
+        self.assertEqual(enforcement.classify_shell(self.root, command), enforcement.IMPLEMENTATION_WRITE)
+        with self.assertRaisesRegex(ValueError, 'No closing quotation'):
+            enforcement._shell_tokens(command)
+        with mock.patch('commit_finalization.pending', return_value=False), \
+                mock.patch('commit_finalization.completed_metadata_degraded', return_value=False), \
+                mock.patch.object(enforcement, '_finalization_arguments', side_effect=AssertionError('unrelated finalization probe')), \
+                mock.patch.object(enforcement.guard, 'delivery_authorization', wraps=enforcement.guard.delivery_authorization) as authorize:
+            result = self.decide('powershell', {'command': command})
+        authorize.assert_called_once()
+        self.assertEqual(result['decision'], 'deny')  # Existing stale/blocked facts still own the decision.
+        self.assertNotIn('GUARD_UNAVAILABLE', result['reason'])
+        self.assertEqual(result['operation_class'], enforcement.IMPLEMENTATION_WRITE)
+
+    def test_unrelated_unparsed_shell_keeps_pending_and_metadata_barriers(self):
+        command = "\n".join(["$code=@'", "async page => { return String.raw`fixture`; }",
+                             "'@;playwright-cli run-code $code"])
+        for pending, degraded, expected in (
+                (True, False, 'COMMIT_FINALIZATION_PENDING'),
+                (False, True, 'COMMIT_FINALIZATION_METADATA_DEGRADED')):
+            with self.subTest(expected=expected), \
+                    mock.patch('commit_finalization.pending', return_value=pending), \
+                    mock.patch('commit_finalization.completed_metadata_degraded', return_value=degraded), \
+                    mock.patch.object(enforcement.guard, 'load_project_facts', side_effect=AssertionError('barrier bypass')):
+                with mock.patch.object(enforcement, '_persist_event'):
+                    result = enforcement.decide(self.root, {'tool_name': 'powershell', 'tool_input': {'command': command}})
+                self.assertEqual((result['decision'], result['reason']), ('deny', expected))
+
+    def test_bound_finalization_still_requires_exact_root_and_unchained_runner(self):
+        script = self.root / '.mxagile/tools/control-plane/commit_finalization.py'
+        command = f'python -B "{script}" status --project-root "{self.root}"'
+        self.assertIsNotNone(enforcement._finalization_arguments(self.root, enforcement._shell_tokens(command)))
+        for invalid in (command + '; echo done', command.replace(str(script), str(self.root / 'foreign.py'))):
+            with self.subTest(command=invalid):
+                self.assertIsNone(enforcement._finalization_arguments(self.root, enforcement._shell_tokens(invalid)))
+        self.assertIsNone(enforcement._finalization_arguments(self.root / 'wrong-root', enforcement._shell_tokens(command)))
+
     def test_shell_quotes_cannot_hide_mutations_or_relabel_command_payloads(self):
         for command in ('cat file\nrm requirements/REQ-001.yml', 'echo text >& requirements/REQ-001.yml', 'cat <(rm file)', 'mxcli lint --fix', 'git branch -D other', 'python -c "print(1)" project_compatibility.py doctor'):
             with self.subTest(command=command):

@@ -1335,7 +1335,11 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
         try:
             import commit_finalization
             command = str((payload.get('tool_input') or {}).get('command') or '')
-            finalization_call = payload.get('tool_name') in SHELL_TOOLS and _finalization_arguments(root, _shell_tokens(command)) is not None
+            # Only an already-classified bound runner can use the finalization exception.
+            # Unrelated opaque shell transports must retain ordinary authorization/barriers.
+            finalization_call = (op_class == BOUND_HEAD_TRANSITION
+                                 and payload.get('tool_name') in SHELL_TOOLS
+                                 and _finalization_arguments(root, _shell_tokens(command)) is not None)
             if not finalization_call:
                 if commit_finalization.pending(root):
                     raise ValueError('COMMIT_FINALIZATION_PENDING')
