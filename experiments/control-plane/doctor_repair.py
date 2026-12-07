@@ -268,6 +268,14 @@ def technical_run(root, session_id):
     return 'RUN-' + sha((str(Path(root).resolve()) + '\0' + session_id).encode())[:40]
 
 
+def _write_context(journal, entry):
+    return {key: entry.get(key, journal[key]) for key in ('identity', 'run_id', 'binding')}
+
+
+def _journal_context(journal):
+    return {key: journal[key] for key in ('identity', 'run_id', 'binding')}
+
+
 def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=None, *, host_session_id=None):
     """Host-only before-call capture; no CLI route and no agent-writable journal.
 
@@ -295,15 +303,35 @@ def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=Non
         active = status(root)
         if active and (active['state'] not in TERMINAL or active.get('audit_status') == 'UNAVAILABLE'):
             fail('REPAIR_CONCURRENT_TRANSITION')
+        current_context = {'identity': current_identity, 'run_id': run_id, 'binding': binding}
         journal = _json(root, JOURNAL_PATH)
-        if not journal or journal.get('run_id') != run_id or journal.get('identity') != current_identity or journal.get('binding') != binding:
-            journal = {'schema_version': 1, 'run_id': run_id, 'identity': current_identity, 'binding': binding, 'writes': {}}
-        prior = journal['writes'].get(relative)
-        if prior and (prior.get('ownership_state') != 'ATTESTED_HOST_WRITE' or prior['authorized_sha256'] != before_hash):
-            # Foreign edits cannot be relabelled as agent-owned by a later capture.
+        if journal is None:
+            journal = {'schema_version': 1, **current_context, 'writes': {}}
+        elif (journal.get('schema_version') != 1 or not isinstance(journal.get('writes'), dict)
+                or not isinstance(journal.get('identity'), dict)
+                or any(journal['identity'].get(key) != current_identity[key] for key in ('project_root', 'git_dir'))):
             fail('REPAIR_OWNERSHIP_NOT_PROVEN')
+        prior = journal['writes'].get(relative)
+        capture_proof = _EXECUTION_IDENTITY.get()
+        current_session = host_session_id or (capture_proof.request.session_id if capture_proof else None)
+        if (capture_proof and host_session_id and capture_proof.request.session_id != host_session_id):
+            fail('REPAIR_OWNERSHIP_NOT_PROVEN')
+        prior_context = _write_context(journal, prior) if prior else None
+        if prior and (prior.get('ownership_state') != 'ATTESTED_HOST_WRITE'
+                or prior['authorized_sha256'] != before_hash
+                or (prior_context['run_id'] == run_id and prior.get('host_session_id')
+                    and prior['host_session_id'] != current_session)):
+            fail('REPAIR_OWNERSHIP_NOT_PROVEN')
+        if prior and prior_context != current_context:
+            # Only a current host callback can capture a new forward write, not revive old repair authority.
+            if (not current_session or not isinstance(tool_use_id, str)
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{4,160}', tool_use_id)
+                    or (capture_proof and capture_proof.request.tool_use_id != tool_use_id)):
+                fail('REPAIR_OWNERSHIP_NOT_PROVEN')
+            technical_run(root, current_session)  # Validate callback metadata without claiming execution identity.
         if prior:
             entry = prior
+            entry.setdefault('initial_context', copy.deepcopy(prior_context))
             # Revert only this write, retaining earlier valid own work in the same Mission.
             entry.update(before_content_b64=encode(before), before_sha256=before_hash, before_existed=existed, captured_at=timestamp())
         else:
@@ -324,6 +352,13 @@ def record_write(root, relative, run_id, authorized_fingerprint, tool_use_id=Non
         proof = _EXECUTION_IDENTITY.get()
         if proof is not None and proof.request.tool_use_id != tool_use_id:
             proof = None
+        if _journal_context(journal) != current_context:
+            # Pin historical evidence before an independent write refreshes the current header.
+            for captured in journal['writes'].values():
+                for key, value in _journal_context(journal).items():
+                    captured.setdefault(key, copy.deepcopy(value))
+            journal.update(current_context)
+        entry.update(copy.deepcopy(current_context))
         entry['write_id'] = 'WRITE-' + uuid.uuid4().hex
         entry['execution_identity'] = summary(proof)
         entry['host_session_id'] = host_session_id or (proof.request.session_id if proof else None)
@@ -346,6 +381,7 @@ def attest_write(root, relative, run_id, tool_use_id):
         journal = _json(root, JOURNAL_PATH)
         entry = journal.get('writes', {}).get(relative) if isinstance(journal, dict) else None
         if (not entry or journal.get('run_id') != run_id or journal.get('identity') != identity(root)
+                or _write_context(journal, entry) != _journal_context(journal)
                 or journal.get('binding') != _binding(root) or entry.get('tool_use_id') != tool_use_id
                 or sha(_scope(root, relative).read_bytes()) != entry['authorized_sha256']):
             fail('REPAIR_HOST_WRITE_NOT_ATTESTED')
@@ -397,7 +433,9 @@ def proposal_available(facts):
         for diagnostic in facts.doctor_diagnostics:
             relative = diagnostic.get('source_path')
             entry = journal.get('writes', {}).get(relative)
-            if entry and entry.get('ownership_state') == 'ATTESTED_HOST_WRITE' and sha(_scope(facts.root, relative).read_bytes()) == entry['authorized_sha256']:
+            if (entry and _write_context(journal, entry) == _journal_context(journal)
+                    and entry.get('ownership_state') == 'ATTESTED_HOST_WRITE'
+                    and sha(_scope(facts.root, relative).read_bytes()) == entry['authorized_sha256']):
                 before = decode(entry['before_content_b64'])
                 before_hash = sha(before) if entry.get('before_existed', True) else 'ABSENT'
                 if before_hash == entry['before_sha256'] and before_hash != entry['authorized_sha256']:
@@ -446,6 +484,8 @@ def _build(root, run_id, paths, repair_id, expires_at):
         entry = journal['writes'][relative]
         if entry.get('ownership_state') != 'ATTESTED_HOST_WRITE':
             fail('REPAIR_HOST_WRITE_NOT_ATTESTED')
+        if _write_context(journal, entry) != _journal_context(journal):
+            fail('REPAIR_OWNERSHIP_NOT_PROVEN')
         before, invalid = decode(entry['before_content_b64']), path.read_bytes()
         existed = entry.get('before_existed', True)
         before_hash = sha(before) if existed else 'ABSENT'

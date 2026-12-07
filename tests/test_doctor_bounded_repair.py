@@ -71,6 +71,188 @@ class BoundedRepairTests(GuardFixture):
         self.authorize(proposal)
         return repair.execute(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'])
 
+    def pending_inventory(self):
+        _git(self.root, 'update-index', '--index-version=2')
+        relative = 'planning/ui-inventory/PAGE-CUSTODY.yaml'
+        candidate = b'page_id: PAGE-CUSTODY\nsource_mockup: input-resources/ui-ux/fixture.html\npurpose: Observed fixture only\n'
+        with repair.execution_scope(self.root, RUN, self.proof('tool-pending-inventory')):
+            repair.record_write(self.root, relative, RUN, repair.sha(candidate), 'tool-pending-inventory',
+                                host_session_id='synthetic-main')
+        target = self.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(candidate.replace(b'\n', b'\r\n'))
+        # Existing Source17 journals have a shared Git snapshot, without per-write identity.
+        journal = repair._json(self.root, repair.JOURNAL_PATH)
+        for key in ('identity', 'run_id', 'binding'):
+            journal['writes'][relative].pop(key, None)
+        repair._save(self.root, repair.JOURNAL_PATH, journal)
+        return relative, journal
+
+    def change_index_representation(self):
+        before = repair.identity(self.root)
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+        _git(self.root, 'update-index', '--index-version=4')
+        after = repair.identity(self.root)
+        self.assertNotEqual(before['index_sha256'], after['index_sha256'])
+        self.assertEqual({k: v for k, v in before.items() if k != 'index_sha256'},
+                         {k: v for k, v in after.items() if k != 'index_sha256'})
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+        return after
+
+    def test_index_drift_preserves_pending_and_attests_only_new_independent_write(self):
+        relative, before = self.pending_inventory()
+        old_bytes = (self.root / relative).read_bytes()
+        current = self.change_index_representation()
+        other = list(self.original)[1]
+        candidate = self.original[other].replace(b'Anonymized requirement', b'Independent fixture requirement')
+        with repair.execution_scope(self.root, RUN, self.proof('tool-independent')):
+            repair.record_write(self.root, other, RUN, repair.sha(candidate), 'tool-independent',
+                                host_session_id='synthetic-main')
+        after = repair._json(self.root, repair.JOURNAL_PATH)
+        self.assertIn(relative, after['writes'])
+        old_entry = after['writes'][relative]
+        self.assertEqual({k: old_entry[k] for k in before['writes'][relative]}, before['writes'][relative])
+        self.assertEqual(old_entry['identity'], before['identity'])
+        self.assertEqual(after['identity'], current)
+        self.assertEqual(after['writes'][other]['identity'], current)
+        (self.root / other).write_bytes(candidate)
+        repair.attest_write(self.root, other, RUN, 'tool-independent')
+        self.assertEqual(repair._json(self.root, repair.JOURNAL_PATH)['writes'][other]['ownership_state'], 'ATTESTED_HOST_WRITE')
+        self.assertEqual((self.root / relative).read_bytes(), old_bytes)
+        with self.assertRaises(repair.RepairError):
+            repair.attest_write(self.root, relative, RUN, 'tool-pending-inventory')
+
+    def test_pending_same_target_after_index_drift_denied_without_journal_loss(self):
+        relative, _ = self.pending_inventory()
+        raw = (self.root / repair.JOURNAL_PATH).read_bytes()
+        self.change_index_representation()
+        with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+            repair.record_write(self.root, relative, RUN, repair.sha(b'next candidate'), 'tool-next')
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), raw)
+
+    def test_meaningful_context_drift_denied_without_erasing_pending(self):
+        relative, before = self.pending_inventory()
+        raw = (self.root / repair.JOURNAL_PATH).read_bytes()
+        fingerprint = repair.sha((self.root / relative).read_bytes())
+        for field in ('project_root', 'git_dir', 'branch', 'head'):
+            changed = {**before['identity'], field: 'different-' + field}
+            with self.subTest(field=field), mock.patch.object(repair, 'identity', return_value=changed):
+                with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+                    repair.record_write(self.root, relative, RUN, fingerprint, 'tool-other')
+            self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), raw)
+        with mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': 'RUN-other-session'}):
+            with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+                repair.record_write(self.root, relative, 'RUN-other-session', fingerprint, 'tool-other')
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), raw)
+        with mock.patch.object(repair, '_binding', return_value={**before['binding'], 'wave_id': 'W99'}):
+            with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+                repair.record_write(self.root, relative, RUN, fingerprint, 'tool-other')
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), raw)
+
+    def legacy_process_write(self):
+        relative = 'planning/lifecycle/process-state.yaml'
+        before = (self.root / relative).read_bytes()
+        candidate = before + b'# initial own process observation\r\n'
+        payload = {'session_id': 'legacy-first-session', 'tool_use_id': 'tool-legacy-first',
+                   'tool_name': 'Write', 'tool_input': {'path': str(self.root / relative),
+                                                      'file_text': candidate.decode('utf-8')}}
+        with mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': ''}), repair.execution_scope(self.root, RUN, None):
+            result = enforcement.decide(self.root, payload)
+            self.assertEqual(result['decision'], 'allow', result)
+            (self.root / relative).write_bytes(candidate)
+            enforcement.observe_canonical_write(self.root, {**payload, 'hook_event_name': 'PostToolUse'})
+        entry = copy.deepcopy(repair._json(self.root, repair.JOURNAL_PATH)['writes'][relative])
+        self.assertEqual(entry['execution_identity']['execution_role'], 'UNKNOWN')
+        self.assertEqual(entry['ownership_state'], 'ATTESTED_HOST_WRITE')
+        return relative, candidate, payload, entry
+
+    def test_fresh_legacy_host_forward_process_write_preserves_initial_snapshot(self):
+        _git(self.root, 'update-index', '--index-version=2')
+        relative, current, previous_call, original = self.legacy_process_write()
+        self.change_index_representation()
+        payload = {'session_id': 'legacy-fresh-session', 'tool_use_id': 'tool-legacy-forward',
+                   'tool_name': 'Edit', 'tool_input': {'path': str(self.root / relative),
+                                                     'old_str': 'phase: ready', 'new_str': 'phase: implementing'}}
+        candidate = current.replace(b'phase: ready', b'phase: implementing')
+        with mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': ''}), repair.execution_scope(self.root, RUN, None):
+            self.assertEqual(enforcement._prevalidate_candidate(self.root, payload)['decision'], 'prevalidated')
+            result = enforcement.decide(self.root, payload)
+            self.assertEqual(result['decision'], 'allow', result)
+            pending = repair._json(self.root, repair.JOURNAL_PATH)['writes'][relative]
+            self.assertEqual(pending['ownership_state'], 'PENDING_HOST_WRITE')
+            self.assertNotEqual(pending['write_id'], original['write_id'])
+            self.assertEqual(pending['run_id'], repair.technical_run(self.root, payload['session_id']))
+            self.assertEqual(pending['execution_identity'], {'execution_role': 'UNKNOWN', 'attestation': 'NOT_OBSERVABLE'})
+            for key in ('mission_before_content_b64', 'mission_before_sha256', 'head_sha256', 'initial_file_clean'):
+                self.assertEqual(pending[key], original[key])
+            self.assertEqual(pending['initial_context'], {key: original[key] for key in ('identity', 'run_id', 'binding')})
+            self.assertEqual(repair.decode(pending['before_content_b64']), current)
+            with self.assertRaisesRegex(repair.RepairError, 'HOST_WRITE_NOT_ATTESTED'):
+                enforcement.observe_canonical_write(self.root, {**previous_call, 'hook_event_name': 'PostToolUse'})
+            with self.assertRaisesRegex(repair.RepairError, 'HOST_WRITE_NOT_ATTESTED'):
+                enforcement.observe_canonical_write(self.root, {**payload, 'hook_event_name': 'PostToolUse'})
+            (self.root / relative).write_bytes(candidate)
+            enforcement.observe_canonical_write(self.root, {**payload, 'hook_event_name': 'PostToolUse'})
+            attested = repair._json(self.root, repair.JOURNAL_PATH)['writes'][relative]
+            self.assertEqual(attested['ownership_state'], 'ATTESTED_HOST_WRITE')
+            self.assertEqual(attested['authorized_sha256'], repair.sha(candidate))
+
+    def test_legacy_forward_requires_current_callback_and_unchanged_owned_bytes(self):
+        relative, current, previous_call, original = self.legacy_process_write()
+        journal = (self.root / repair.JOURNAL_PATH).read_bytes()
+        fresh_run = repair.technical_run(self.root, 'legacy-fresh-session')
+        payload = {'session_id': 'legacy-fresh-session', 'tool_use_id': 'tool-legacy-forward',
+                   'tool_name': 'Edit', 'tool_input': {'path': str(self.root / relative),
+                                                     'old_str': 'phase: ready', 'new_str': 'phase: implementing'}}
+        with mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': original['run_id']}), repair.execution_scope(self.root, RUN, None):
+            result = enforcement.decide(self.root, payload)
+            self.assertEqual(result['decision'], 'deny', result)
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), journal)
+        with mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': 'RUN-other-current-snapshot'}), repair.execution_scope(self.root, RUN, None):
+            with self.assertRaisesRegex(repair.RepairError, 'RUN_NOT_ATTESTED'):
+                repair.record_write(self.root, relative, fresh_run, repair.sha(current), 'tool-legacy-forward',
+                                    host_session_id='legacy-fresh-session')
+        with mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': fresh_run}), repair.execution_scope(self.root, RUN, None):
+            with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+                repair.record_write(self.root, relative, fresh_run, repair.sha(current), 'tool-legacy-forward')
+        with mock.patch.dict(os.environ, {'MXAGILE_RUN_ID': ''}), repair.execution_scope(self.root, RUN, None):
+            invalid = {**payload, 'tool_input': {**payload['tool_input'], 'new_str': 'invalid-phase'}}
+            self.assertEqual(enforcement.decide(self.root, invalid)['decision'], 'deny')
+            (self.root / relative).write_bytes(current + b'# foreign observation\r\n')
+            result = enforcement.decide(self.root, payload)
+            self.assertEqual(result['decision'], 'deny', result)
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), journal)
+
+    def test_stale_attested_entry_cannot_borrow_new_index_snapshot(self):
+        _git(self.root, 'update-index', '--index-version=2')
+        relative = self.corrupt()[0]
+        original = copy.deepcopy(repair._json(self.root, repair.JOURNAL_PATH))
+        self.change_index_representation()
+        other = list(self.original)[1]
+        repair.record_write(self.root, other, RUN, repair.sha(self.original[other]), 'tool-independent')
+        after = repair._json(self.root, repair.JOURNAL_PATH)
+        self.assertIn(relative, after['writes'])
+        self.assertEqual(after['writes'][relative], original['writes'][relative])
+        with self.assertRaisesRegex(repair.RepairError, 'HOST_WRITE_NOT_ATTESTED'):
+            repair.attest_write(self.root, relative, RUN, 'tool-' + Path(relative).stem)
+        self.assertFalse(repair.proposal_available(enforcement.guard.load_project_facts(self.root)))
+        with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+            self.plan([relative])
+
+    def test_same_target_foreign_bytes_and_session_cannot_be_recaptured(self):
+        relative = list(self.original)[0]
+        raw = self.original[relative]
+        repair.record_write(self.root, relative, RUN, repair.sha(raw), 'tool-REQ-003', host_session_id='synthetic-main')
+        repair.attest_write(self.root, relative, RUN, 'tool-REQ-003')
+        journal = (self.root / repair.JOURNAL_PATH).read_bytes()
+        with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+            repair.record_write(self.root, relative, RUN, repair.sha(raw), 'tool-next', host_session_id='foreign-session')
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), journal)
+        (self.root / relative).write_bytes(raw + b'# foreign edit\n')
+        with self.assertRaisesRegex(repair.RepairError, 'OWNERSHIP_NOT_PROVEN'):
+            repair.record_write(self.root, relative, RUN, repair.sha(raw), 'tool-next', host_session_id='synthetic-main')
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), journal)
+
     def test_reauthorization_requires_still_live_shared_capability(self):
         import bounded_authorization as authorization
         self.corrupt()

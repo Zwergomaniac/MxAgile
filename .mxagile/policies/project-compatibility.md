@@ -155,6 +155,22 @@ bytes/hash, HEAD bytes/hash, initially clean flag and exact candidate fingerprin
 own writes retain the initial Mission snapshot, capture the most recent valid Before snapshot
 for this write's inverse diff, and require the preceding exact candidate. Earlier valid own
 work is preserved; recovery does not rewind the whole Mission.
+Identity drift never retires the ownership journal. A newly authorized independent target
+captures its current Git identity, Run and Mission/Wave binding while earlier entries retain
+their own exact context, including the raw index hash. Older entries without a per-write
+context retain the original journal context before that current capture is refreshed.
+Refreshing the header alone grants no authority over historical entries. A current host-only
+forward call, already delivery-authorized and candidate-prevalidated, may capture a completed
+ATTESTED write's exact unchanged bytes after a rebind. Its original Mission preimage, HEAD
+fingerprint and initial clean flag remain unchanged; `initial_context` preserves the original
+snapshot context as provenance only. The latest Before snapshot and current operation context
+bind only the new write, which becomes PENDING until its exact new PostToolUse attestation.
+Ordinary forward authority does not require commit-specific MAIN attestation; unavailable
+execution identity remains UNKNOWN, and callback session/Run fields are not identity proof.
+PENDING or foreign-byte targets, mismatched current callback sessions, and different roots or
+Git directories still reject capture without deleting evidence. Stale entries cannot borrow
+a refreshed header for PostToolUse or repair; raw-index checks remain unchanged. No prior
+call or lost record is retrospectively attested, restored or imported.
 A denied candidate, absent snapshot, unavailable host Run, invalid Before state, foreign later
 edit, symlink/reparse point or hardlinked target cannot establish ownership. A new artifact
 may be reverted only when its Before was genuinely ABSENT, it was not HEAD-tracked, and its
