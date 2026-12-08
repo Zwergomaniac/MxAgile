@@ -137,8 +137,8 @@ SDK JavaScript worker uses the same executable and must still fail the native-mo
 Reader failures are retained in the existing native RPC object and propagated to later
 requests and the serving loop, so the existing stderr/exit boundary reports the original
 error rather than replacing it with a generic disconnect. EOF and host disconnection
-remain fail-closed; no tool is dispatched after reader failure. This preserves diagnostics
-without new logging stores, retries or authority. An actual EOF still does not identify
+remain fail-closed at failed requests and serving-loop termination. This preserves
+diagnostics without new logging stores, retries or authority. An actual EOF still does not identify
 why the host closed its stream, and this handling is not a registration or approval grant.
 Execution role comes only from the exact active incoming toolcall joined to live native
 `session.getMessages` owner data. A joined Root session ID alone cannot exclude a Child.
