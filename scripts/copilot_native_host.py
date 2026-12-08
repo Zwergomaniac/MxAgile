@@ -337,6 +337,7 @@ class NativeRpc:
         self.lock = threading.Lock()
         self.serial = 0
         self.closed = threading.Event()
+        self.failure = None
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
@@ -349,7 +350,7 @@ class NativeRpc:
 
     def request(self, method, params):
         if self.closed.is_set():
-            raise ConnectionError('NATIVE_HOST_DISCONNECTED')
+            raise self.failure or ConnectionError('NATIVE_HOST_DISCONNECTED')
         self.serial += 1
         request_id = self.serial
         response = queue.Queue()
@@ -394,6 +395,7 @@ class NativeRpc:
                 elif message.get('id') in self.pending:
                     self.pending[message['id']].put(message)
         except Exception as exc:
+            self.failure = exc
             self.closed.set()
             for pending in list(self.pending.values()):
                 pending.put(exc)
@@ -425,7 +427,7 @@ class NativeRpc:
             self.request('session.tools.handlePendingToolCall',
                          {'sessionId': session_id, 'requestId': call['requestId'],
                           'result': json.dumps(result, ensure_ascii=True, allow_nan=False)})
-        raise ConnectionError('NATIVE_HOST_DISCONNECTED')
+        raise self.failure or ConnectionError('NATIVE_HOST_DISCONNECTED')
 
 
 def main(*, evidence=None):

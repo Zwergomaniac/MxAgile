@@ -338,5 +338,59 @@ class CopilotNativeHostTests(unittest.TestCase):
         self.assertIn('NATIVE_PIPE_PRODUCER_UNVERIFIED', result.stderr)
 
 
+class CopilotNativeRpcFailureTests(unittest.TestCase):
+    """Synthetic transport failures; no native producer or commit authority acceptance."""
+
+    def failed_rpc(self, wire):
+        import io
+        import copilot_native_host as host
+        boundary = mock.Mock(runtime_id='SYNTHETIC-rpc-runtime')
+        boundary.read_stream = io.BytesIO(wire)
+        boundary.write_stream = io.BytesIO()
+        rpc = host.NativeRpc(boundary)
+        rpc.reader.join(timeout=2)
+        self.assertFalse(rpc.reader.is_alive())
+        self.assertTrue(rpc.closed.is_set())
+        return host, boundary, rpc
+
+    def test_reader_failure_is_not_replaced_in_late_request_or_serve(self):
+        cases = [(b'Content-Length: 0\r\n\r\n', ValueError, 'NATIVE_RPC_FRAME_INVALID'),
+                 (b'Content-Length: 1\r\n\r\n{', ValueError, 'Expecting property name'),
+                 (b'Other: 1\r\n\r\n', KeyError, 'content-length')]
+        for wire, error, reason in cases:
+            with self.subTest(reason=reason):
+                host, boundary, rpc = self.failed_rpc(wire)
+                with self.assertRaisesRegex(error, reason):
+                    rpc.request('connect', {})
+                with mock.patch.object(rpc, 'request', side_effect=[{'protocolVersion': 3}, {}]), \
+                        mock.patch.object(host.NativeHost, 'handle') as handle:
+                    with self.assertRaisesRegex(error, reason):
+                        rpc.serve(ROOT, 'SESSION-synthetic')
+                    handle.assert_not_called()
+                self.assertEqual(boundary.write_stream.getvalue(), b'')
+
+    def test_existing_stderr_reports_reader_failure_and_closes_boundary(self):
+        import io
+        host, boundary, rpc = self.failed_rpc(b'Content-Length: 0\r\n\r\n')
+        stderr = io.StringIO()
+        with mock.patch.object(host, 'NativePipe', return_value=boundary), \
+                mock.patch.object(host, 'NativeRpc', return_value=rpc), \
+                mock.patch.object(rpc, 'request', side_effect=[{'protocolVersion': 3}, {}]), \
+                mock.patch.dict('os.environ', {'SESSION_ID': 'SESSION-synthetic'}), \
+                mock.patch.object(sys, 'argv', ['host', '--project-root', str(ROOT)]), \
+                mock.patch.object(sys, 'stderr', stderr):
+            self.assertEqual(host.main(), 2)
+        self.assertIn('NATIVE_RPC_FRAME_INVALID', stderr.getvalue())
+        boundary.close.assert_called_once()
+
+    def test_eof_remains_fail_closed_without_dispatch(self):
+        host, boundary, rpc = self.failed_rpc(b'')
+        with mock.patch.object(rpc, 'request', side_effect=[{'protocolVersion': 3}, {}]), \
+                mock.patch.object(host.NativeHost, 'handle') as handle:
+            with self.assertRaisesRegex(EOFError, 'NATIVE_HOST_DISCONNECTED'):
+                rpc.serve(ROOT, 'SESSION-synthetic')
+            handle.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
