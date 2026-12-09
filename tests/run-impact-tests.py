@@ -14,6 +14,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = (
+    (("scripts/execution_identity.py",), 2, ("test-core-installer.ps1", "test-framework-update-recovery.ps1")),
+    (("planning/app-extension-authority-retire-protection-follow-up.md",
+      "planning/read-only-model-inspection-follow-up.md",
+      "planning/roadmap-horizon-milestone-epic-follow-up.md"), 1, ("test-documentation-consistency.ps1",)),
     (('scripts/copilot_native_host.py', 'scripts/copilot-native-extension.mjs'), 2,
      ('test-execution-identity.ps1', 'test-commit-transaction.ps1', 'test_bounded_authorization.py', 'test-core-installer.ps1', 'test-framework-update-recovery.ps1')),
     (('scripts/runtime_transition_recovery.py', 'scripts/local_runtime_exclusions.py', 'experiments/control-plane/head_transition.py', 'experiments/control-plane/guard.py', 'experiments/control-plane/enforcement.py', 'scripts/bounded_authorization.py', 'tests/test_runtime_transition_recovery.py', 'tests/test-runtime-transition-recovery.ps1'), 2, ('test_runtime_transition_recovery.py', 'test-commit-transaction.ps1', 'test_bounded_authorization.py', 'test-core-installer.ps1', 'test-framework-update-recovery.ps1')),

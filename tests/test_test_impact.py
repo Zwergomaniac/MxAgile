@@ -162,6 +162,23 @@ class ImpactTests(unittest.TestCase):
                                  'test_invalid_reference_repair.py', 'test-core-installer.ps1'):
                     self.assertIn(consumer, plan['suites'])
 
+    def test_execution_identity_selects_framework_update_recovery(self):
+        plan = impact.select(['scripts/execution_identity.py'])
+        self.assertEqual(plan['unmapped'], [])
+        self.assertIn('test-framework-update-recovery.ps1', plan['suites'])
+
+    def test_backlog_intakes_select_only_documentation_consistency(self):
+        for path in (
+            'planning/app-extension-authority-retire-protection-follow-up.md',
+            'planning/read-only-model-inspection-follow-up.md',
+            'planning/roadmap-horizon-milestone-epic-follow-up.md',
+        ):
+            with self.subTest(path=path):
+                plan = impact.select([path])
+                self.assertEqual(plan['unmapped'], [])
+                self.assertEqual(plan['suites'], ['test-documentation-consistency.ps1'])
+                self.assertEqual(plan['tier'], 1)
+
     def test_unmapped_path_blocks_fast_gate_without_starting_release(self):
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('run-impact-tests.py')),
                                  '--paths', '__unmapped_reality_regression__', '--tier', 'fast'],
