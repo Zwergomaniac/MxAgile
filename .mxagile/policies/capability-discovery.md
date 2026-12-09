@@ -11,7 +11,8 @@ In an installed project the resolver is `.mxagile/tools/Get-MxAgileCapabilities.
 re-distributed on every install/update; in the framework repository itself: `scripts/`).
 
 **Lazy use only.** Never run it at startup or per turn. Query only the capability that is relevant to the
-current task (`-Capability <id>`), not the whole registry:
+current task (`-Capability <id>`), not the whole registry. A single query resolves only that capability
+and its registered transitive prerequisites; explicit full inventory and separately requested optional outputs remain unchanged:
 
 ```powershell
 pwsh .mxagile/tools/Get-MxAgileCapabilities.ps1 -Capability <id> -Format json

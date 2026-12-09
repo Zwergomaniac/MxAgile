@@ -275,6 +275,127 @@ try {
     Remove-TempProjectRoot -Path $tmpL
 }
 
+# A single query must not evaluate an unrelated delegation policy.
+$tmpScopedPolicy = New-TempProjectRoot -ConfigOverrides @{ 'context_lifecycle.enabled' = 'true' }
+try {
+    Add-Content -LiteralPath (Join-Path $tmpScopedPolicy '.mxagile/config.yaml') -Value @(
+        'agent_delegation:', '  enabled: false', '  model_escalation: invalid_fixture_value'
+    )
+    try {
+        $scoped = & $Resolver -Format json -ProjectRoot $tmpScopedPolicy -Capability 'context_lifecycle' | ConvertFrom-Json
+        Assert-True 'L1. Unrelated invalid policy does not block a single query' `
+            ($scoped.capabilities.Count -eq 1 -and $scoped.capabilities[0].state.active) 'Independent capability did not resolve'
+    } catch {
+        Assert-True 'L1. Unrelated invalid policy does not block a single query' $false $_.Exception.Message
+    }
+    foreach ($requested in @('subagent_spawn', '')) {
+        $policyError = $false
+        try { $null = & $Resolver -Format json -ProjectRoot $tmpScopedPolicy -Capability $requested }
+        catch { $policyError = $_.Exception.Message -match 'Invalid agent_delegation.model_escalation' }
+        Assert-True "L2. Invalid requested/full-inventory policy still errors [$requested]" $policyError 'Expected original policy error'
+    }
+} finally {
+    Remove-TempProjectRoot -Path $tmpScopedPolicy
+}
+
+# Registered transitive prerequisites retain their existing enablement semantics.
+foreach ($enabled in @('false', 'true')) {
+    $tmpRequires = New-TempProjectRoot -ConfigOverrides @{
+        'context_lifecycle.enabled' = $enabled
+        'context_lifecycle.checkpoint_resume' = 'true'
+        'context_lifecycle.manual_rollover' = 'true'
+    }
+    try {
+        $scoped = & $Resolver -Format json -ProjectRoot $tmpRequires -Capability 'MANUAL_ROLLOVER' | ConvertFrom-Json
+        $inventory = & $Resolver -Format json -ProjectRoot $tmpRequires | ConvertFrom-Json
+        $fullTarget = $inventory.capabilities | Where-Object { $_.id -eq 'manual_rollover' }
+        Assert-True "L3. Case-insensitive query retains one canonical output [$enabled]" `
+            ($scoped.capabilities.Count -eq 1 -and $scoped.capabilities[0].id -ceq 'manual_rollover') 'Incorrect requested output'
+        Assert-True "L3. Transitive prerequisite state matches inventory [$enabled]" `
+            (($scoped.capabilities[0].state | ConvertTo-Json -Compress) -ceq ($fullTarget.state | ConvertTo-Json -Compress)) 'Prerequisite state changed'
+        Assert-True "L3. Disabled transitive prerequisite cannot activate target [$enabled]" `
+            ($scoped.capabilities[0].state.active -eq ($enabled -eq 'true')) 'Transitive prerequisite was skipped'
+    } finally {
+        Remove-TempProjectRoot -Path $tmpRequires
+    }
+}
+
+$tmpProbe = New-TempProjectRoot
+try {
+    Invoke-WithOptionalToolsHidden {
+        $probeLog = Join-Path $tmpProbe 'unrelated-probe.txt'
+        function rtk { Add-Content -LiteralPath $probeLog -Value 'version'; 'rtk 999.0.0' }
+        try {
+            $scoped = & $Resolver -Format json -ProjectRoot $tmpProbe -Capability 'context_lifecycle' `
+                -ResolveOperatingMode -CheckUpgrades -UpdateDiscoveryState | ConvertFrom-Json
+            Assert-True 'L4. Single query does not execute unrelated dependency probe' (-not (Test-Path $probeLog)) 'Unrelated RTK probe ran'
+            Assert-True 'L4. Combined optional outputs remain present' `
+                ($scoped.capabilities.Count -eq 1 -and $scoped.operating_mode.mode -eq 'CLOSED-AUTONOM' -and
+                 $null -ne $scoped.upgrade_awareness -and (Test-Path (Join-Path $tmpProbe '.concord/capability-discovery.yaml'))) 'Optional output/state contract changed'
+            $inventory = & $Resolver -Format json -ProjectRoot $tmpProbe | ConvertFrom-Json
+            $registryCount = @(Select-String -LiteralPath (Join-Path $tmpProbe '.mxagile/capabilities.yaml') -Pattern '^  - id:').Count
+            Assert-True 'L4. Explicit inventory still resolves all entries and dependency probe' `
+                ($inventory.capabilities.Count -eq $registryCount -and (Test-Path $probeLog)) 'Full inventory was narrowed'
+            Remove-Item -LiteralPath $probeLog -Force
+            $unknownError = $false
+            try { $null = & $Resolver -Format json -ProjectRoot $tmpProbe -Capability 'nonexistent_capability_xyz' }
+            catch { $unknownError = $_.Exception.Message -match 'Unknown capability:.*Known IDs:.*context_lifecycle' }
+            Assert-True 'L4. Unknown ID errors before unrelated discovery with known IDs retained' `
+                ($unknownError -and -not (Test-Path $probeLog)) 'Unknown query performed unrelated discovery or lost error details'
+        } finally {
+            Remove-Item Function:rtk -Force
+        }
+    }
+} finally {
+    Remove-TempProjectRoot -Path $tmpProbe
+}
+
+# Requested Context Mode still uses real cache-only health without execution evidence.
+$tmpEmptyCache = New-TempProjectRoot -ConfigOverrides @{ 'context_optimization.context_mode.enabled' = 'true' }
+$emptyCachePreviousHarness = $env:MXAGILE_HARNESS
+try {
+    $env:MXAGILE_HARNESS = 'claude_code'
+    $fixtureHome = Join-Path $tmpEmptyCache 'isolated-home'
+    $plugin = Join-Path $tmpEmptyCache 'plugin'
+    $pluginRegistry = Join-Path $fixtureHome '.claude/plugins'
+    New-Item -ItemType Directory -Path $plugin,$pluginRegistry -Force | Out-Null
+    @{ name = 'context-mode'; version = '1.0.169' } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $plugin 'package.json') -Encoding UTF8
+    @{ enabledPlugins = @{ 'context-mode@context-mode' = $true } } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $fixtureHome '.claude/settings.json') -Encoding UTF8
+    @{ plugins = @{ 'context-mode@context-mode' = @(@{ scope = 'user'; installPath = $plugin; version = '1.0.169' }) } } |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pluginRegistry 'installed_plugins.json') -Encoding UTF8
+    $beforeFiles = @(Get-ChildItem -LiteralPath $tmpEmptyCache -Recurse -File | ForEach-Object {
+        "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)"
+    } | Sort-Object)
+    $scoped = & $Resolver -Format json -ProjectRoot $tmpEmptyCache -Capability 'context_mode_integration' `
+        -Harness claude_code -HomeDir $fixtureHome | ConvertFrom-Json
+    $capability = $scoped.capabilities[0]
+    $health = $capability.integration.dependency_health
+    Assert-True 'L5. Requested health is produced by canonical cache-only assessment' `
+        ($scoped.capabilities.Count -eq 1 -and $health.PSObject.Properties['check_execution'] -and
+         $health.check_execution -eq 'EXECUTED' -and $health.installed_version -eq '1.0.169') 'Canonical producer was unavailable or bypassed'
+    Assert-True 'L5. Empty cache is UNKNOWN, not up-to-date or a performed update check' `
+        ($null -eq $health.latest_known_version -and $null -eq $health.update_available -and
+         $health.update_check_status -eq 'UNKNOWN' -and $health.update_check_source -eq 'NONE' -and
+         $health.update_check_decision -eq 'DUE' -and $health.summary -match 'update=UNKNOWN') 'Unknown release metadata was promoted'
+    Assert-True 'L5. Missing health/execution proof cannot activate or authorize requested route' `
+        (-not $capability.state.active -and -not $capability.integration.usable -and
+         -not $health.route_allowed -and $null -eq $health.executable) 'Unobserved route was authorized'
+    $deferredCheck = @($health.next_actions | Where-Object { $_.action -eq 'CHECK_RELEASE_METADATA' })
+    Assert-True 'L5. Required metadata check remains deferred until recovery/freshness' `
+        ($deferredCheck.Count -eq 1 -and $deferredCheck[0].after -eq 'RECOVERY_AND_FRESHNESS' -and $deferredCheck[0].required) 'Deferred check contract was lost'
+    $afterFiles = @(Get-ChildItem -LiteralPath $tmpEmptyCache -Recurse -File | ForEach-Object {
+        "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)"
+    } | Sort-Object)
+    Assert-True 'L5. Cache-only request leaves fixture bytes unchanged and cache absent' `
+        (($beforeFiles -join "`n") -ceq ($afterFiles -join "`n") -and
+         -not (Test-Path (Join-Path $tmpEmptyCache '.mxagile/state/runs/dependency-update-cache.json'))) 'Read-only assessment wrote state'
+} finally {
+    $env:MXAGILE_HARNESS = $emptyCachePreviousHarness
+    Remove-TempProjectRoot -Path $tmpEmptyCache
+}
+
 # M. Unknown capability id exits with error
 $tmpM = New-TempProjectRoot
 try {

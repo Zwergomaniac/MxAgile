@@ -2020,10 +2020,30 @@ function Resolve-OperatingModeAuthority {
 }
 
 # ---------------------------------------------------------------------------
-# Resolve all capabilities
+# Resolve requested capabilities and their registered prerequisites
 # ---------------------------------------------------------------------------
+$capabilitiesToResolve = $allCapabilities
+if ($Capability) {
+    if (@($allCapabilities | Where-Object { $_.id -eq $Capability }).Count -eq 0) {
+        Write-Error "Unknown capability: '$Capability'. Known IDs: $(($allCapabilities | ForEach-Object { $_.id }) -join ', ')"
+        exit 1
+    }
+    $requiredIds = @($Capability)
+    do {
+        $previousCount = $requiredIds.Count
+        foreach ($cap in $allCapabilities) {
+            if ($cap.id -in $requiredIds) {
+                foreach ($requiredId in $cap.requires) {
+                    if ($requiredId -notin $requiredIds) { $requiredIds += $requiredId }
+                }
+            }
+        }
+    } while ($requiredIds.Count -ne $previousCount)
+    # Retain registry order and existing requirement-resolution semantics.
+    $capabilitiesToResolve = @($allCapabilities | Where-Object { $_.id -in $requiredIds })
+}
 $allResolved = [ordered]@{}
-foreach ($cap in $allCapabilities) {
+foreach ($cap in $capabilitiesToResolve) {
     $r = Resolve-Capability -Cap $cap -AllResolved $allResolved
     $allResolved[$cap.id] = $r
 }
@@ -2031,10 +2051,6 @@ $operatingModeResult = if ($ResolveOperatingMode) { Resolve-OperatingModeAuthori
 
 # Filter if single capability requested
 if ($Capability) {
-    if (-not $allResolved.Contains($Capability)) {
-        Write-Error "Unknown capability: '$Capability'. Known IDs: $($allResolved.Keys -join ', ')"
-        exit 1
-    }
     $targetResolved = @{ $Capability = $allResolved[$Capability] }
 } else {
     $targetResolved = $allResolved
