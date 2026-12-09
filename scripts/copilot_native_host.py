@@ -401,9 +401,21 @@ class NativeRpc:
                         raise EOFError('NATIVE_HOST_DISCONNECTED')
                     key, value = line.decode('ascii').strip().split(':', 1)
                     headers[key.lower()] = value.strip()
-                length = int(headers['content-length'])
-                if not 0 < length <= 16_000_000:
-                    raise ValueError('NATIVE_RPC_FRAME_INVALID')
+                try:
+                    length = int(headers['content-length'])
+                except ValueError as exc:
+                    raise ValueError(f"NATIVE_RPC_FRAME_INVALID length={headers['content-length']!r}") from exc
+                if length <= 0:
+                    raise ValueError(f'NATIVE_RPC_FRAME_INVALID length={length}')
+                if length > 16_000_000:
+                    remaining = length
+                    while remaining:
+                        chunk = stream.read(min(remaining, 65_536))
+                        if not chunk:
+                            raise EOFError('NATIVE_HOST_DISCONNECTED')
+                        remaining -= len(chunk)
+                    print(f'NATIVE_RPC_FRAME_SKIPPED length={length}', file=sys.stderr, flush=True)
+                    continue
                 body = bytearray()
                 while len(body) < length:
                     chunk = stream.read(length - len(body))

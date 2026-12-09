@@ -407,8 +407,39 @@ class CopilotNativeRpcFailureTests(unittest.TestCase):
         self.assertTrue(rpc.closed.is_set())
         return host, boundary, rpc
 
+    def test_oversized_frame_is_drained_in_chunks_and_pending_response_resolves(self):
+        import io
+        import json
+        import copilot_native_host as host
+        length = 16_000_001
+        result = {'protocolVersion': 3}
+        response = json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': result}).encode('utf-8')
+        wire = io.BytesIO(f'Content-Length: {length}\r\n\r\n'.encode('ascii') + b'x' * length
+                          + f'Content-Length: {len(response)}\r\n\r\n'.encode('ascii') + response)
+        stream = mock.Mock(wraps=wire)
+        stream.read.side_effect = lambda size: wire.read(min(size, 8192))
+        boundary = mock.Mock(runtime_id='SYNTHETIC-rpc-runtime', read_stream=stream)
+        stderr = io.StringIO()
+        with mock.patch.object(host.threading.Thread, 'start'):
+            rpc = host.NativeRpc(boundary)
+        with mock.patch.object(rpc, '_write', side_effect=lambda message: rpc._read()), \
+                mock.patch.object(sys, 'stderr', stderr):
+            self.assertEqual(rpc.request('connect', {}, timeout=1), result)
+        self.assertTrue(all(0 < call.args[0] <= 65_536 for call in stream.read.call_args_list))
+        self.assertEqual(stderr.getvalue(), f'NATIVE_RPC_FRAME_SKIPPED length={length}\n')
+        self.assertIsInstance(rpc.failure, EOFError)
+        self.assertEqual(rpc.pending, {})
+
+    def test_truncated_oversized_frame_remains_fail_closed(self):
+        host, boundary, rpc = self.failed_rpc(b'Content-Length: 16000001\r\n\r\npartial')
+        with self.assertRaisesRegex(EOFError, 'NATIVE_HOST_DISCONNECTED'):
+            rpc.request('connect', {})
+        self.assertEqual(boundary.write_stream.getvalue(), b'')
+
     def test_reader_failure_is_not_replaced_in_late_request_or_serve(self):
-        cases = [(b'Content-Length: 0\r\n\r\n', ValueError, 'NATIVE_RPC_FRAME_INVALID'),
+        cases = [(b'Content-Length: 0\r\n\r\n', ValueError, 'NATIVE_RPC_FRAME_INVALID length=0'),
+                 (b'Content-Length: -1\r\n\r\n', ValueError, 'NATIVE_RPC_FRAME_INVALID length=-1'),
+                 (b'Content-Length: abc\r\n\r\n', ValueError, "NATIVE_RPC_FRAME_INVALID length='abc'"),
                  (b'Content-Length: 1\r\n\r\n{', ValueError, 'Expecting property name'),
                  (b'Other: 1\r\n\r\n', KeyError, 'content-length')]
         for wire, error, reason in cases:
