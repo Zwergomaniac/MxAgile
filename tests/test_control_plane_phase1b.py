@@ -119,6 +119,31 @@ class BlockedRealityTests(unittest.TestCase):
         with mock.patch.object(enforcement.guard, 'load_project_facts', return_value=self.facts), mock.patch.object(enforcement, '_persist_event'):
             return enforcement.decide(self.root, {'tool_name': tool, 'tool_input': values})
 
+    def test_recorded_epoch_precheck_does_not_treat_read_arguments_as_write_targets(self):
+        command = r"""$r='D:\MTC\Mendix\Projekte\CapTrack\CapTrack-rebaseline-20261203'; Get-Content -LiteralPath "$r\.concord\context-epoch.yaml" -TotalCount 32; Get-Content -LiteralPath "$r\.git\info\exclude"; $c=Get-Content -LiteralPath "$r\.mxagile\state\core-provenance.json" -Raw | ConvertFrom-Json; 'RECOVERY_WRITER_INTEGRITY'; foreach($n in @('Write-MxAgileEpochCheckpoint.ps1','MxAgileAtomicReplace.ps1','local_runtime_exclusions.py','project_compatibility.py')){ [PSCustomObject]@{tool=$n;matches=((Get-FileHash -LiteralPath "$r\.mxagile\tools\$n" -Algorithm SHA256).Hash.ToLowerInvariant() -eq $c.recovery_tools.$n)}}; git -C $r rev-parse --show-toplevel HEAD; Get-FileHash -LiteralPath "$r\.git\index","$r\CapTrack-Personalsteuerung.mpr" -Algorithm SHA256 | Select-Object Path,Hash"""
+        result = self.decide('Bash', {
+            'command': command,
+            'description': 'Fresh epoch ownership/exclusions/writer integrity/root HEAD index MPR before bounded resync',
+            'initial_wait': 120,
+        })
+        self.assertNotIn('CANONICAL_WRITE_NOT_PROJECTABLE', result['reason'])
+        self.assertEqual(result['operation_class'], enforcement.IMPLEMENTATION_WRITE)
+        self.assertEqual(result['decision'], 'deny')
+
+    def test_epoch_mutations_and_opaque_segments_still_have_canonical_write_targets(self):
+        commands = (
+            'Get-Content .concord/context-epoch.yaml; Set-Content -LiteralPath .concord/context-epoch.yaml -Value invalid',
+            'Get-Content .concord/context-epoch.yaml | Out-File .concord/context-epoch.yaml',
+            'Get-Content .concord/context-epoch.yaml > .concord/context-epoch.yaml',
+            'Get-Content .concord/context-epoch.yaml; unknown-interpreter .concord/context-epoch.yaml',
+            'echo "$(unknown-interpreter)" .concord/context-epoch.yaml',
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                result = self.decide('Bash', {'command': command})
+                self.assertEqual(result['decision'], 'deny')
+                self.assertIn('CANONICAL_WRITE_NOT_PROJECTABLE', result['reason'])
+
     def test_all_normal_consumer_writes_are_blocked(self):
         for path in ('requirements/REQ-001.yml', 'planning/decisions/DEC-001.yml', 'planning/mission/mission-state.yaml', 'planning/lifecycle/process-state.yaml', 'planning/tasks/TASK-001.yml', '.mxagile/migration/state.yaml', '.mxagile/state/core-provenance.json', 'planning/evidence/proof.json', 'javascriptsource/example.js'):
             with self.subTest(path=path):

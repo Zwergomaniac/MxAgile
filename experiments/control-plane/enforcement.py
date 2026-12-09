@@ -1204,15 +1204,26 @@ def _unprojected_canonical_shell_target(root: Path, payload: dict[str, Any]) -> 
     tokens = _shell_tokens(command)
     if tokens and _strip(tokens[0]).replace('\\', '/').rsplit('/', 1)[-1].removesuffix('.exe') == 'git':
         return None
+    segments, current = [], []
     for token in tokens:
-        value = _strip(token).split('=', 1)[-1]
-        try:
-            target = Path(value) if Path(value).is_absolute() else root / value
-            relative = target.resolve().relative_to(root).as_posix()
-        except (OSError, ValueError):
+        if token and all(char in ';&|\n' for char in token):
+            segments.append(current)
+            current = []
+        else:
+            current.append(token)
+    segments.append(current)
+    for segment in segments:
+        if classify_shell(root, ' '.join(segment)) == READ:
             continue
-        if is_canonical_write_target(relative):
-            return relative
+        for token in segment:
+            value = _strip(token).split('=', 1)[-1]
+            try:
+                target = Path(value) if Path(value).is_absolute() else root / value
+                relative = target.resolve().relative_to(root).as_posix()
+            except (OSError, ValueError):
+                continue
+            if is_canonical_write_target(relative):
+                return relative
     return None
 
 
