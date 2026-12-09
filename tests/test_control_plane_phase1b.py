@@ -506,6 +506,51 @@ class RecoveryScopeTests(Phase1BFixture):
         path.write_bytes(path.read_bytes() + b'\n# later source\n')
         self.assertEqual(self.hook('Bash', {'command': command(request)})['decision'], 'deny')
 
+    def test_native_launcher_inventory_allows_context_resync_and_rejects_drift(self):
+        tools, compatibility = self.recovery_tools()
+        launcher = tools / 'copilot-native-extension.mjs'
+        shutil.copyfile(GUARD_DIR.parents[1] / 'scripts' / launcher.name, launcher)
+        core_path = self.root / '.mxagile/state/core-provenance.json'
+        core = json.loads(core_path.read_bytes())
+        core['recovery_tools'][launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        core_path.write_text(json.dumps(core))
+        compatibility.reconcile_contract(self.root, apply_safe=True)
+        epoch = enforcement.guard.load_project_facts(self.root).context_epoch
+        epoch['repository']['commit'] = '1' * 40
+        self.write_yaml('.concord/context-epoch.yaml', epoch)
+        command = f'pwsh -NoProfile -File "{tools / "Write-MxAgileEpochCheckpoint.ps1"}" -ProjectRoot "{self.root}" -PreserveEvidence'
+        allowed = self.hook('Bash', {'command': command})
+        self.assertEqual(allowed['decision'], 'allow', allowed)
+        self.assertEqual(allowed['controlled_recovery'], 'context_resync')
+        original = launcher.read_bytes()
+        launcher.write_bytes(original + b'\n// changed launcher\n')
+        self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'deny')
+        launcher.write_bytes(original)
+        is_symlink = Path.is_symlink
+        with mock.patch.object(Path, 'is_symlink', lambda path: path == launcher or is_symlink(path)):
+            self.assertIsNone(enforcement._controlled_recovery(
+                enforcement.guard.load_project_facts(self.root),
+                {'tool_name': 'Bash', 'tool_input': {'command': command}}))
+        launcher.unlink()
+        self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'deny')
+
+    def test_native_launcher_inventory_allows_controlled_update_and_rejects_drift(self):
+        tools, _ = self.recovery_tools()
+        launcher = tools / 'copilot-native-extension.mjs'
+        shutil.copyfile(GUARD_DIR.parents[1] / 'scripts' / launcher.name, launcher)
+        core_path = self.root / '.mxagile/state/core-provenance.json'
+        core = json.loads(core_path.read_bytes())
+        core['recovery_tools'][launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        core_path.write_text(json.dumps(core))
+        command = f'python -B "{tools / "dependency_health.py"}" --project-root "{self.root}" --check-updates'
+        allowed = self.hook('Bash', {'command': command})
+        self.assertEqual(allowed['decision'], 'allow', allowed)
+        self.assertEqual(allowed['controlled_recovery'], 'dependency_health')
+        launcher.write_bytes(launcher.read_bytes() + b'\n// changed launcher\n')
+        self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'deny')
+        launcher.unlink()
+        self.assertEqual(self.hook('Bash', {'command': command})['decision'], 'deny')
+
     def test_epoch_recovery_requires_completed_migration_and_preserves_scope(self):
         tools, compatibility = self.recovery_tools()
         command = f'pwsh -NoProfile -File "{tools / "Write-MxAgileEpochCheckpoint.ps1"}" -ProjectRoot "{self.root}" -PreserveEvidence'

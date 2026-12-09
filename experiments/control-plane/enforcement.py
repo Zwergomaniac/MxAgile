@@ -985,6 +985,9 @@ def _controlled_update(facts, payload):
     helper = safe_path(facts.root, '.mxagile/tools/MxAgileAtomicReplace.ps1')
     if helper.is_file():
         actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
+    launcher = safe_path(facts.root, '.mxagile/tools/copilot-native-extension.mjs')
+    if launcher.is_file():
+        actual[launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
     if actual != expected:
         return None
     if Path(args[0]).name == 'dependency_health.py':
@@ -1177,6 +1180,11 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
         return None
     if helper.is_file():
         actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
+    launcher = tools / 'copilot-native-extension.mjs'
+    if launcher.is_symlink():
+        return None
+    if launcher.is_file():
+        actual[launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
     if actual != expected:
         return None
     from project_compatibility import contract_snapshot, resync_preflight
