@@ -158,6 +158,40 @@ class CommitTransactionTests(GuardFixture):
         self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
         self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
 
+    def test_native_human_scope_confirmation_uses_existing_commit_transaction(self):
+        import copilot_native_host as native
+        from datetime import datetime, timezone
+        plan = self.prepare()
+        rpc = mock.Mock(runtime_id='SYNTHETIC-native-runtime')
+        host = native.NativeHost(self.root, 'SESSION-main', rpc)
+        calls = []
+        def request(method, params, **kwargs):
+            if method == 'session.ui.elicitation':
+                calls.append(params)
+                displayed = json.loads(params['message'].split('\n', 1)[1].split('\nProposal SHA256:')[0])
+                self.assertEqual(displayed, plan['proposal'])
+                return {'action': 'accept', 'content': {'confirmed': True}}
+            return {'events': [
+                {'type': 'session.start', 'data': {'sessionId': 'SESSION-main',
+                    'context': {'cwd': str(self.root), 'gitRoot': str(self.root)}}},
+                {'type': 'tool.execution_start', 'timestamp': datetime.now(timezone.utc).isoformat(),
+                 'data': {key: call[key] for key in ('toolCallId', 'toolName', 'arguments')}}]}
+        rpc.request.side_effect = request
+        for action in ('authorize', 'preflight', 'execute'):
+            call = {'requestId': 'REQUEST-' + action, 'toolCallId': 'CALL-' + action,
+                    'toolName': native.TOOL, 'arguments': {'action': action,
+                        'proposal_id': plan['proposal']['proposal_id'], 'run_id': RUN}}
+            result = host.handle(call)
+            self.assertEqual(result['decision'], 'allow', result)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result['result']['state'], 'COMPLETED')
+        self.assertEqual(_git(self.root, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), 'payload.txt')
+        self.assertEqual((self.root / 'user.txt').read_text(), 'unrelated user change\n')
+        self.assertEqual((self.root / 'unrelated.txt').read_text(), 'untracked user input\n')
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+        self.assertEqual(auth.load(self.root, plan['proposal']['proposal_id'])['state'], 'CONSUMED')
+        self.assert_next_write()
+
     def test_native_preflight_keeps_approved_preimage_and_index_checks(self):
         from copilot_native_host import commit_preflight
         plan = self.prepare()

@@ -287,7 +287,7 @@ class CopilotNativeHostTests(unittest.TestCase):
             result = self.host.handle(self.call)
         self.assertEqual(result['state'], 'PROPOSED')
         self.assertEqual(prepare.call_args.args, (self.root, ['payload.txt'], 'fixture', 'RUN-native-fixture'))
-        self.assertIsNone(self.host.scoped_approver())
+        self.assertIsNotNone(self.host.scoped_approver())
 
     def test_issuer_must_return_typed_approval_for_this_current_native_actor(self):
         import bounded_authorization as authorization
@@ -299,6 +299,60 @@ class CopilotNativeHostTests(unittest.TestCase):
             execution_identity=dataclasses.replace(actor, runtime_id='FOREIGN'))
         with self.assertRaisesRegex(ValueError, 'MAIN_COMMIT_AUTHORITY_NOT_ATTESTED'):
             self.host.scoped_approver()({}, actor)
+
+    def test_default_native_approval_requires_real_ui_acceptance_of_exact_proposal(self):
+        import bounded_authorization as authorization
+        actor = self.identity()
+        proposal = {'proposal_id': 'BOP-native', 'operation_type': 'MAIN_COMMIT',
+                    'allowed_paths': ['payload.txt'], 'expected_path_hashes': {'payload.txt': 'HASH'},
+                    'worktree': str(self.root), 'branch': 'main', 'HEAD': 'HEAD',
+                    'run_id': 'RUN-native-fixture', 'commit_message': 'fixture'}
+        self.rpc.request.side_effect = None
+        self.rpc.request.return_value = {'action': 'accept', 'content': {'confirmed': True}}
+        approval = self.host.confirm_main_commit(proposal, actor)
+        self.assertIs(type(approval), authorization.MainCommitApproval)
+        self.assertEqual(approval.proposal_hash, authorization.digest(proposal))
+        self.assertEqual(approval.execution_identity, actor)
+        args, kwargs = self.rpc.request.call_args
+        self.assertEqual(args[0], 'session.ui.elicitation')
+        self.assertEqual(args[1]['sessionId'], 'SESSION-native')
+        self.assertIn('payload.txt', args[1]['message'])
+        self.assertIn('HASH', args[1]['message'])
+        self.assertIn('No push', args[1]['message'])
+        self.assertFalse(args[1]['requestedSchema']['properties']['confirmed']['default'])
+        self.assertIsNone(kwargs['timeout'])
+        for response in ({'action': 'decline'}, {'action': 'cancel'}, {},
+                         {'action': 'accept', 'content': {'confirmed': False}},
+                         {'action': 'accept', 'content': {'confirmed': 'true'}}):
+            self.rpc.request.return_value = response
+            with self.assertRaisesRegex(ValueError, 'MAIN_COMMIT_HUMAN_CONFIRMATION_REQUIRED'):
+                self.host.confirm_main_commit(proposal, actor)
+        self.rpc.request.side_effect = ConnectionError('disconnected')
+        with self.assertRaises(ConnectionError):
+            self.host.confirm_main_commit(proposal, actor)
+
+    def test_native_confirmation_does_not_keep_identity_after_call_completion(self):
+        actor = self.identity()
+        proposal = {'operation_type': 'MAIN_COMMIT', 'proposal_id': 'BOP-native'}
+        def request(method, params, **kwargs):
+            if method == 'session.ui.elicitation':
+                self.events.append({'type': 'tool.execution_complete', 'data': {'toolCallId': 'CALL-native'}})
+                return {'action': 'accept', 'content': {'confirmed': True}}
+            return {'events': self.events}
+        self.rpc.request.side_effect = request
+        with self.assertRaisesRegex(ValueError, 'EXECUTION_IDENTITY_NOT_ATTESTED'):
+            self.host.scoped_approver(self.call)(proposal, actor)
+
+    def test_default_native_provider_is_wired_only_to_normal_main_commit(self):
+        from execution_identity import critical_denial
+        actor = self.identity()
+        for role in ('SUBAGENT', 'UNKNOWN'):
+            with self.assertRaisesRegex(ValueError, critical_denial('COMMIT', dataclasses.replace(actor, execution_role=role))):
+                self.host.confirm_main_commit({'operation_type': 'MAIN_COMMIT'},
+                                              dataclasses.replace(actor, execution_role=role))
+        with self.assertRaisesRegex(ValueError, 'MAIN_COMMIT_AUTHORITY_NOT_ATTESTED'):
+            self.host.confirm_main_commit({'operation_type': 'MAIN_COMMIT_METADATA_REPAIR'}, actor)
+        self.assertIsNotNone(self.host.scoped_approver())
 
     def test_signed_sdk_worker_mode_is_not_native_cli_provenance(self):
         check = self.host_module._native_cli_mode

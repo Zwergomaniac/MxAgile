@@ -37,6 +37,30 @@ Epoch → canonical mxcli metadata for that SHA → semantic validation → audi
 Native identity acceptance must remain `BLOCKED_NOT_OBSERVABLE` until directly observed;
 passing synthetic tests cannot promote it to PASS.
 
+### Supported native scoped confirmation
+
+The opt-in Copilot native transport now has a default scope approval producer: an
+explicit **human terminal confirmation** through `session.ui.elicitation`. It shows the
+complete existing `MAIN_COMMIT` proposal, including resolved repository/worktree, branch,
+HEAD, run, exact paths, raw postimage hashes, index/state binding and commit message.
+The human must compare every path with the independently declared own-work scope and
+accept that exact proposal. The confirmation defaults to **No**; decline, cancel,
+unavailable UI or disconnection cannot grant authority. Model tool arguments and an
+approval-shaped JSON value are not substitutes for this native UI response. The current
+native call is re-attested after confirmation; its existing 60-second freshness limit
+still applies. A completed or stale call cannot retain approval authority.
+
+Use the installed transport's fixed entry with `mxagile_native_commit`: `prepare` with
+exact declared paths → `authorize` (one human confirmation) → `preflight` → `execute`.
+Do not stage unrelated files, widen the declared scope, or use a bare shell commit to
+work around a hook denial. The existing typed approval is bound to this MAIN actor and
+proposal hash; the existing lease revalidates HEAD, index, bytes, configuration and
+Epoch, expires and is consumed once. Foreign dirty files remain protected by the normal
+commit transaction. An explicitly supplied trusted delegation provider still takes
+precedence; this default only approves normal `MAIN_COMMIT`, not metadata repairs,
+Wave finalization or push. Autonomous delegation does not by itself manufacture native
+identity or remove the confirmation from this default route.
+
 `NATIVE_MAIN_SUBAGENT_IDENTITY_NOT_OBSERVABLE` describes unavailable identity evidence.
 `NATIVE_SUBAGENT_MODEL_UNAVAILABLE` describes a separate harness/model-routing failure
 (such as `No supported model available`), not a disproven role contract. Do not repair it by

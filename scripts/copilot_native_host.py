@@ -1,8 +1,8 @@
 """Exclusive native Copilot extension stdio -> existing Python commit boundary.
 
 No role/event input is accepted from a shell worker. The entry point authenticates
-its native pipe endpoints before reading RPC. Scope approval stays a separate,
-existing HostBoundaryEvidence callback/authorization; this transport grants none.
+its native pipe endpoints before reading RPC. Scope approval uses the existing
+HostBoundaryEvidence callback or an explicit human confirmation via native UI RPC.
 """
 from __future__ import annotations
 
@@ -110,15 +110,40 @@ class NativeHost:
             return ExecutionIdentity(request, 'MAIN', self.rpc.runtime_id, call['toolCallId'])
         return attest
 
-    def scoped_approver(self):
-        provider = self.evidence.authorize_main_commit
-        if provider is None:
-            return None
+    def confirm_main_commit(self, proposal, actor):
+        import bounded_authorization as authorization
+        denial = critical_denial('COMMIT', actor)
+        if denial:
+            raise ValueError(denial)
+        if proposal.get('operation_type') != 'MAIN_COMMIT':
+            raise ValueError('MAIN_COMMIT_AUTHORITY_NOT_ATTESTED')
+        proposal_hash = authorization.digest(proposal)
+        response = self.rpc.request('session.ui.elicitation', {
+            'sessionId': self.session_id,
+            'message': ('Authorize this exact scoped local commit? Check every allowed path against '
+                        'the declared own-work scope. Unrelated dirty files must remain excluded. '
+                        'No push. Existing staging, secrets, hooks and lifecycle gates still apply.\n'
+                        + json.dumps(proposal, indent=2, ensure_ascii=True)
+                        + '\nProposal SHA256: ' + proposal_hash),
+            'requestedSchema': {'type': 'object', 'properties': {
+                'confirmed': {'type': 'boolean', 'title': 'Authorize exact local commit scope', 'default': False}},
+                'required': ['confirmed']}}, timeout=None)
+        if (not isinstance(response, dict) or response.get('action') != 'accept'
+                or not isinstance(response.get('content'), dict)
+                or response['content'].get('confirmed') is not True):
+            raise ValueError('MAIN_COMMIT_HUMAN_CONFIRMATION_REQUIRED')
+        return authorization.MainCommitApproval(proposal['proposal_id'], proposal_hash,
+            'NATIVE_UI_EXACT_SCOPE:' + actor.request.tool_use_id, actor)
+
+    def scoped_approver(self, native_call=None):
+        provider = self.evidence.authorize_main_commit or self.confirm_main_commit
         def approve(proposal, actor):
             import bounded_authorization as authorization
             result = provider(proposal, actor)
             if type(result) is not authorization.MainCommitApproval or result.execution_identity != actor:
                 raise ValueError('MAIN_COMMIT_AUTHORITY_NOT_ATTESTED')
+            if native_call is not None and resolve_identity(actor.request, self.attestor(native_call)) != actor:
+                raise ValueError('EXECUTION_IDENTITY_NOT_ATTESTED')
             return result
         return approve
 
@@ -132,7 +157,7 @@ class NativeHost:
                 raise ValueError('NATIVE_CALL_CONTRACT_INVALID')
             payload = self.payload(call)
             evidence = replace(self.evidence, attest_execution_identity=self.attestor(call),
-                               authorize_main_commit=self.scoped_approver())
+                               authorize_main_commit=self.scoped_approver(call))
             actor = resolve_identity(identity_request(self.root, arguments['run_id'], payload),
                                      evidence.attest_execution_identity)
             denial = critical_denial('COMMIT', actor)
@@ -348,7 +373,7 @@ class NativeRpc:
             self.boundary.write_stream.write(f'Content-Length: {len(body)}\r\n\r\n'.encode('ascii') + body)
             self.boundary.write_stream.flush()
 
-    def request(self, method, params):
+    def request(self, method, params, *, timeout=20):
         if self.closed.is_set():
             raise self.failure or ConnectionError('NATIVE_HOST_DISCONNECTED')
         self.serial += 1
@@ -357,7 +382,7 @@ class NativeRpc:
         self.pending[request_id] = response
         try:
             self._write({'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': params})
-            message = response.get(timeout=20)
+            message = response.get(timeout=timeout)
             if isinstance(message, Exception):
                 raise message
             if 'error' in message:
