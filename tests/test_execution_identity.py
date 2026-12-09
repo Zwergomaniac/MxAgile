@@ -407,11 +407,29 @@ class CopilotNativeRpcFailureTests(unittest.TestCase):
         self.assertTrue(rpc.closed.is_set())
         return host, boundary, rpc
 
+    def test_long_session_response_is_delivered_to_pending_request(self):
+        import io
+        import json
+        import copilot_native_host as host
+        result = {'events': [{'type': 'assistant.message', 'data': {'content': 'x' * 30_000_000}}]}
+        response = json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': result}).encode('utf-8')
+        wire = io.BytesIO(f'Content-Length: {len(response)}\r\n\r\n'.encode('ascii') + response)
+        boundary = mock.Mock(runtime_id='SYNTHETIC-rpc-runtime', read_stream=wire)
+        stderr = io.StringIO()
+        with mock.patch.object(host.threading.Thread, 'start'):
+            rpc = host.NativeRpc(boundary)
+        with mock.patch.object(rpc, '_write', side_effect=lambda message: rpc._read()), \
+                mock.patch.object(sys, 'stderr', stderr):
+            self.assertEqual(rpc.request('session.getMessages', {'sessionId': 'SESSION-synthetic'}, timeout=1), result)
+        self.assertEqual(stderr.getvalue(), '')
+        self.assertEqual(rpc.pending, {})
+
     def test_oversized_frame_is_drained_in_chunks_and_pending_response_resolves(self):
         import io
         import json
         import copilot_native_host as host
-        length = 16_000_001
+        frame_limit = 65_536
+        length = frame_limit + 1
         result = {'protocolVersion': 3}
         response = json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': result}).encode('utf-8')
         wire = io.BytesIO(f'Content-Length: {length}\r\n\r\n'.encode('ascii') + b'x' * length
@@ -422,7 +440,8 @@ class CopilotNativeRpcFailureTests(unittest.TestCase):
         stderr = io.StringIO()
         with mock.patch.object(host.threading.Thread, 'start'):
             rpc = host.NativeRpc(boundary)
-        with mock.patch.object(rpc, '_write', side_effect=lambda message: rpc._read()), \
+        with mock.patch.object(host, 'MAX_RPC_FRAME_SIZE', frame_limit), \
+                mock.patch.object(rpc, '_write', side_effect=lambda message: rpc._read()), \
                 mock.patch.object(sys, 'stderr', stderr):
             self.assertEqual(rpc.request('connect', {}, timeout=1), result)
         self.assertTrue(all(0 < call.args[0] <= 65_536 for call in stream.read.call_args_list))
@@ -431,7 +450,10 @@ class CopilotNativeRpcFailureTests(unittest.TestCase):
         self.assertEqual(rpc.pending, {})
 
     def test_truncated_oversized_frame_remains_fail_closed(self):
-        host, boundary, rpc = self.failed_rpc(b'Content-Length: 16000001\r\n\r\npartial')
+        import copilot_native_host as host
+        with mock.patch.object(host, 'MAX_RPC_FRAME_SIZE', 65_536):
+            length = host.MAX_RPC_FRAME_SIZE + 1
+            host, boundary, rpc = self.failed_rpc(f'Content-Length: {length}\r\n\r\npartial'.encode('ascii'))
         with self.assertRaisesRegex(EOFError, 'NATIVE_HOST_DISCONNECTED'):
             rpc.request('connect', {})
         self.assertEqual(boundary.write_stream.getvalue(), b'')

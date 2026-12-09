@@ -30,6 +30,7 @@ TOOL = 'mxagile_native_commit'
 ARGUMENTS = {'action', 'proposal_id', 'run_id'}
 PREPARE_ARGUMENTS = {'action', 'paths', 'message', 'run_id'}
 MAX_CALL_AGE = 60
+MAX_RPC_FRAME_SIZE = 512_000_000
 
 
 def commit_preflight(root, proposal_id, run_id, *, evidence, payload):
@@ -407,7 +408,7 @@ class NativeRpc:
                     raise ValueError(f"NATIVE_RPC_FRAME_INVALID length={headers['content-length']!r}") from exc
                 if length <= 0:
                     raise ValueError(f'NATIVE_RPC_FRAME_INVALID length={length}')
-                if length > 16_000_000:
+                if length > MAX_RPC_FRAME_SIZE:
                     remaining = length
                     while remaining:
                         chunk = stream.read(min(remaining, 65_536))
