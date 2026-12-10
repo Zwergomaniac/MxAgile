@@ -313,6 +313,31 @@ class PageDiscoveryTests(unittest.TestCase):
 
 
 class BoardHttpTests(unittest.TestCase):
+    def test_integrated_query_routes_preserve_activity_and_preview_boundaries(self):
+        with tempfile.TemporaryDirectory(prefix='mxagile-board-route-merge-') as temporary:
+            root = Path(temporary)
+            write_board_fixture(root)
+            server = serve_project_board.ProjectBoardServer(root, ROOT / '.mxagile/board', 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(serve_project_board.ProjectBoardHandler, '_status', return_value={'ui_settings': {}}), \
+                 patch.object(serve_project_board, 'build_page_previews', return_value={'availability': 'available', 'items': []}), \
+                 patch.object(server.status_cache, 'get_gallery', return_value={'items': []}), \
+                 patch.object(server.run_activity, 'response', return_value={'items': []}):
+                thread.start()
+                try:
+                    base = f'http://127.0.0.1:{server.server_port}'
+                    for route in ('/api/run-activity?limit=1', '/api/page-previews?evidence=1'):
+                        with self.subTest(route=route), urlopen(base + route) as response:
+                            self.assertEqual(response.status, 200)
+                    for route in ('/api/status?limit=1', '/api/page-previews?evidence=2',
+                                  '/api/run-activity?unknown=1', '/api/run-activity?limit=1&limit=2'):
+                        with self.subTest(route=route), self.assertRaises(HTTPError) as failure:
+                            urlopen(base + route)
+                        failure.exception.close()
+                        self.assertEqual(failure.exception.code, 400)
+                finally:
+                    self.stop_server(server, thread)
+
     def test_keyboard_filters_refresh_deep_links_and_compact_large_gallery(self):
         try:
             from playwright.sync_api import sync_playwright
