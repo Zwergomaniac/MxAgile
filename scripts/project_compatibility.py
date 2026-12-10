@@ -2405,10 +2405,15 @@ def project_candidate_bytes(root: Path, tool_name: str, tool_input: dict) -> tup
         replace_all = bool(edit_op.get('replace_all'))
         if not isinstance(old_str, str) or not isinstance(new_str, str) or not old_str:
             return relative, None, 'CANDIDATE_MUTATION_UNAPPLICABLE'
-        occurrences = text.count(old_str)
+        # Match LF/CRLF aliases without rewriting untouched mixed-EOL content.
+        pattern = re.compile(r'\r?\n'.join(re.escape(line) for line in old_str.replace('\r\n', '\n').split('\n')))
+        occurrences = sum(1 for _ in pattern.finditer(text))
         if occurrences == 0 or (occurrences > 1 and not replace_all):
             return relative, None, 'CANDIDATE_MUTATION_UNAPPLICABLE'
-        text = text.replace(old_str, new_str) if replace_all else text.replace(old_str, new_str, 1)
+        # Native Copilot edits use the dominant file EOL; ties use LF.
+        eol = '\r\n' if text.count('\r\n') * 2 > text.count('\n') else '\n'
+        replacement = new_str.replace('\r\n', '\n').replace('\n', eol)
+        text = pattern.sub(lambda _: replacement, text, count=0 if replace_all else 1)
     return relative, bom + text.encode('utf-8'), None
 
 

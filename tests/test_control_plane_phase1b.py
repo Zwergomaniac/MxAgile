@@ -1889,6 +1889,70 @@ class CanonicalWriteRealityTests(unittest.TestCase):
         self.assertIsNone(candidate)
         self.assertEqual(error, "CANDIDATE_MUTATION_UNAPPLICABLE")
 
+    def test_multiline_edit_matches_host_line_endings_without_mutating_target(self):
+        cases = (
+            (b"before\r\nalpha\r\nbeta\r\nafter\r\n", "alpha\nbeta", "alpha-new\nbeta-new\ngamma-new",
+             b"before\r\nalpha-new\r\nbeta-new\r\ngamma-new\r\nafter\r\n"),
+            (b"before\nalpha\nbeta\nafter\n", "alpha\r\nbeta", "alpha-new\r\nbeta-new\r\ngamma-new",
+             b"before\nalpha-new\nbeta-new\ngamma-new\nafter\n"),
+            (b"before\nalpha\nbeta\nafter\n", "alpha\nbeta", "alpha-new\nbeta-new\ngamma-new",
+             b"before\nalpha-new\nbeta-new\ngamma-new\nafter\n"),
+            (b"before\r\nalpha\nbeta\r\nafter\n", "alpha\nbeta", "alpha-new\nbeta-new\ngamma-new",
+             b"before\r\nalpha-new\nbeta-new\ngamma-new\r\nafter\n"),
+            (b"before\nalpha\r\nbeta\r\nafter\r\n", "alpha\nbeta", "alpha-new\nbeta-new\ngamma-new",
+             b"before\nalpha-new\r\nbeta-new\r\ngamma-new\r\nafter\r\n"),
+            (b"one\r\ntwo\r\nthree\r\nalpha\nbeta\r\nafter\r\n", "alpha\nbeta", "alpha-new\nbeta-new\ngamma-new",
+             b"one\r\ntwo\r\nthree\r\nalpha-new\r\nbeta-new\r\ngamma-new\r\nafter\r\n"),
+            (b"one\ntwo\nthree\nalpha\r\nbeta\nafter\n", "alpha\nbeta", "alpha-new\nbeta-new\ngamma-new",
+             b"one\ntwo\nthree\nalpha-new\nbeta-new\ngamma-new\nafter\n"),
+            (b"before\r\nalpha\r\nbeta\ngamma\r\nafter\n", "alpha\nbeta\ngamma", "alpha-new\nbeta-new\ngamma-new",
+             b"before\r\nalpha-new\r\nbeta-new\r\ngamma-new\r\nafter\n"),
+        )
+        for before, old, new, expected in cases:
+            with self.subTest(before=before, old=old):
+                self.target.write_bytes(before)
+                path, candidate, error = self.compat.project_candidate_bytes(self.root, "Edit", {
+                    "file_path": self.relative, "old_string": old, "new_string": new})
+                self.assertEqual(path, self.relative)
+                self.assertIsNone(error)
+                self.assertEqual(candidate, expected)
+                self.assertEqual(self.target.read_bytes(), before)
+
+    def test_multiline_edit_preserves_bom_and_literal_replacement_characters(self):
+        before = b"\xef\xbb\xbfbefore\r\nalpha\r\nbeta\r\nafter\r\n"
+        self.target.write_bytes(before)
+        _, candidate, error = self.compat.project_candidate_bytes(self.root, "Edit", {
+            "file_path": self.relative, "old_string": "alpha\r\nbeta", "new_string": "path: C:\\new\\1\nvalue: $literal"})
+        self.assertIsNone(error)
+        self.assertEqual(candidate, b"\xef\xbb\xbfbefore\r\npath: C:\\new\\1\r\nvalue: $literal\r\nafter\r\n")
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_multiline_ambiguity_including_eol_aliases_still_fails_closed(self):
+        for before in (b"alpha\r\nbeta\r\nalpha\r\nbeta\r\n", b"alpha\r\nbeta\r\nalpha\nbeta\n"):
+            with self.subTest(before=before):
+                self.target.write_bytes(before)
+                _, candidate, error = self.compat.project_candidate_bytes(self.root, "Edit", {
+                    "file_path": self.relative, "old_string": "alpha\nbeta", "new_string": "replacement"})
+                self.assertIsNone(candidate)
+                self.assertEqual(error, "CANDIDATE_MUTATION_UNAPPLICABLE")
+                self.assertEqual(self.target.read_bytes(), before)
+
+    def test_explicit_replace_all_and_sequential_multiedit_preserve_crlf(self):
+        self.target.write_bytes(b"alpha\r\nbeta\r\nalpha\r\nbeta\r\n")
+        _, candidate, error = self.compat.project_candidate_bytes(self.root, "MultiEdit", {
+            "file_path": self.relative, "edits": [
+                {"old_string": "alpha\nbeta", "new_string": "first\nsecond", "replace_all": True},
+                {"old_string": "second\nfirst", "new_string": "middle\nnext"}]})
+        self.assertIsNone(error)
+        self.assertEqual(candidate, b"first\r\nmiddle\r\nnext\r\nsecond\r\n")
+
+    def test_lone_cr_is_not_treated_as_lf_by_multiline_matching(self):
+        self.target.write_bytes(b"before\ralpha\rbeta\rafter\r")
+        _, candidate, error = self.compat.project_candidate_bytes(self.root, "Edit", {
+            "file_path": self.relative, "old_string": "alpha\nbeta", "new_string": "replacement"})
+        self.assertIsNone(candidate)
+        self.assertEqual(error, "CANDIDATE_MUTATION_UNAPPLICABLE")
+
     def test_configuration_and_checklist_fields_are_validated(self):
         candidates = {
             ".mxagile/config.yaml": b"agent_delegation:\n  enabled: 'false'\n",
