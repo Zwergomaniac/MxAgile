@@ -13,8 +13,10 @@ Projektspezifische Ergaenzungen gehoeren in `AGENT.md`, nicht hierher.
   bleiben verbindlich; vollstaendiges Modell siehe `policies/commit-authority.md`.
 - Ein explizit verpflichtendes Projekt-Review bleibt bindend; generische Vorlagen
   erzeugen keine zusaetzliche Freigaberunde fuer regulaere MAIN-Commits.
-- `git push` bleibt immer manuell/nutzergesteuert — Push-Autoritaet wird NIEMALS
-  aus Commit-Autoritaet abgeleitet.
+- Der zustaendige host-attestierte MAIN darf `git push` nach ausdruecklicher, an
+  Repository/Branch/Remote/Ziel/HEAD/Remote-Stand gebundener Nutzerfreigabe selbst
+  ausfuehren. Ohne Freigabe sowie fuer SUBAGENT/UNKNOWN gilt DENY; Push-Autoritaet
+  wird NIEMALS aus Arbeits- oder Commit-Autoritaet abgeleitet.
 - NIEMALS destruktive Versionskontrollbefehle ohne explizite Nutzeranfrage im
   selben Turn: `git reset --hard`, `git rebase` geteilter History, `git commit
   --amend` veroeffentlichter Commits, `git push --force`, `git clean -f`.

@@ -181,7 +181,7 @@ def propose(root, proposal):
     if not REQUIRED <= proposal.keys() or proposal['one_shot'] is not True:
         fail('AUTHORIZATION_PROPOSAL_INVALID')
     allowed = {'RUNTIME_COLLISION_REPAIR'} if _RUNTIME_STORE.get() is not None else {
-        'FRAMEWORK_UPDATE_COMPLETION', 'DOCTOR_REPAIR', 'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR', 'MAIN_WAVE_FINALIZATION'}
+        'FRAMEWORK_UPDATE_COMPLETION', 'DOCTOR_REPAIR', 'MAIN_COMMIT', 'MAIN_COMMIT_METADATA_REPAIR', 'MAIN_WAVE_FINALIZATION', 'MAIN_PUSH'}
     if proposal['operation_type'] not in allowed:
         fail('AUTHORIZATION_OPERATION_UNSUPPORTED')
     if set(proposal['allowed_paths']) != set(proposal['expected_path_hashes']):

@@ -75,7 +75,7 @@ class ExecutionIdentityTests(unittest.TestCase):
 
     def test_main_push_still_requires_separate_developer_approval(self):
         result = self.decide('git push origin HEAD')
-        self.assertEqual(result['decision'], 'ask')
+        self.assertEqual(result['decision'], 'deny')
         self.assertEqual(result['reason'], 'PUBLICATION_REQUIRES_DEVELOPER_APPROVAL')
 
     def test_r2_subagent_cannot_commit_including_mxcli_wrapper(self):

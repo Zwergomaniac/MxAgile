@@ -183,6 +183,9 @@ class HostBoundaryEvidence:
     # The provider must verify runtime role and exact call binding independently of stdin.
     attest_execution_identity: Callable[[Any], Any] | None = None
     authorize_main_commit: Callable[[dict[str, Any], Any], Any] | None = None
+    # Explicit user publication witness for one exact prepared MAIN_PUSH scope.
+    authorize_push: Callable[[dict[str, Any], Any], Any] | None = None
+    attest_push_execution_context: Callable[[Any], Any] | None = None
     authorize_runtime_repair: Callable[[dict[str, Any], Any], Any] | None = None
 
 
@@ -1346,6 +1349,12 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
             blocked = True
         if blocked:
             result.update({'decision': 'deny', 'reason': 'DOCTOR_BLOCKED_PUBLICATION', 'recovery': 'doctor'})
+        elif critical_operation == 'PUSH':
+            try:
+                import push_authority
+                result.update(push_authority.authorize_call(root, payload, identity, evidence))
+            except Exception as exc:
+                result.update(decision='deny', reason=str(exc) or type(exc).__name__, recovery='explicit_push_approval')
         else:
             result.update({"decision": "ask", "reason": "PUBLICATION_REQUIRES_DEVELOPER_APPROVAL", "recovery": "human_resolution"})
     elif str(payload.get("tool_name") or "") == "TaskStop":

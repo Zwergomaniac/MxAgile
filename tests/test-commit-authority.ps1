@@ -303,8 +303,8 @@ Assert-FileContains "X.2 safety-rules.md states responsible host-attested MAIN c
 Assert-FileNotContains "X.3 safety-rules.md no longer contains vague 'Autopilot-Modus' commit clause" `
     $SafetyRules 'ausser Autopilot-Modus\s+ist explizit aktiviert'
 
-Assert-FileContains "X.4 safety-rules.md states push is always manual" `
-    $SafetyRules 'push.*immer manuell|manuell.*nutzergesteuert'
+Assert-FileContains "X.4 safety-rules.md lets MAIN push only after bound explicit user permission" `
+    $SafetyRules 'MAIN darf `git push` nach ausdruecklicher[\s\S]*gebundener Nutzerfreigabe selbst'
 
 # =============================================================================
 # PROJECT INSTRUCTION GENERATION GUIDANCE

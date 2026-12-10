@@ -52,7 +52,7 @@ function Test-GenericInstallation {
         $projectionIo = Join-Path $mxagilePath 'tools/projection_io.py'
         Assert-Condition (Test-Path $projectionIo -PathType Leaf) "Bound recovery must receive its canonical projection_io dependency."
         Assert-Condition ((Get-FileHash $projectionIo).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot '../scripts/projection_io.py')).Hash) "Installed projection_io must match the canonical payload."
-        foreach ($nativePayload in @('copilot_native_host.py', 'copilot-native-extension.mjs')) {
+        foreach ($nativePayload in @('copilot_native_host.py', 'copilot-native-extension.mjs', 'push_authority.py')) {
             $installedNative = Join-Path $mxagilePath "tools\$nativePayload"
             Assert-Condition (Test-Path $installedNative -PathType Leaf) "Core must distribute native transport $nativePayload."
             Assert-Condition ((Get-FileHash $installedNative).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot "..\scripts\$nativePayload")).Hash) "Native transport must match canonical bytes: $nativePayload."
@@ -60,6 +60,8 @@ function Test-GenericInstallation {
         $freshRecoveryTools = (Get-Content -LiteralPath (Join-Path $mxagilePath 'state\core-provenance.json') -Raw | ConvertFrom-Json).recovery_tools
         $launcherHash = (Get-FileHash -LiteralPath (Join-Path $mxagilePath 'tools\copilot-native-extension.mjs') -Algorithm SHA256).Hash.ToLowerInvariant()
         Assert-Condition ($freshRecoveryTools.'copilot-native-extension.mjs' -eq $launcherHash) 'Fresh Core provenance must fingerprint the exact owned native launcher.'
+        $pushHash = (Get-FileHash -LiteralPath (Join-Path $mxagilePath 'tools\push_authority.py') -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-Condition ($freshRecoveryTools.'push_authority.py' -eq $pushHash) 'Core provenance must fingerprint the exact installed push-permission dependency.'
         $nativeWorker = & python -E -B (Join-Path $mxagilePath 'tools\copilot_native_host.py') --project-root $projectRoot 2>&1
         $nativeExit = $LASTEXITCODE
         Assert-Condition ($nativeExit -eq 2 -and ($nativeWorker -join "`n") -match 'NATIVE_(PIPE_PRODUCER|HOST_MODE)_UNVERIFIED') 'Installed public worker must reject non-native custody before importing operational Core or granting identity.'
@@ -67,7 +69,7 @@ function Test-GenericInstallation {
         $finalizer = Join-Path $mxagilePath 'tools/control-plane/commit_finalization.py'
         Assert-Condition (Test-Path $finalizer -PathType Leaf) 'Canonical Main finalization must be installed with the control plane.'
         Assert-Condition ((Get-FileHash $finalizer).Hash -eq (Get-FileHash (Join-Path $PSScriptRoot '../experiments/control-plane/commit_finalization.py')).Hash) 'Installed finalization must match the canonical source.'
-        $finalizerImport = 'import sys,json,pathlib; root=pathlib.Path(sys.argv[1]); sys.path[:0]=[str(root/".mxagile/tools/control-plane"),str(root/".mxagile/tools")]; import commit_finalization,framework_update_recovery; core=json.loads((root/".mxagile/state/core-provenance.json").read_text(encoding="utf-8-sig")); framework_update_recovery.verify_recovery_tools(root,core); assert callable(commit_finalization.checkpoint_preflight)'
+        $finalizerImport = 'import sys,json,pathlib; root=pathlib.Path(sys.argv[1]); sys.path[:0]=[str(root/".mxagile/tools/control-plane"),str(root/".mxagile/tools")]; import commit_finalization,framework_update_recovery,push_authority; core=json.loads((root/".mxagile/state/core-provenance.json").read_text(encoding="utf-8-sig")); framework_update_recovery.verify_recovery_tools(root,core); assert callable(commit_finalization.checkpoint_preflight)'
         & python -B -c $finalizerImport $projectRoot
         Assert-Condition ($LASTEXITCODE -eq 0) 'Installed finalizer dependencies and provenance must verify together.'
 

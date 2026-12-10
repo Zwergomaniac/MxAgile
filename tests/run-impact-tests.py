@@ -15,6 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RULES = (
     (("scripts/execution_identity.py",), 2, ("test-core-installer.ps1", "test-framework-update-recovery.ps1")),
+    (('scripts/push_authority.py', 'tests/test_push_authority.py'), 2,
+     ('test_push_authority.py', 'test_bounded_authorization.py', 'test-execution-identity.ps1',
+      'test-core-installer.ps1', 'test-framework-update-recovery.ps1')),
     (("planning/app-extension-authority-retire-protection-follow-up.md",
       "planning/read-only-model-inspection-follow-up.md",
       "planning/roadmap-horizon-milestone-epic-follow-up.md"), 1, ("test-documentation-consistency.ps1",)),

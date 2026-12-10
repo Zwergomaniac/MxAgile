@@ -198,6 +198,38 @@ described as completion-ready, acceptance-ready, or parity-verified on that basi
 - Cannot be recalled once accepted by the remote
 - **ALWAYS requires explicit user authorization** — never inferred from commit authority
 
+### Bound explicit MAIN publication
+
+MAIN may execute the push itself after explicit user permission; the user need not run
+Git manually. Work/commit authority never implies publication authority. Without a genuine
+user witness, MAIN is DENY; SUBAGENT and UNKNOWN are always DENY. Before permission,
+report repository, branch, named remote and effective push URL, target ref, local HEAD,
+remote HEAD, exact commit/path range, tests/status, open risks and secret/privacy findings.
+A change of repository, branch, remote, target, local/remote HEAD or published scope makes
+the old permission unusable. Recheck immediately before execution; no unnecessary second
+human confirmation when the same concrete permission remains valid.
+
+The existing `HostBoundaryEvidence.authorize_push` supplies a typed `HostApproval` only
+for observed explicit user consent to a prepared `MAIN_PUSH` proposal. The existing
+bounded-authorization store, locked grant and one-shot consume are reused, not a new engine.
+The host must also attest the actual pending Git execution namespace through
+`attest_push_execution_context`; tool JSON or an assumed shell CWD is not that evidence.
+The allowed command selects the exact absolute project with `git -C`, names an immutable
+HEAD object and a single `refs/heads/` target. Git namespace overrides are denied; inherited
+Git configuration overrides must match the actual host-attested execution environment,
+including config key/value entries, and the prepared configuration fingerprint. Implicit
+follow-tags, recursive submodule pushes, mirror mode and nonempty push options are denied.
+No wrapper, extra command, hidden `-c`, `--no-verify`, delete/all-ref or unbound force flag
+may widen the scope. A force update needs separate force=True user permission and an exact
+`--force-with-lease=target:remote_HEAD`; ordinary permission cannot authorize it.
+
+Permission is consumed once when the exact MAIN tool call is admitted. This receipt is
+not proof of completed remote publication. The normal Git execution still runs its hooks
+and handles server-side ref races/non-fast-forward rejection; failed execution never
+silently reuses a consumed permission. Missing host identity/context/consent is DENY,
+including in a standalone hook. No push is performed by the commit transport or by the
+permission module itself.
+
 ### DESTRUCTIVE_HISTORY_OPERATION
 - `git reset --hard`
 - `git rebase` of shared history

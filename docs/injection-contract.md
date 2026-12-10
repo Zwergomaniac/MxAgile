@@ -174,6 +174,38 @@ The Node launcher has no SDK reader; Python retains private noninheritable RPC s
 uses NUL/stderr for ordinary subprocess stdio, and never accepts forwarded role/event
 JSON as an attestor. Unsupported/unverifiable native ABI is not verified acceptance.
 
+## Explicit bound MAIN push permission
+
+Core installs `push_authority.py` with the existing bounded authorization tools and
+fingerprints it in Core recovery provenance. This is a thin publication consumer of the
+existing proposal/HostApproval/locked grant/one-shot lease, not a new approval engine or
+JSON transport. The native commit tool never auto-pushes and exposes no implicit push grant.
+
+A trusted host first calls `push_authority.prepare(root, remote, target_branch, run_id,
+evidence=..., payload=..., review=...)` for a fresh MAIN. The proposal includes the exact
+repository/Gitdir, branch/HEAD, remote/effective push URL/target/remote HEAD, commit/path
+range and review (`tests_status`, `risks`, `secret_privacy`). Only independently observed
+explicit user permission may produce the existing typed `HostApproval` for that exact
+proposal ID/hash via `HostBoundaryEvidence.authorize_push`. Existing autonomous commit
+approval, environment flags, model JSON and a prior unrelated user message are not consent.
+
+The MAIN executes the exact shell tool call only after `enforcement.decide` returns ALLOW:
+`git -C "<absolute approved root>" push <remote> <immutable HEAD>:refs/heads/<target>`.
+The trusted host must supply a typed `PushExecutionContext` via
+`attest_push_execution_context`, bound to that current IdentityRequest and the actual
+Git namespace/environment of the pending shell execution. Its `git_overrides` tuple must
+match all relevant inherited Git overrides, including `GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*`
+entries; configuration remains bound by the prepared fingerprint and namespace overrides
+are denied. The Core does not invent this context from tool-supplied cwd or from a
+session-start root. Missing evidence is DENY.
+
+HEAD, branch, URL, target, remote HEAD, repository/config/index/bytes and proposal hash
+are rechecked. Implicit follow-tags/submodule/mirror/push-option expansion is rejected;
+force requires separate force=True consent and a complete exact force-with-lease value.
+The same still-valid permission needs no second human confirmation. Its admission receipt
+is consumed once before tool execution, not a success claim; a failed push requires new
+permission. Actual native CLI/remote publication integration remains separately observable.
+
 ## mxcli SessionStart Hook Ownership
 
 `Normalize-MxcliSessionStart.ps1` treats `.claude/settings.json` as structured JSON. It removes only a `SessionStart` command hook that is unambiguously an mxcli bootstrap script invocation or an mxcli local `run`/setup command. Provisioning-free hooks, foreign hooks, other hook events, unknown JSON fields, and group metadata are preserved. Invalid JSON or a provisioning-like command with mixed/unclear shell ownership fails closed before any file write. The normalizer runs after `mxcli init` and on every Core install/update, so installer-driven reinitialization cannot leave the generated provisioning hook active.
