@@ -158,39 +158,146 @@ class CommitTransactionTests(GuardFixture):
         self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
         self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
 
-    def test_native_human_scope_confirmation_uses_existing_commit_transaction(self):
+    def native_action(self, action, *, role='MAIN', evidence=None, **arguments):
         import copilot_native_host as native
         from datetime import datetime, timezone
-        plan = self.prepare()
+        call = {'requestId': 'REQUEST-' + action, 'toolCallId': 'CALL-' + action,
+                'toolName': native.TOOL, 'arguments': {'action': action, 'run_id': RUN, **arguments}}
+        start = {'type': 'tool.execution_start', 'timestamp': datetime.now(timezone.utc).isoformat(),
+                 'data': {key: call[key] for key in ('toolCallId', 'toolName', 'arguments')}}
+        if role == 'SUBAGENT':
+            start.update(agentId='AGENT-child')
+            start['data'].update(ownerNativeSessionId='SESSION-child', parentToolCallId='CALL-parent')
+        events = [{'type': 'session.start', 'data': {'sessionId': 'SESSION-main',
+            'context': {'cwd': str(self.root), 'gitRoot': str(self.root)}}}]
+        if role != 'UNKNOWN':
+            events.append(start)
         rpc = mock.Mock(runtime_id='SYNTHETIC-native-runtime')
-        host = native.NativeHost(self.root, 'SESSION-main', rpc)
-        calls = []
         def request(method, params, **kwargs):
-            if method == 'session.ui.elicitation':
-                calls.append(params)
-                displayed = json.loads(params['message'].split('\n', 1)[1].split('\nProposal SHA256:')[0])
-                self.assertEqual(displayed, plan['proposal'])
-                return {'action': 'accept', 'content': {'confirmed': True}}
-            return {'events': [
-                {'type': 'session.start', 'data': {'sessionId': 'SESSION-main',
-                    'context': {'cwd': str(self.root), 'gitRoot': str(self.root)}}},
-                {'type': 'tool.execution_start', 'timestamp': datetime.now(timezone.utc).isoformat(),
-                 'data': {key: call[key] for key in ('toolCallId', 'toolName', 'arguments')}}]}
+            self.assertEqual(method, 'session.getMessages', 'Local MAIN commits must not request UI or push')
+            return {'events': events}
         rpc.request.side_effect = request
-        for action in ('authorize', 'preflight', 'execute'):
-            call = {'requestId': 'REQUEST-' + action, 'toolCallId': 'CALL-' + action,
-                    'toolName': native.TOOL, 'arguments': {'action': action,
-                        'proposal_id': plan['proposal']['proposal_id'], 'run_id': RUN}}
-            result = host.handle(call)
-            self.assertEqual(result['decision'], 'allow', result)
-        self.assertEqual(len(calls), 1)
+        return native.NativeHost(self.root, 'SESSION-main', rpc, evidence=evidence).handle(call)
+
+    def test_native_main_scope_commits_without_authorize_or_dialog(self):
+        prepared = self.native_action('prepare', paths=['payload.txt'], message='feat: scoped native checkpoint')
+        self.assertEqual(prepared['decision'], 'allow', prepared)
+        result = self.native_action('execute', proposal_id=prepared['proposal_id'])
+        self.assertEqual(result['decision'], 'allow', result)
         self.assertEqual(result['result']['state'], 'COMPLETED')
         self.assertEqual(_git(self.root, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), 'payload.txt')
         self.assertEqual((self.root / 'user.txt').read_text(), 'unrelated user change\n')
         self.assertEqual((self.root / 'unrelated.txt').read_text(), 'untracked user input\n')
         self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
-        self.assertEqual(auth.load(self.root, plan['proposal']['proposal_id'])['state'], 'CONSUMED')
+        self.assertEqual(auth.load(self.root, prepared['proposal_id'])['state'], 'CONSUMED')
         self.assert_next_write()
+
+    def test_native_main_can_create_multiple_checkpoints_without_renewed_human_approval(self):
+        commits = []
+        for number in (1, 2):
+            self.write('payload.txt', f'checkpoint {number}\n')
+            plan = self.native_action('prepare', paths=['payload.txt'], message=f'feat: native checkpoint {number}')
+            self.assertEqual(plan['decision'], 'allow', plan)
+            result = self.native_action('execute', proposal_id=plan['proposal_id'])
+            self.assertEqual(result['decision'], 'allow', result)
+            commits.append(_git(self.root, 'rev-parse', 'HEAD'))
+            self.assert_next_write()
+        self.assertNotEqual(*commits)
+        self.assertEqual((self.root / 'user.txt').read_text(), 'unrelated user change\n')
+        self.assertEqual((self.root / 'unrelated.txt').read_text(), 'untracked user input\n')
+
+    def test_native_child_unknown_and_foreign_issuer_cannot_commit(self):
+        plan = self.prepare()
+        for role in ('SUBAGENT', 'UNKNOWN'):
+            with self.subTest(role=role):
+                result = self.native_action('execute', role=role, proposal_id=plan['proposal']['proposal_id'])
+                self.assertEqual(result['decision'], 'deny')
+        issuer = enforcement.HostBoundaryEvidence(authorize_main_commit=lambda proposal, actor:
+            (_ for _ in ()).throw(ValueError('ISSUER_SCOPE_MISMATCH')))
+        result = self.native_action('execute', evidence=issuer, proposal_id=plan['proposal']['proposal_id'])
+        self.assertEqual(result['reason'], 'ISSUER_SCOPE_MISMATCH')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+
+    def test_native_main_preserves_partial_foreign_staging_and_rejects_index_drift(self):
+        _git(self.root, 'add', '--', 'user.txt')
+        self.write('user.txt', 'unrelated unstaged tail\n')
+        index = _git(self.root, 'ls-files', '--stage')
+        blocked = self.native_action('prepare', paths=['payload.txt'], message='must not include foreign stage')
+        self.assertEqual(blocked['decision'], 'deny')
+        self.assertEqual(_git(self.root, 'ls-files', '--stage'), index)
+        _git(self.root, 'reset', '--', 'user.txt')
+        plan = self.prepare()
+        _git(self.root, 'add', '--', 'user.txt')
+        index = _git(self.root, 'ls-files', '--stage')
+        blocked = self.native_action('execute', proposal_id=plan['proposal']['proposal_id'])
+        self.assertEqual(blocked['reason'], 'AUTHORIZATION_STALE')
+        self.assertEqual(_git(self.root, 'ls-files', '--stage'), index)
+        self.assertEqual((self.root / 'user.txt').read_text(), 'unrelated unstaged tail\n')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
+
+    def test_native_partial_owned_stage_and_protected_paths_cannot_bypass_custody(self):
+        _git(self.root, 'add', '--', 'payload.txt')
+        self.write('payload.txt', 'unstaged additional bytes\n')
+        index = _git(self.root, 'ls-files', '--stage')
+        result = self.native_action('prepare', paths=['payload.txt'], message='must not adopt partial stage')
+        self.assertEqual(result['reason'], 'STAGED_CONTENT_MISMATCH')
+        self.assertEqual(_git(self.root, 'ls-files', '--stage'), index)
+        _git(self.root, 'reset', '--', 'payload.txt')
+        protected = '.mxagile/tools/synthetic-protected.py'
+        self.write(protected, 'not agent-owned product scope\n')
+        result = self.native_action('prepare', paths=[protected], message='must not grant protected scope')
+        self.assertEqual(result['reason'], 'COMMIT_PROTECTED_SCOPE')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+
+    def test_native_main_rejects_postprepare_payload_or_proposal_changes(self):
+        plan = self.prepare()
+        self.write('payload.txt', 'foreign post-prepare change\n')
+        blocked = self.native_action('execute', proposal_id=plan['proposal']['proposal_id'])
+        self.assertEqual(blocked['reason'], 'AUTHORIZATION_STALE')
+        self.write('payload.txt', 'implementation\n')
+        record_path = auth._path(self.root, plan['proposal']['proposal_id'])
+        changed = json.loads(record_path.read_bytes())
+        changed['proposal']['allowed_paths'] = ['user.txt']
+        record_path.write_text(json.dumps(changed))
+        blocked = self.native_action('execute', proposal_id=plan['proposal']['proposal_id'])
+        self.assertEqual(blocked['reason'], 'AUTHORIZATION_STALE')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+
+    def test_native_declared_rename_deletion_and_untracked_preserve_foreign_work(self):
+        (self.root / 'payload.txt').rename(self.root / 'renamed.txt')
+        (self.root / 'user.txt').rename(self.root / 'foreign-renamed.txt')
+        self.write('new-owned.txt', 'new declared content\n')
+        plan = self.native_action('prepare', paths=['payload.txt', 'renamed.txt', 'new-owned.txt'],
+                                  message='feat: bounded rename and new file')
+        self.assertEqual(plan['decision'], 'allow', plan)
+        result = self.native_action('execute', proposal_id=plan['proposal_id'])
+        self.assertEqual(result['decision'], 'allow', result)
+        committed = set(_git(self.root, 'diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', 'HEAD').splitlines())
+        self.assertEqual(committed, {'payload.txt', 'renamed.txt', 'new-owned.txt'})
+        self.assertEqual(_git(self.root, 'show', 'HEAD:user.txt'), 'user baseline')
+        self.assertFalse((self.root / 'user.txt').exists())
+        self.assertEqual((self.root / 'foreign-renamed.txt').read_text(), 'unrelated user change\n')
+        self.assertEqual((self.root / 'unrelated.txt').read_text(), 'untracked user input\n')
+        self.assertEqual(_git(self.root, 'diff', '--cached', '--name-only'), '')
+
+    def test_native_commit_keeps_secret_hook_rejection_effective(self):
+        self.write('payload.txt', 'SYNTHETIC_SECRET_BLOCK\n')
+        hook = self.root / '.git' / 'hooks' / 'pre-commit'
+        hook.write_text('#!/bin/sh\nif git diff --cached | grep -q SYNTHETIC_SECRET_BLOCK; then\n'
+                        '  echo SYNTHETIC_SECRET_REJECTED >&2\n'
+                        '  echo rejected > .git/synthetic-secret-rejected\n  exit 1\nfi\n')
+        plan = self.native_action('prepare', paths=['payload.txt'], message='must fail secret gate')
+        self.assertEqual(plan['decision'], 'allow', plan)
+        result = self.native_action('execute', proposal_id=plan['proposal_id'])
+        self.assertEqual(result['decision'], 'deny')
+        self.assertEqual(result['reason'], 'UNEXPECTED_COMMIT_HEAD_TRANSITION')
+        self.assertEqual((self.root / '.git' / 'synthetic-secret-rejected').read_text().strip(), 'rejected')
+        self.assertEqual(_git(self.root, 'rev-parse', 'HEAD'), self.before)
+        self.assertEqual((self.root / 'payload.txt').read_text(), 'SYNTHETIC_SECRET_BLOCK\n')
+        self.assertEqual((self.root / 'user.txt').read_text(), 'unrelated user change\n')
 
     def test_native_preflight_keeps_approved_preimage_and_index_checks(self):
         from copilot_native_host import commit_preflight

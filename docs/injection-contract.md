@@ -63,7 +63,7 @@ Consumers of this contract include:
 | `.mxagile/tools/MxAgileAtomicReplace.ps1` | COPY | `scripts/MxAgileAtomicReplace.ps1` | `install-core.ps1` | MxAgile | Shared Receipt/Epoch Replace boundary; included in recovery tool fingerprint inventory | Only exact IOException/HRESULT 0x80070497 admits up to three witness-checked attempts; no weaker fallback or authority |
 | `.mxagile/migration/state.yaml` | GENERATE | Current installed contract and scoped repair results | `project_compatibility.py` via `install-core.ps1` | MxAgile (nested contract_migration only) / Project (history) | Surgically update only contract_migration; retain root DFC/canonicalization/history fields | Equal-contract completed reconciliation is idempotent |
 | `.mxagile/tools/projection_io.py` | COPY | `scripts/projection_io.py` | `install-core.ps1` | MxAgile | Overwrite on install/update; shared safe-path/reparse protection for bound recovery | Included in recovery-tool integrity fingerprints |
-| `.mxagile/tools/copilot_native_host.py` | COPY | `scripts/copilot_native_host.py` | `install-core.ps1` | MxAgile | Overwrite on Core sync; included in recovery-tool fingerprints | Exclusive Windows native SDK protocol-3 client callback; current owner is resolved live; identity and typed commit scope remain separate; default scope producer is explicit native human UI confirmation for normal MAIN_COMMIT only |
+| `.mxagile/tools/copilot_native_host.py` | COPY | `scripts/copilot_native_host.py` | `install-core.ps1` | MxAgile | Overwrite on Core sync; included in recovery-tool fingerprints | Exclusive Windows native SDK protocol-3 client callback; current owner is resolved live; identity and typed commit scope remain separate; default scope producer is deterministic approval of the responsible MAIN's exact declared normal MAIN_COMMIT scope; trusted project issuers take precedence; no commit UI or push grant |
 | `.mxagile/tools/copilot-native-extension.mjs` | COPY | `scripts/copilot-native-extension.mjs` | `install-core.ps1` | MxAgile | Overwrite on Core sync; included in recovery-tool fingerprints | Transport factory only; no SDK reader or forwarded role/event JSON; explicit trusted operator entry, not automatic project-extension or issuer installation |
 | `.mxagile/tools/wave_ids.py` | COPY | `scripts/wave_ids.py` | `install-core.ps1` | MxAgile | Overwrite on Core sync; included in recovery-tool integrity fingerprints | Reads canonical Task Wave-ID grammar; preserves complete identifiers; plan parsing never registers lifecycle state |
 | `.mxagile/tools/framework_update_recovery.py` | COPY | `scripts/framework_update_recovery.py` | `install-core.ps1` | MxAgile | Overwrite through canonical Core install; included in recovery-tool integrity fingerprints | Exact source/ref/commit/root/approved-plan recovery only; delegates installation to existing transaction and projection preflight |
@@ -102,8 +102,9 @@ Consumers of this contract include:
 
 Core sync installs only the two transport files above. It does **not** install a project
 extension, discover an issuer, or grant commit/push authority. A trusted operator owns the
-opt-in project extension. The smallest supported entry uses the installed native host's
-human terminal confirmation; no separate Python issuer is required:
+opt-in project extension. The smallest supported entry lets the host-attested responsible
+MAIN commit its exact declared normal work scope without a per-commit human dialog;
+no separate Python issuer is required:
 
 ```javascript
 import { pathToFileURL } from 'node:url';
@@ -113,12 +114,18 @@ const { launchNativeHost } = await import(pathToFileURL(
 launchNativeHost(root);
 ```
 
-The native `authorize` action displays the complete normal `MAIN_COMMIT` proposal and
-requires explicit acceptance through the connected CLI's `session.ui.elicitation`.
-Compare every allowed path with the declared own-work scope. A negative/malformed
-response, unavailable UI or lost connection grants nothing. The default does not grant
-metadata repair, Wave finalization, or push. Identity attestation and all existing
-transaction/guard checks remain mandatory. Installing the transport is not permission.
+The normal route is `prepare` with exact declared paths and message → `execute`.
+Execution materializes the existing typed MAIN scope grant automatically, without UI
+or an extra authorization round. `authorize`/`preflight` remain compatible optional actions.
+A self-selected path list describes desired scope, never extra project or protected-path
+permission. The same active tool call must be freshly host-attested (at most 60 seconds
+old) before and after issuance; changed identity/events/arguments are DENY. The existing
+proposal hash, raw file bytes, HEAD, index, configuration, Epoch, expiry, one-shot lease,
+secret checks and hooks remain mandatory. Unselected foreign work remains untouched.
+The default does not approve metadata repair, Wave finalization, framework recovery or
+push. Installing the transport is not permission; SUBAGENT and UNKNOWN cannot commit.
+An explicit mandatory project-review rule requires a trusted project scope issuer;
+the Core no longer supplies a built-in human commit dialog or dialog timeout mechanism.
 
 An existing independently trusted delegation provider can instead use a fixed Python
 issuer entry. For example:
@@ -142,8 +149,10 @@ resolved Windows paths. Postimage bytes are never newline-normalized. A pinned o
 input hash protects integrity only; it is not a user witness, actor, or approval source.
 Neither entry/config paths nor approvals may originate in model tool arguments.
 
-The same guarded native tool delegates `prepare` → typed `authorize` → `preflight` →
-canonical `execute`. Missing current identity or accepted scope remains DENY; all existing
+The same guarded native tool delegates `prepare` → canonical `execute`, with automatic
+typed MAIN scope issuance. A configured independent issuer still takes precedence and
+its denial cannot fall back to declared scope. Missing current identity or valid scope
+remains DENY; all existing
 Core, phase, authority, preimage, index and metadata gates remain active. No push action
 or grant is provided, and a standalone hook DENY is never overridden by an SDK ALLOW.
 

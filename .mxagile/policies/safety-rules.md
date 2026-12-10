@@ -6,10 +6,13 @@ Projektspezifische Ergaenzungen gehoeren in `AGENT.md`, nicht hierher.
 ## Versionskontrolle
 
 - Commit-Autoritaet wird durch `policies/commit-authority.md` bestimmt.
-- Standard: Commits interaktiv vorschlagen und auf Entwicklerbestaetigung warten.
-- Wenn der aktuelle Nutzerauftrag ausdruecklich autonome lokale Checkpoint-Commits
-  delegiert: kohaerente validierte Aenderungen committen; vollstaendiges Autoritaets-
-  und Precondition-Modell siehe `policies/commit-authority.md`.
+- Standard: Der host-attestierte zustaendige MAIN-Agent committet seinen exakt
+  deklarierten autorisierten Projekt-Scope als lokale Checkpoints selbst, ohne
+  menschliche Bestaetigung pro Commit. SUBAGENT und UNKNOWN duerfen nicht committen.
+- Projektzustaendigkeit, Scope-, Fremddatei-, Secret-, Hook- und Custody-Pruefungen
+  bleiben verbindlich; vollstaendiges Modell siehe `policies/commit-authority.md`.
+- Ein explizit verpflichtendes Projekt-Review bleibt bindend; generische Vorlagen
+  erzeugen keine zusaetzliche Freigaberunde fuer regulaere MAIN-Commits.
 - `git push` bleibt immer manuell/nutzergesteuert — Push-Autoritaet wird NIEMALS
   aus Commit-Autoritaet abgeleitet.
 - NIEMALS destruktive Versionskontrollbefehle ohne explizite Nutzeranfrage im

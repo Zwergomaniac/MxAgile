@@ -1,8 +1,8 @@
 """Exclusive native Copilot extension stdio -> existing Python commit boundary.
 
 No role/event input is accepted from a shell worker. The entry point authenticates
-its native pipe endpoints before reading RPC. Scope approval uses the existing
-HostBoundaryEvidence callback or an explicit human confirmation via native UI RPC.
+its native pipe endpoints before reading RPC. MAIN commits its exact declared scope;
+an independently trusted scope issuer takes precedence. This transport never grants push.
 """
 from __future__ import annotations
 
@@ -75,15 +75,17 @@ class NativeHost:
         # enclosing call ID or event selected in model-supplied tool arguments.
         call = copy.deepcopy(native_call)
         expected = identity_request(self.root, call['arguments'].get('run_id', ''), self.payload(call))
+        binding = None
 
         def attest(request):
+            nonlocal binding
             if expected is None or request != expected:
                 return None
             events = self.rpc.request('session.getMessages', {'sessionId': self.session_id})['events']
-            starts = [event['data'] for event in events if event.get('type') == 'session.start']
-            if len(starts) != 1 or starts[0].get('sessionId') != self.session_id:
+            starts = [event for event in events if event.get('type') == 'session.start']
+            if len(starts) != 1 or starts[0]['data'].get('sessionId') != self.session_id:
                 return None
-            context = starts[0].get('context')
+            context = starts[0]['data'].get('context')
             if not isinstance(context, dict) or any(
                     not isinstance(context.get(key), str) or not context[key]
                     or not Path(context[key]).is_absolute() for key in ('cwd', 'gitRoot')):
@@ -102,6 +104,11 @@ class NativeHost:
             age = (datetime.now(timezone.utc) - timestamp).total_seconds()
             if not 0 <= age <= MAX_CALL_AGE:
                 return None
+            current = (starts[0], event)
+            if binding is None:
+                binding = copy.deepcopy(current)
+            elif current != binding:
+                return None
             child = (event.get('agentId'), data.get('ownerNativeSessionId'), data.get('parentToolCallId'))
             if any(value is not None for value in child):
                 if not all(isinstance(value, str) and value for value in child):
@@ -111,39 +118,45 @@ class NativeHost:
             return ExecutionIdentity(request, 'MAIN', self.rpc.runtime_id, call['toolCallId'])
         return attest
 
-    def confirm_main_commit(self, proposal, actor):
+    def approve_declared_main_commit(self, proposal, actor):
         import bounded_authorization as authorization
+        import head_transition
         denial = critical_denial('COMMIT', actor)
         if denial:
             raise ValueError(denial)
-        if proposal.get('operation_type') != 'MAIN_COMMIT':
+        if (proposal.get('operation_type') != 'MAIN_COMMIT'
+                or actor.request.project_root != str(self.root)
+                or actor.request.run_id != proposal.get('run_id')):
             raise ValueError('MAIN_COMMIT_AUTHORITY_NOT_ATTESTED')
+        record = authorization.load(self.root, proposal['proposal_id'])
         proposal_hash = authorization.digest(proposal)
-        response = self.rpc.request('session.ui.elicitation', {
-            'sessionId': self.session_id,
-            'message': ('Authorize this exact scoped local commit? Check every allowed path against '
-                        'the declared own-work scope. Unrelated dirty files must remain excluded. '
-                        'No push. Existing staging, secrets, hooks and lifecycle gates still apply.\n'
-                        + json.dumps(proposal, indent=2, ensure_ascii=True)
-                        + '\nProposal SHA256: ' + proposal_hash),
-            'requestedSchema': {'type': 'object', 'properties': {
-                'confirmed': {'type': 'boolean', 'title': 'Authorize exact local commit scope', 'default': False}},
-                'required': ['confirmed']}}, timeout=None)
-        if (not isinstance(response, dict) or response.get('action') != 'accept'
-                or not isinstance(response.get('content'), dict)
-                or response['content'].get('confirmed') is not True):
-            raise ValueError('MAIN_COMMIT_HUMAN_CONFIRMATION_REQUIRED')
+        if record['proposal'] != proposal or record['proposal_hash'] != proposal_hash:
+            raise ValueError('MAIN_COMMIT_AUTHORITY_NOT_ATTESTED')
+        authorization.validate(self.root, record,
+            lambda value: head_transition._validate_commit_proposal(self.root, value))
         return authorization.MainCommitApproval(proposal['proposal_id'], proposal_hash,
-            'NATIVE_UI_EXACT_SCOPE:' + actor.request.tool_use_id, actor)
+            'NATIVE_MAIN_DECLARED_SCOPE:' + actor.request.tool_use_id, actor)
 
     def scoped_approver(self, native_call=None):
-        provider = self.evidence.authorize_main_commit or self.confirm_main_commit
+        provider = self.evidence.authorize_main_commit or self.approve_declared_main_commit
+        call = copy.deepcopy(native_call)
         def approve(proposal, actor):
             import bounded_authorization as authorization
-            result = provider(proposal, actor)
-            if type(result) is not authorization.MainCommitApproval or result.execution_identity != actor:
+            denial = critical_denial('COMMIT', actor)
+            if denial:
+                raise ValueError(denial)
+            attest = self.attestor(call) if call is not None else None
+            if call is not None and (native_call != call or resolve_identity(actor.request, attest) != actor):
+                raise ValueError('EXECUTION_IDENTITY_NOT_ATTESTED')
+            proposal_hash = authorization.digest(proposal)
+            candidate = copy.deepcopy(proposal)
+            result = provider(candidate, actor)
+            if (type(result) is not authorization.MainCommitApproval or result.execution_identity != actor
+                    or result.proposal_id != proposal.get('proposal_id') or result.proposal_hash != proposal_hash
+                    or authorization.digest(candidate) != proposal_hash
+                    or authorization.digest(proposal) != proposal_hash):
                 raise ValueError('MAIN_COMMIT_AUTHORITY_NOT_ATTESTED')
-            if native_call is not None and resolve_identity(actor.request, self.attestor(native_call)) != actor:
+            if call is not None and (native_call != call or resolve_identity(actor.request, attest) != actor):
                 raise ValueError('EXECUTION_IDENTITY_NOT_ATTESTED')
             return result
         return approve

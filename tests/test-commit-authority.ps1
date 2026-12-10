@@ -87,8 +87,8 @@ Write-Host "SCENARIO A: Interactive task - proposal required when no delegation"
 Assert-FileContains "A.1 INTERACTIVE_COMMIT_APPROVAL authority level defined" `
     $CommitAuth 'INTERACTIVE_COMMIT_APPROVAL'
 
-Assert-FileContains "A.2 Default is interactive proposal, not autonomous commit" `
-    $CommitAuth 'Default.*propose commits interactively|propose.*interactively.*wait for developer'
+Assert-FileContains "A.2 Default MAIN commits declared validated work without per-commit confirmation" `
+    $CommitAuth 'Default:.*MAIN[\s\S]*without a human confirmation per commit'
 
 Assert-FileContains "A.3 Commit proposal continues safe work while awaiting confirmation" `
     $CommitAuth 'Continue unrelated safe.*work.*awaiting confirmation|continue.*safe.*read.*analysis.*preparation'
@@ -102,8 +102,8 @@ Write-Host "SCENARIO B: Autonomous mission - checkpoint commits without confirma
 Assert-FileContains "B.1 AUTONOMOUS_CHECKPOINT_COMMITS authority level defined" `
     $CommitAuth 'AUTONOMOUS_CHECKPOINT_COMMITS'
 
-Assert-FileContains "B.2 Requires explicit user delegation of autonomous execution" `
-    $CommitAuth 'user has explicitly delegated autonomous execution|explicitly delegates autonomous'
+Assert-FileContains "B.2 Requires responsible MAIN and authorized project mission/scope" `
+    $CommitAuth 'responsible MAIN has a valid authorized project mission and exact declared work scope'
 
 Assert-FileContains "B.3 Continue to next action after commit without waiting" `
     $CommitAuth 'Continue to the next deterministic action without waiting|next deterministic action.*without'
@@ -297,8 +297,8 @@ Write-Host "CROSS-CHECK: safety-rules.md references commit-authority.md" -Foregr
 Assert-FileContains "X.1 safety-rules.md references commit-authority.md" `
     $SafetyRules 'commit-authority\.md'
 
-Assert-FileContains "X.2 safety-rules.md states default is interactive proposal" `
-    $SafetyRules 'interaktiv vorschlagen|propose.*interactively|interaktiv'
+Assert-FileContains "X.2 safety-rules.md states responsible host-attested MAIN commits without confirmation" `
+    $SafetyRules 'host-attestierte[\s\S]*MAIN-Agent[\s\S]*ohne[\s\S]*Bestaetigung pro Commit'
 
 Assert-FileNotContains "X.3 safety-rules.md no longer contains vague 'Autopilot-Modus' commit clause" `
     $SafetyRules 'ausser Autopilot-Modus\s+ist explizit aktiviert'

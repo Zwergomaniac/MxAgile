@@ -1,7 +1,8 @@
 # Commit Authority Policy
 
-Governs when an AI agent may create a local git commit versus when it must propose
-one for developer confirmation. Applies to all agents on all platforms.
+Governs autonomous local checkpoints by the responsible MAIN agent and separately
+approved publication. Applies to all agents on all platforms; SUBAGENT and UNKNOWN
+cannot commit or push.
 
 This policy supplements but does not replace `policies/safety-rules.md`.
 All universal safety rules apply at all times.
@@ -37,29 +38,32 @@ Epoch → canonical mxcli metadata for that SHA → semantic validation → audi
 Native identity acceptance must remain `BLOCKED_NOT_OBSERVABLE` until directly observed;
 passing synthetic tests cannot promote it to PASS.
 
-### Supported native scoped confirmation
+### Supported native autonomous checkpoints
 
-The opt-in Copilot native transport now has a default scope approval producer: an
-explicit **human terminal confirmation** through `session.ui.elicitation`. It shows the
-complete existing `MAIN_COMMIT` proposal, including resolved repository/worktree, branch,
-HEAD, run, exact paths, raw postimage hashes, index/state binding and commit message.
-The human must compare every path with the independently declared own-work scope and
-accept that exact proposal. The confirmation defaults to **No**; decline, cancel,
-unavailable UI or disconnection cannot grant authority. Model tool arguments and an
-approval-shaped JSON value are not substitutes for this native UI response. The current
-native call is re-attested after confirmation; its existing 60-second freshness limit
-still applies. A completed or stale call cannot retain approval authority.
+Default: the host-attested responsible **MAIN** agent commits its exact declared work
+scope without a human confirmation per local checkpoint. Its selected path list is the
+desired commit scope, not additional project, protected-path, secret or hook authority.
+The normal `MAIN_COMMIT` proposal binds project/worktree, branch, HEAD, run, exact paths,
+raw postimage hashes, index/state and message. A trusted independent scope issuer, when
+configured, takes precedence; an issuer denial or scope mismatch never falls back to
+self-declared scope. SUBAGENT and UNKNOWN remain DENY.
 
-Use the installed transport's fixed entry with `mxagile_native_commit`: `prepare` with
-exact declared paths → `authorize` (one human confirmation) → `preflight` → `execute`.
-Do not stage unrelated files, widen the declared scope, or use a bare shell commit to
-work around a hook denial. The existing typed approval is bound to this MAIN actor and
-proposal hash; the existing lease revalidates HEAD, index, bytes, configuration and
-Epoch, expires and is consumed once. Foreign dirty files remain protected by the normal
-commit transaction. An explicitly supplied trusted delegation provider still takes
-precedence; this default only approves normal `MAIN_COMMIT`, not metadata repairs,
-Wave finalization or push. Autonomous delegation does not by itself manufacture native
-identity or remove the confirmation from this default route.
+Use `mxagile_native_commit`: `prepare` with exact declared paths → `execute`.
+The existing execution path materializes the typed MAIN grant and consumes its one-shot
+lease automatically; no artificial human authorization round is required. Explicit
+`authorize` and `preflight` remain compatible but are not required for the default.
+Before and after scope issuance, the same active host tool call must remain freshly
+attested (at most 60 seconds old), with unchanged session/start events and arguments.
+The proposal hash, repository, HEAD, index, raw bytes, configuration, Epoch and expiry
+remain validated by the existing transaction. Only declared paths are staged/committed;
+foreign dirty, partially staged and untracked work must remain excluded and preserved.
+Never bypass a hook, include unknown staging, disable secrets checks, or infer push rights.
+
+This default approves only normal `MAIN_COMMIT`, not metadata repair, Wave finalization,
+framework recovery or push. Those special-operation scope contracts remain unchanged.
+The built-in human dialog and its wait/timeout mechanisms are removed. Projects with an
+explicit mandatory pre-commit review rule must use their trusted project-specific scope
+issuer; that rule is not inferred from arbitrary model arguments or silently bypassed.
 
 `NATIVE_MAIN_SUBAGENT_IDENTITY_NOT_OBSERVABLE` describes unavailable identity evidence.
 `NATIVE_SUBAGENT_MODEL_UNAVAILABLE` describes a separate harness/model-routing failure
@@ -237,7 +241,7 @@ resuming. All ordinary commit preconditions continue to apply afterwards.
 ### INTERACTIVE_COMMIT_APPROVAL
 
 **Use when:**
-- The user has not delegated autonomous checkpoint commit authority
+- No authorized implementation mission or bounded declared work scope exists
 - The repository or project rules explicitly require human review before commit
 - The proposed commit includes changes outside the authorized scope
 - The staged diff cannot be confidently bounded to the current mission
@@ -252,8 +256,9 @@ resuming. All ordinary commit preconditions continue to apply afterwards.
 ### AUTONOMOUS_CHECKPOINT_COMMITS
 
 **Use when ALL of the following hold:**
-- The user has explicitly delegated autonomous execution for the current mission
-- The mission or prompt authorizes cohesive commits, checkpoints, or autonomous progression
+- The responsible MAIN has a valid authorized project mission and exact declared work scope
+- Local checkpoints preserve all project, safety, hook and custody controls; a separate
+  per-commit human confirmation is not required for normal MAIN implementation work
 - The repository is on an appropriate working branch
 - The staged diff is bounded to the authorized mission scope
 - No unrelated user changes are included
@@ -305,7 +310,9 @@ The following sources are ordered from highest to lowest priority:
    autonomous local checkpoint commits for the active mission, this overrides
    project-level default "confirm before commit" instructions, subject to rules 1–2.
 
-5. **Agent defaults** — INTERACTIVE_COMMIT_APPROVAL in the absence of higher guidance.
+5. **Agent defaults** — AUTONOMOUS_CHECKPOINT_COMMITS for an attested responsible MAIN
+   with valid project scope and passed safety checks. SUBAGENT and UNKNOWN remain DENY;
+   orchestration instructions cannot substitute for missing host identity.
 
 **Key principle:** A project instruction may require confirmation by default.
 An explicit current user mission may authorize bounded local checkpoint commits
@@ -467,7 +474,9 @@ Generated project instructions MUST use conditional wording such as:
 ```
 ## Git Commit Authority
 
-Default: propose commits interactively and wait for developer confirmation.
+Default: an attested responsible MAIN commits exact declared, validated project work
+as local checkpoints without a human confirmation per commit. SUBAGENT and UNKNOWN
+hand back work and cannot commit. An explicit mandatory project review rule still applies.
 
 When the current user mission explicitly delegates autonomous local checkpoint commits:
 - Commit coherent validated changes without waiting for confirmation.
