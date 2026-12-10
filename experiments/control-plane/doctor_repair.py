@@ -932,7 +932,13 @@ def controlled_call(root, args):
                 permitted = {'REPAIR_PROPOSED', 'REPAIR_AUTHORIZED'} if args[0] == 'authorize' else {'REPAIR_AUTHORIZED'}
                 if record['state'] not in permitted:
                     fail('REPAIR_NOT_AUTHORIZED')
-                validate_proposal(root, pairs['--run-id'], record['proposal'])
+                try:
+                    validate_proposal(root, pairs['--run-id'], record['proposal'])
+                except RepairError as exc:
+                    # Only the bound authorize runner may persist the existing expiry revocation.
+                    if not (args[0] == 'authorize' and record['state'] == 'REPAIR_PROPOSED'
+                            and not record['authorization_open'] and exc.code == 'REPAIR_AUTHORIZATION_EXPIRED'):
+                        raise
         else:
             # A preview cannot write; execution below repeats all evidence scope checks.
             validate_evidence(json.loads(pairs['--evidence-json']))

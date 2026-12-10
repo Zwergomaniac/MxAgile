@@ -484,6 +484,60 @@ class BoundedRepairTests(GuardFixture):
             with self.assertRaises(repair.RepairError):
                 repair.authorize(self.root, RUN, proposal['repair_id'], proposal['proposal_hash'])
 
+    def test_expired_proposal_preview_reaches_existing_terminal_revocation(self):
+        self.corrupt()
+        proposal = self.plan()
+        args = ['authorize', '--project-root', str(self.root), '--run-id', RUN,
+                '--repair-id', proposal['repair_id'], '--proposal-hash', proposal['proposal_hash']]
+        state_before = (self.root / repair.STATE_PATH).read_bytes()
+        journal_before = (self.root / repair.JOURNAL_PATH).read_bytes()
+        artifacts_before = {path: (self.root / path).read_bytes() for path in self.original}
+        with mock.patch.object(repair, 'now', return_value=repair.parse_time(proposal['expires_at']) + 1):
+            self.assertEqual(repair.status(self.root)['state'], 'REPAIR_PROPOSED')
+            self.assertEqual(repair.controlled_call(self.root, args), 'doctor_bounded_repair')
+            self.assertEqual((self.root / repair.STATE_PATH).read_bytes(), state_before)
+            with self.assertRaisesRegex(repair.RepairError, 'REPAIR_NOT_AUTHORIZED'):
+                repair.controlled_call(self.root, ['execute', *args[1:]])
+            with self.assertRaisesRegex(repair.RepairError, 'REPAIR_AUTHORIZATION_EXPIRED'):
+                self.authorize(proposal)
+        terminal = repair.status(self.root)
+        self.assertEqual(terminal['state'], 'REPAIR_PRECONDITION_CHANGED')
+        self.assertFalse(terminal['authorization_open'])
+        self.assertEqual(terminal['audit_status'], 'RECORDED')
+        self.assertEqual(terminal['failure_code'], 'REPAIR_AUTHORIZATION_EXPIRED')
+        self.assertEqual(terminal['transitions'][-1]['state'], 'REPAIR_PRECONDITION_CHANGED')
+        receipt = repair._json(self.root, repair.STORE + '/receipt-' + proposal['repair_id'] + '.json')
+        self.assertEqual(receipt, terminal)
+        self.assertEqual((self.root / repair.JOURNAL_PATH).read_bytes(), journal_before)
+        self.assertEqual({path: (self.root / path).read_bytes() for path in self.original}, artifacts_before)
+
+    def test_expired_proposal_preview_preserves_actor_and_selector_bindings(self):
+        from execution_identity import ExecutionIdentity
+        self.corrupt()
+        proposal = self.plan()
+        args = ['authorize', '--project-root', str(self.root), '--run-id', RUN,
+                '--repair-id', proposal['repair_id'], '--proposal-hash', proposal['proposal_hash']]
+        state_before = (self.root / repair.STATE_PATH).read_bytes()
+        proof = self.proof('tool-other-actor')
+        foreign = ExecutionIdentity(proof.request, 'MAIN', 'synthetic-runtime', 'synthetic-other-execution')
+        child = ExecutionIdentity(proof.request, 'SUBAGENT', 'synthetic-runtime', 'synthetic-child',
+                                  parent_session_id='synthetic-main', delegation_id='fixture-delegation')
+        with mock.patch.object(repair, 'now', return_value=repair.parse_time(proposal['expires_at']) + 1):
+            for actor, code in ((None, 'REPAIR_EXECUTION_IDENTITY_NOT_ATTESTED'),
+                                (foreign, 'REPAIR_OWNERSHIP_NOT_PROVEN'), (child, 'REPAIR_SUBAGENT_DENIED')):
+                with self.subTest(actor=code), repair.execution_scope(self.root, RUN, actor):
+                    with self.assertRaisesRegex(repair.RepairError, code):
+                        repair.controlled_call(self.root, args)
+            for flag, value, code in (('--run-id', 'RUN-other', 'REPAIR_RUN_NOT_ATTESTED'),
+                                      ('--repair-id', 'REPAIR-' + '0' * 32, 'REPAIR_SCOPE_VIOLATION'),
+                                      ('--proposal-hash', '0' * 64, 'REPAIR_SCOPE_VIOLATION'),
+                                      ('--project-root', str(self.root / 'foreign'), 'REPAIR_SCOPE_VIOLATION')):
+                changed = list(args)
+                changed[changed.index(flag) + 1] = value
+                with self.subTest(selector=flag), self.assertRaisesRegex(repair.RepairError, code):
+                    repair.controlled_call(self.root, changed)
+        self.assertEqual((self.root / repair.STATE_PATH).read_bytes(), state_before)
+
     def _assert_drift_revokes(self, change):
         self.corrupt()
         proposal = self.plan()
