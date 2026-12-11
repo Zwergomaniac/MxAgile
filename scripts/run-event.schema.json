@@ -9,7 +9,7 @@
   "properties": {
     "schema_version": {"const": 1},
     "event_id": {"type": "string", "pattern": "^EVT-[0-9a-f]{32}$"},
-    "event_type": {"enum": ["run_started", "run_completed", "run_interrupted", "run_resumed", "run_abandoned", "lifecycle_resync_started", "lifecycle_resync_completed", "context_stale", "delivery_authorized", "delivery_blocked", "publication_requested", "child_started", "child_completed", "child_accepted", "child_partial", "child_rejected", "child_stale", "child_needs_human", "verdict_received", "gate_evaluated", "gate_invalidated", "repair_round_started", "escalation_required", "update_started", "update_partial", "update_completed", "migration_started", "migration_completed", "recovery_required", "unknown_tool_classification", "adapter_unavailable", "host_registration_missing", "event_write_failed"]},
+    "event_type": {"enum": ["run_started", "run_completed", "run_interrupted", "run_resumed", "run_abandoned", "lifecycle_resync_started", "lifecycle_resync_completed", "context_stale", "delivery_authorized", "delivery_blocked", "publication_requested", "child_started", "child_completed", "child_accepted", "child_partial", "child_rejected", "child_stale", "child_needs_human", "verdict_received", "gate_evaluated", "gate_invalidated", "repair_round_started", "escalation_required", "update_started", "update_partial", "update_completed", "migration_started", "migration_completed", "mission_started", "recovery_required", "unknown_tool_classification", "adapter_unavailable", "host_registration_missing", "event_write_failed"]},
     "event_class": {"enum": ["PROJECT_HISTORY", "RUN_AUDIT", "DIAGNOSTIC"]},
     "occurred_at": {"type": "string", "format": "date-time"},
     "sequence": {"type": "integer", "minimum": 1},

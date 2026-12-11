@@ -195,7 +195,7 @@ class ImpactTests(unittest.TestCase):
 
     def test_doctor_is_narrow(self):
         plan = impact.select(["scripts/project_compatibility.py"])
-        self.assertEqual(plan["suites"], ["test_control_plane_guard.py", "test_control_plane_phase1b.py", "test_control_plane_phase1d.py", "test_control_plane_phase2.py", "test_lifecycle_reality_contracts.py", "test_parity_gallery.py", "test_project_status.py", "test_reality_tooling.py"])
+        self.assertEqual(plan["suites"], ["test_control_plane_deadlocks.py", "test_control_plane_guard.py", "test_control_plane_phase1b.py", "test_control_plane_phase1d.py", "test_control_plane_phase2.py", "test_lifecycle_reality_contracts.py", "test_parity_gallery.py", "test_project_status.py", "test_reality_tooling.py"])
         self.assertEqual(plan["tier"], 1)
 
     def test_board_includes_consumers(self):
@@ -211,7 +211,7 @@ class ImpactTests(unittest.TestCase):
         self.assertEqual(plan["unmapped"], [])
         self.assertEqual(plan["suites"], ["test-commit-transaction.ps1", "test-control-plane-upgrade-from-baseline.ps1",
                                           "test-core-installer.ps1", "test-framework-update-recovery.ps1",
-                                          "test_bounded_authorization.py", "test_control_plane_guard.py",
+                                          "test_bounded_authorization.py", "test_control_plane_deadlocks.py", "test_control_plane_guard.py",
                                           "test_control_plane_phase1b.py", "test_control_plane_phase1c.py",
                                           "test_control_plane_phase1d.py", "test_control_plane_phase2.py",
                                           "test_doctor_bounded_repair.py", "test_invalid_reference_repair.py",
@@ -235,7 +235,7 @@ class ImpactTests(unittest.TestCase):
         plan = impact.select(["scripts/run_events.py", "scripts/run-event.schema.json"])
         self.assertEqual(plan["unmapped"], [])
         self.assertEqual(plan["tier"], 2)
-        self.assertEqual(plan["suites"], ["test-control-plane-upgrade-from-baseline.ps1", "test_control_plane_phase2.py",
+        self.assertEqual(plan["suites"], ["test-control-plane-upgrade-from-baseline.ps1", "test_control_plane_deadlocks.py", "test_control_plane_phase2.py",
                                           "test_run_activity_board.py", "test_run_events.py"])
 
     def test_post_compaction_resync_selects_resume_reconciliation_suites(self):

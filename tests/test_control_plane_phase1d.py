@@ -166,8 +166,11 @@ class WindowsLauncherTests(unittest.TestCase):
         result = windows_hook(commands["PreToolUse"], b"raw-input", self.root)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (7, b"raw-out", b"raw-error"))
         guard.unlink()
+        # A missing guard must never lock the host out: the launcher reports the
+        # inactive control plane and lets the call through (deadlock regression F1).
         result = windows_hook(commands["PreToolUse"], b"{}", self.root)
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("MxAgile control plane inactive", json.loads(result.stdout)["systemMessage"])
         self.assertNotIn(b"not recognized", result.stderr)
         settings_path = self.root / ".claude/settings.json"
         original = json.loads(settings_path.read_bytes())
@@ -184,10 +187,10 @@ class WindowsLauncherTests(unittest.TestCase):
         foreign_root.mkdir()
         (foreign_root / ".claude").mkdir()
         shutil.copy2(settings_path, foreign_root / ".claude/settings.json")
-        self.assertFalse(project_compatibility.control_plane_health(foreign_root)["claude_registration"]["fail_closed"])
-        regenerated = registered_commands(foreign_root)
-        self.assertNotEqual(regenerated["PreToolUse"], commands["PreToolUse"])
+        # The registration is project-independent: a moved or cloned project keeps a valid registration.
         self.assertTrue(project_compatibility.control_plane_health(foreign_root)["claude_registration"]["fail_closed"])
+        regenerated = registered_commands(foreign_root)
+        self.assertEqual(regenerated["PreToolUse"], commands["PreToolUse"])
 
 
 class NativeRegisteredGuardTests(Phase1BFixture):

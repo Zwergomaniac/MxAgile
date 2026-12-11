@@ -107,12 +107,30 @@ class ExecutionIdentityTests(unittest.TestCase):
                 self.assertEqual(denied['reason'], 'SUBAGENT_COMMIT_METADATA_DENIED')
 
     def test_r5_unknown_never_inherits_main_even_in_main_worktree(self):
-        for command in ('git commit -m scoped', 'git commit -m "--dry-run"', 'git commit -m "--help"',
+        for command in ('git commit -m "--dry-run" --no-verify', 'git -c core.hooksPath=/dev/null commit -m scoped',
+                        'git status; git commit -m scoped',
                         'git push origin HEAD', 'mxcli git note -p app.mpr abc --write'):
-            denied = enforcement.decide(self.root, self.payload(command))
-            self.assertEqual(denied['decision'], 'deny')
-            self.assertEqual(denied['execution_identity']['execution_role'], 'UNKNOWN')
-            self.assertEqual(denied['reason'], 'EXECUTION_IDENTITY_NOT_ATTESTED')
+            with self.subTest(command=command):
+                denied = enforcement.decide(self.root, self.payload(command))
+                self.assertEqual(denied['decision'], 'deny')
+                self.assertEqual(denied['execution_identity']['execution_role'], 'UNKNOWN')
+                self.assertEqual(denied['reason'], 'EXECUTION_IDENTITY_NOT_ATTESTED')
+
+    def test_r5b_unattested_plain_commit_asks_the_human_instead_of_inheriting_main(self):
+        # Without a host identity provider the host permission dialog is the human witness
+        # for a plain local commit. It never becomes an automatic allow.
+        for command in ('git commit -m scoped', 'git commit -m "--help"'):
+            with self.subTest(command=command):
+                result = enforcement.decide(self.root, self.payload(command))
+                self.assertEqual(result['decision'], 'ask')
+                self.assertEqual(result['execution_identity']['execution_role'], 'UNKNOWN')
+                self.assertEqual(result['reason'], 'COMMIT_REQUIRES_HOST_CONFIRMATION')
+                self.assertEqual(enforcement.hook_output(result)['hookSpecificOutput']['permissionDecision'], 'ask')
+        subagent = self.payload()
+        subagent['agent_id'] = 'AGENT-child'
+        self.assertEqual(enforcement.decide(self.root, subagent)['decision'], 'deny')
+        self.delivery.return_value = {'verdict': 'fail', 'must_findings': [{'code': 'SCOPE_NOT_AUTHORIZED'}]}
+        self.assertEqual(enforcement.decide(self.root, self.payload())['decision'], 'deny')
 
     def test_r6_serialized_spoof_missing_binding_or_stale_host_proof_fail_closed(self):
         payload = self.payload()
@@ -147,7 +165,7 @@ class ExecutionIdentityTests(unittest.TestCase):
     def test_r7_shared_worktree_does_not_confer_parent_authority(self):
         self.assertEqual(self.decide(role='MAIN')['decision'], 'allow')
         self.assertEqual(self.decide(role='SUBAGENT')['decision'], 'deny')
-        self.assertEqual(enforcement.decide(self.root, self.payload())['decision'], 'deny')
+        self.assertEqual(enforcement.decide(self.root, self.payload())['decision'], 'ask')
 
     def test_r8_handback_does_not_upgrade_child_main_resumes_with_own_identity(self):
         child = self.payload()

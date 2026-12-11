@@ -47,6 +47,10 @@
     and automated regression tests. Interactive direct-launch mode shows a summary
     and waits for keypress before making any changes.
 
+.PARAMETER ControlPlaneMode
+    Control-plane hook mode forwarded to install-core.ps1: Off, Advisory or Enforce.
+    Omitted: keep the project's recorded mode, else Advisory (reports, never blocks).
+
 .PARAMETER Wait
     Pause for a keypress before exiting. Intended for interactive/direct-launch
     scenarios (e.g. right-click "Run with PowerShell") where the window would
@@ -78,7 +82,9 @@ param (
     [string]$DistributionSource = "",
     [string]$DistributionRef = "main",
     [switch]$NonInteractive,
-    [switch]$Wait
+    [switch]$Wait,
+    [ValidateSet('', 'Off', 'Advisory', 'Enforce')]
+    [string]$ControlPlaneMode = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -314,7 +320,9 @@ try {
     # =========================================================================
     # 6. Invoke canonical installer against the target project
     # =========================================================================
-    & $canonicalInstaller `
+    $controlPlaneArgs = @{}
+    if ($ControlPlaneMode) { $controlPlaneArgs['ControlPlaneMode'] = $ControlPlaneMode }
+    & $canonicalInstaller @controlPlaneArgs `
         -ProjectRoot              $ProjectRoot `
         -ProvenanceFlavor         "core" `
         -ProvenanceCoreSource     $provenanceCoreSource `

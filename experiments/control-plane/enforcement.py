@@ -534,6 +534,8 @@ def _classify_segment(root: Path, segment: str) -> str:
         subcommand = args[script_index + 1:script_index + 2]
         if subcommand == ['repair-last-write']:
             return CANONICAL_REPAIR
+        if subcommand == ['mission-start']:
+            return LIFECYCLE_WRITE
         if _compatibility_reader(root, args, script_index):
             return READ
         if subcommand == ['auxiliary']:
@@ -975,23 +977,9 @@ def _controlled_update(facts, payload):
     if not args or not Path(args[0]).is_absolute() or Path(args[0]).resolve() not in {
             tools / 'framework_update_recovery.py', tools / 'dependency_health.py'}:
         return None
-    from projection_io import safe_path
+    from projection_io import recovery_tools_mismatch
     expected = facts.core_provenance.get('recovery_tools')
-    actual = {}
-    if not isinstance(expected, dict):
-        return None
-    for path in tools.rglob('*.py'):
-        safe_path(facts.root, path.relative_to(facts.root).as_posix())
-        actual[path.relative_to(tools).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    writer = safe_path(facts.root, '.mxagile/tools/Write-MxAgileEpochCheckpoint.ps1')
-    actual[writer.name] = hashlib.sha256(writer.read_bytes()).hexdigest()
-    helper = safe_path(facts.root, '.mxagile/tools/MxAgileAtomicReplace.ps1')
-    if helper.is_file():
-        actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
-    launcher = safe_path(facts.root, '.mxagile/tools/copilot-native-extension.mjs')
-    if launcher.is_file():
-        actual[launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
-    if actual != expected:
+    if not isinstance(expected, dict) or recovery_tools_mismatch(facts.root, expected):
         return None
     if Path(args[0]).name == 'dependency_health.py':
         from dependency_health import controlled_call as dependency_call
@@ -1119,6 +1107,30 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
                 return doctor_repair.compatibility_call(facts.root, args[1:])
             except (doctor_repair.RepairError, OSError, ValueError):
                 return None
+        elif args[1] == 'mission-start':
+            selectors = args[2:]
+            archive_previous = selectors.count('--archive-previous') == 1
+            if selectors.count('--archive-previous') > 1:
+                return None
+            selectors = [a for a in selectors if a != '--archive-previous']
+            pairs = dict(zip(selectors[::2], selectors[1::2]))
+            required = {'--project-root', '--mission-slug', '--objective', '--wave-id', '--wave-title'}
+            if (len(selectors) % 2 or len(pairs) * 2 != len(selectors) or not required <= set(pairs)
+                    or not set(pairs) <= required | {'--completion-boundary', '--format'}
+                    or pairs.get('--format', 'json') not in {'json', 'human'}):
+                return None
+            from project_compatibility import EXECUTION_PLAN, MISSION_STATE, PROCESS_STATE, mission_start_plan
+            # Validates slug, objective, Wave and the closed/archived predecessor; failures carry a code.
+            mission_start_plan(facts.root, mission_slug=pairs['--mission-slug'], objective=pairs['--objective'],
+                               wave_id=pairs['--wave-id'], wave_title=pairs['--wave-title'],
+                               completion_boundary=pairs.get('--completion-boundary', 'ACCEPTANCE_COMPLETE'),
+                               archive_previous=archive_previous)
+            verdict = guard.state_repair_authorization(facts, (MISSION_STATE, PROCESS_STATE, EXECUTION_PLAN),
+                                                       foreign_doctor_blockers_allowed=False)
+            if verdict['verdict'] != 'pass':
+                raise _CodedDenial(', '.join(f['code'] for f in verdict['must_findings']) or 'MISSION_START_BLOCKED')
+            root_arg = pairs['--project-root']
+            action = 'mission_start'
         elif args[1] == 'auxiliary':
             selectors = args[2:]
             if selectors.count('--human-confirmed') != 1 or selectors.count('--apply') != 1:
@@ -1169,27 +1181,9 @@ def _controlled_recovery(facts: guard.ProjectFacts, payload: dict[str, Any], evi
     expected = facts.core_provenance.get('recovery_tools')
     if not isinstance(expected, dict) or not expected or not tools.is_dir() or tools.is_symlink():
         return None
-    actual = {}
-    for path in tools.rglob('*.py'):
-        if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != facts.root):
-            return None
-        actual[path.relative_to(tools).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    writer = tools / 'Write-MxAgileEpochCheckpoint.ps1'
-    if not writer.is_file() or writer.is_symlink():
-        return None
-    actual[writer.name] = hashlib.sha256(writer.read_bytes()).hexdigest()
-    helper = tools / 'MxAgileAtomicReplace.ps1'
-    if helper.is_symlink():
-        return None
-    if helper.is_file():
-        actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
-    launcher = tools / 'copilot-native-extension.mjs'
-    if launcher.is_symlink():
-        return None
-    if launcher.is_file():
-        actual[launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
-    if actual != expected:
-        return None
+    from projection_io import recovery_tools_mismatch
+    if recovery_tools_mismatch(facts.root, expected):
+        return None  # decide() reports RECOVERY_TOOLS_INTEGRITY_MISMATCH with the affected files
     from project_compatibility import contract_snapshot, resync_preflight
     if not facts.core_provenance.get('artifact_contract') or contract_snapshot(facts.root) != facts.core_provenance['artifact_contract']:
         return None
@@ -1280,6 +1274,15 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
     existing = root / relative
     before = load_yaml(existing.read_text(encoding='utf-8-sig')) if existing.exists() else {}
     after = load_yaml(candidate_bytes.decode('utf-8-sig'))
+    if relative == 'planning/lifecycle/process-state.yaml':
+        mission_path = root / 'planning/mission/mission-state.yaml'
+        mission = load_yaml(mission_path.read_text(encoding='utf-8-sig')) if mission_path.is_file() else {}
+        active = mission.get('active_wave') if isinstance(mission, dict) and (mission.get('progress') or {}).get('mission', 'active') == 'active' else None
+        if (active and active in ((before or {}).get('waves') or {})
+                and active not in ((after or {}).get('waves') or {})):
+            return {'decision': 'deny', 'reason': f'CANONICAL_WRITE_WOULD_ORPHAN_ACTIVE_WAVE ({active})',
+                    'recovery': 'fix_candidate_payload', 'prevalidation': preval,
+                    'next_step': 'keep the active Wave block; change the Mission binding first (active_wave in planning/mission/mission-state.yaml) or start a new Mission'}
     if (commit_finalization.task_completion_requires_finalization(relative, before, after)
             and not commit_finalization.publication_authorized(root)):
         return {'decision': 'deny', 'reason': 'CANONICAL_FINALIZATION_REQUIRED', 'recovery': 'finalize-wave',
@@ -1303,6 +1306,143 @@ def _prevalidate_candidate(root: Path, payload: dict[str, Any]) -> dict[str, Any
     return result
 
 
+class _CodedDenial(ValueError):
+    """A deterministic denial whose code is safe to surface (never an internal exception name)."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+MISSION_START_CODES = {'MISSION_SLUG_INVALID', 'MISSION_OBJECTIVE_REQUIRED', 'WAVE_ID_INVALID', 'WAVE_TITLE_REQUIRED',
+                       'MISSION_STILL_OPEN', 'MISSION_ARCHIVE_REQUIRED', 'MISSION_ID_ALREADY_USED',
+                       'PROCESS_STATE_UNREADABLE', 'WAVE_ALREADY_REGISTERED', 'MISSION_START_CANDIDATE_INVALID'}
+HUMAN_OVERRIDE = 'Human override: restart Claude Code with MXAGILE_CONTROL_PLANE=advisory (or off)'
+
+
+def _plain_git_commit(payload: dict[str, Any]) -> bool:
+    """One direct `git commit ...` without global options, shell chaining or hook bypass."""
+    try:
+        tokens = [_strip(token) for token in _shell_tokens(str((payload.get('tool_input') or {}).get('command') or ''))]
+    except ValueError:
+        return False
+    if len(tokens) < 2 or tokens[:2] != ['git', 'commit'] or any(token and all(char in ';&|<>\n' for char in token) for token in tokens):
+        return False
+    return not any(token in {'--no-verify', '-n'} or token.startswith('--no-verify') for token in tokens[2:])
+
+
+def _unchanged_framework_payload(root: Path, relative: str) -> bool:
+    """A distributed tool whose bytes still equal installed provenance (EOL-insensitive) may be staged."""
+    normalized = relative.replace('\\', '/')
+    if not normalized.casefold().startswith('.mxagile/tools/'):
+        return False
+    try:
+        from projection_io import digest_matches, safe_path
+        provenance = json.loads((root / '.mxagile/state/core-provenance.json').read_text(encoding='utf-8-sig'))
+        expected = (provenance.get('recovery_tools') or {}).get(normalized[len('.mxagile/tools/'):])
+        path = safe_path(root, normalized)
+        return bool(expected) and path.is_file() and digest_matches(path.read_bytes(), expected)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _state_repair_verdict(facts: guard.ProjectFacts, target: str, run_id: str) -> dict[str, Any] | None:
+    """Integrity-only lane for artifacts named by an open contract-migration decision (host-confirmed).
+
+    Mission/process state keeps the normal binding and its validated rebind contract; a new mission uses
+    mission-start. Other Doctor-blocked artifacts keep the bound repair route (doctor_repair.py).
+    """
+    record = (facts.migration_state or {}).get('contract_migration') or {}
+    decisions = {str(item.get('source_path')) for item in record.get('decision_references') or [] if isinstance(item, dict)}
+    if not (record.get('status') == 'NEEDS_HUMAN' and target in decisions):
+        return None
+    return guard.state_repair_authorization(facts, (target,), run_id)
+
+
+def _next_step(root: Path, result: dict[str, Any], payload: dict[str, Any]) -> str:
+    """One executable next step (exact command with paths) or the human decision it needs."""
+    from project_compatibility import mission_start_command, resync_command
+    reason = str(result.get('reason') or '')
+    codes = set(re.findall(r'[A-Z][A-Z0-9_]{3,}', reason))
+    tools = root / '.mxagile/tools'
+    control = tools / 'control-plane'
+    doctor = f'python -B {tools / "project_compatibility.py"} doctor --project-root {root} --blocking-only --format json'
+    steps = []
+    if codes & {'CANONICAL_SOURCE_MISSING', 'MISSION_WAVE_REQUIRED', 'MISSION_NOT_ACTIVE', 'WAVE_NOT_REGISTERED', 'WAVE_PLAN_MISSING'}:
+        try:
+            mission = guard._load_yaml(root, 'planning/mission/mission-state.yaml', None, [], []) if (root / 'planning/mission/mission-state.yaml').is_file() else {}
+        except Exception:
+            mission = {}
+        state = (mission.get('progress') or {}).get('mission') if isinstance(mission, dict) else None
+        if state == 'blocked':
+            steps.append('resolve the blocker, then set progress.mission back to active in planning/mission/mission-state.yaml (schema-valid Edit is allowed)')
+        elif codes & {'WAVE_NOT_REGISTERED', 'WAVE_PLAN_MISSING'} and mission:
+            steps.append('restore the active Wave block in planning/lifecycle/process-state.yaml (schema-valid Write is allowed) or start a new Mission')
+        else:
+            steps.append('ask the user for the Mission objective, then run: '
+                         + mission_start_command(root, archive_previous=state in ('complete', 'archived')))
+    if 'CONTRACT_MIGRATION_NEEDS_HUMAN' in codes:
+        try:
+            record = (guard.load_project_facts(root).migration_state or {}).get('contract_migration') or {}
+            paths = sorted({str(item.get('source_path')) for item in record.get('decision_references') or [] if isinstance(item, dict)})
+        except Exception:
+            paths = []
+        steps.append('open contract-migration decisions' + (f" ({', '.join(paths[:6])})" if paths else '')
+                     + ': show each to the user, write the decided schema-valid content (host dialog), then run: '
+                     + f'python -B {tools / "project_compatibility.py"} migrate --apply-safe --project-root {root} --format json')
+    if 'DOCTOR_BLOCKED' in codes:
+        steps.append('repair the blocking canonical file(s) through the bound repair route: '
+                     f'python -B {control / "doctor_repair.py"} propose --project-root {root} --run-id <RUN-id> '
+                     '(then authorize/execute as it reports); list them: ' + doctor)
+    if codes & {'HEAD_STALE', 'BRANCH_STALE', 'EPOCH_MISSION_MISMATCH', 'CONTEXT_STALE_AFTER_UPDATE', 'CONTEXT_STALE_AFTER_HUMAN_RESOLUTION',
+                'AUXILIARY_INTERRUPTION_REQUIRES_RESYNC', 'EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED'} or result.get('recovery') == 'resync':
+        steps.append('re-sync the Context Epoch: ' + resync_command(root))
+    if 'MUTATION_PHASE_BLOCKED' in codes:
+        steps.append('human decision: approve the Wave transition to implementing (planning/lifecycle/process-state.yaml) before implementation writes')
+    if 'EXECUTION_IDENTITY_NOT_ATTESTED' in codes:
+        steps.append('human: run this Git command yourself outside the agent, then re-sync: ' + resync_command(root))
+    if codes & {'SUBAGENT_COMMIT_DENIED', 'SUBAGENT_PUSH_DENIED', 'SUBAGENT_COMMIT_METADATA_DENIED', 'DIAGNOSTIC_CHILD_MUTATION_FORBIDDEN'}:
+        steps.append('hand the change back to the main agent; children never commit, push or mutate as diagnostics')
+    if 'BOUND_HEAD_TRANSITION_REQUIRED' in codes:
+        steps.append(f'use the bound route: python -B {control / "head_transition.py"} --project-root {root} execute --run-id <RUN-id> -- <git arguments>')
+    if 'HEAD_TRANSITION_INCOMPLETE' in codes:
+        steps.append(f'inspect .mxagile/state/runs/head-transition.json, then: python -B {control / "head_transition.py"} --project-root {root} resume --transition-id <id> (or abort)')
+    if 'BOUND_HEAD_TRANSITION_AUTHORIZATION_REQUIRED' in codes:
+        steps.append('stage explicit project paths; changed framework runtime/state under .mxagile/state, .mxagile/tools or .concord is committed by the human or the bounded update route')
+    if codes & {'COMMIT_FINALIZATION_PENDING', 'COMMIT_FINALIZATION_METADATA_DEGRADED'}:
+        steps.append(f'inspect: python -B {control / "commit_finalization.py"} --project-root {root} status --id <finalization-id>')
+    if 'FRAMEWORK_SESSION_RESTART_REQUIRED' in codes:
+        steps.append('human: restart Claude Code, then confirm the restart (framework_update_recovery.py acknowledge-restart --human-confirmed)')
+    if 'RESTART_RECOVERY_LOOP' in codes:
+        steps.append(f'human (outside the agent): python -B {tools / "framework_update_recovery.py"} reset-restart-loop --project-root {root} --human-confirmed --human-reference USER-<name>, then restart Claude Code')
+    if codes & {'CHILD_HANDOFF_MISSING', 'CHILD_HANDOFF_UNAVAILABLE', 'CHILD_HANDOFF_NOT_CANONICAL'}:
+        steps.append('write children need a delegation handoff (.mxagile/policies/agent-delegation.md) and MXAGILE_HANDOFF:<path> in the prompt; '
+                     f'read-only diagnostics: python -B {control / "child_contract.py"} diagnostic-handoff --project-root {root} --task "<task>" --source-paths <paths> --main-profile MID --read-only')
+    if 'CANONICAL_WRITE_PREVALIDATION_FAILED' in codes or 'CANONICAL_WRITE_NOT_PROJECTABLE' in codes:
+        steps.append('correct the candidate so it satisfies its schema; check it read-only with: '
+                     f'python -B {tools / "project_compatibility.py"} validate-write --project-root {root} --target-path <relative path> --candidate-file <candidate file>')
+    if codes & MISSION_START_CODES:
+        steps.append('fix the mission-start arguments: ' + mission_start_command(root, archive_previous='MISSION_ARCHIVE_REQUIRED' in codes))
+    if 'TASKSTOP_RESOURCE_NOT_OWNED' in reason:
+        steps.append('only tasks started in this session can be stopped by the agent; ask the user to stop other processes')
+    command = str((payload.get('tool_input') or {}).get('command') or '')
+    if '.mxagile/tools' in command.replace('\\', '/') or '.mxagile\\tools' in command:
+        try:
+            from projection_io import recovery_tools_mismatch
+            mismatch = recovery_tools_mismatch(root, guard.load_project_facts(root).core_provenance.get('recovery_tools'))
+        except Exception:
+            mismatch = []
+        if mismatch:
+            steps.append('RECOVERY_TOOLS_INTEGRITY_MISMATCH (' + '; '.join(mismatch[:5])
+                         + f') - human: re-run install-core.ps1 -ProjectRoot {root} (Core sync)')
+    if not steps:
+        steps.append('report this denial and its reason to the user; do not retry variants of the same call')
+    # Order by dependency: migration decisions and Doctor blockers gate mission-start and re-sync.
+    first = ('open contract-migration decisions', 'repair the blocking canonical file')
+    steps.sort(key=lambda step: 0 if step.startswith(first) else 1)
+    return ' ; '.join(dict.fromkeys(steps))
+
+
 def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostBoundaryEvidence | None = None) -> dict[str, Any]:
     root = Path(project_root).resolve()
     requested_run_id = os.environ.get("MXAGILE_RUN_ID", "")
@@ -1315,6 +1455,7 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
             result = {'operation_class': IMPLEMENTATION_WRITE, 'detail': 'invalid ' + payload['tool_name'], 'decision': 'deny',
                       'reason': 'CANONICAL_WRITE_PREVALIDATION_FAILED: ' + code,
                       'recovery': 'fix_candidate_payload',
+                      'next_step': 'send a complete Write/Edit payload (file_path inside the project, full content or old/new strings)',
                       'event': {'type': 'delivery_blocked', 'run_id': run_id, 'operation_class': IMPLEMENTATION_WRITE}}
             _persist_event(root, result, payload, run_id)
             return result
@@ -1327,9 +1468,19 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
     from execution_identity import identity_request, resolve_identity, summary, critical_denial
     identity = resolve_identity(identity_request(root, run_id, payload),
                                 evidence.attest_execution_identity if evidence else None)
+    host_confirmation = None
     if critical_operation := _commit_critical_operation(payload):
         result['execution_identity'] = summary(identity)
         identity_denial = critical_denial(critical_operation, identity)
+        attestor_supplied = bool(evidence and evidence.attest_execution_identity)
+        self_declared = any(key in payload for key in ('execution_role', 'execution_id', 'agent_id', 'agent_type', 'delegation_id', 'parent_session_id'))
+        if (identity_denial == 'EXECUTION_IDENTITY_NOT_ATTESTED' and critical_operation == 'COMMIT'
+                and not attestor_supplied and not self_declared and payload.get('tool_name') == 'Bash'
+                and _plain_git_commit(payload)):
+            # The host permission dialog is answered by the human, never by the model: it is the witness
+            # for a local commit when no host identity provider exists. Push and metadata stay denied.
+            identity_denial = None
+            host_confirmation = 'COMMIT_REQUIRES_HOST_CONFIRMATION'
     if identity_denial:
         result.update(decision='deny', reason=identity_denial, recovery='supported_host_required')
     elif payload.get('agent_type') == 'mxagile-diagnostic-agent' and op_class != READ:
@@ -1385,7 +1536,11 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
             else:
                 with doctor_repair.execution_scope(root, run_id, identity):
                     recovery = _controlled_recovery(facts, payload, evidence)
-                if recovery:
+                if recovery == 'mission_start':
+                    op_class = LIFECYCLE_WRITE
+                    result.update({'operation_class': op_class, 'decision': 'ask', 'controlled_recovery': recovery,
+                                   'reason': 'MISSION_START_REQUIRES_HUMAN_CONFIRMATION', 'recovery': 'human_resolution'})
+                elif recovery:
                     op_class = {'human_resolution': HUMAN_RESOLUTION_WRITE, 'auxiliary_write': AUXILIARY_WRITE,
                                 'auxiliary_evidence_write': EVIDENCE_WRITE, 'update_discovery': UPDATE_DISCOVERY, 'dependency_health': UPDATE_DISCOVERY,
                                 'update_preflight': UPDATE_DISCOVERY, 'update_recovery': UPDATE_RECOVERY,
@@ -1422,6 +1577,14 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                     verdict = guard.delivery_authorization(authorization_facts, op_class, run_id,
                                                           require_implementing=op_class in DELIVERY_CRITICAL,
                                                           validated_mission_rebind=validated_mission_rebind)
+                    if (verdict["verdict"] != "pass" and preval_outcome
+                            and preval_outcome.get("decision") == "prevalidated"):
+                        lane = _state_repair_verdict(facts, preval_outcome["target_path"], run_id)
+                        if lane is not None and lane["verdict"] == "pass":
+                            verdict = lane
+                            result['state_repair'] = preval_outcome["target_path"]
+                            if any(item.get('code') == 'DECISION_REQUIRED_REPAIR' for item in lane.get('should_findings', [])):
+                                host_confirmation = 'DECISION_REQUIRED_REPAIR_REQUIRES_HUMAN_CONFIRMATION'
                     if verdict["verdict"] == "pass":
                         if preval_outcome and preval_outcome.get("decision") == "prevalidated":
                             from project_compatibility import record_last_canonical_write
@@ -1452,7 +1615,10 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                                 'BOUNDED_REPAIR_UNAVAILABLE', 'BOUNDED_REPAIR_NO_JOURNAL', 'BOUNDED_REPAIR_SCOPE_MISMATCH',
                                 'BOUNDED_REPAIR_NOT_BLOCKED', 'BOUNDED_REPAIR_MULTIPLE_TARGETS', 'BOUNDED_REPAIR_CANDIDATE_INVALID',
                                 'STALE_BOUNDED_REPAIR_PLAN', 'BOUNDED_REPAIR_POSTCHECK_FAILED'}
+            resolution_codes |= MISSION_START_CODES
             code = getattr(exc, 'code', None)
+            if isinstance(exc, _CodedDenial):
+                resolution_codes.add(code)
             if str(exc) in {'COMMIT_FINALIZATION_PENDING', 'COMMIT_FINALIZATION_METADATA_DEGRADED'}:
                 code = str(exc)
                 resolution_codes.add(code)
@@ -1464,6 +1630,8 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
             elif code == 'RESTART_RECOVERY_LOOP':
                 recovery_action = 'inspect'
             elif code and (code.startswith('UPDATE_') or code.startswith('STALE_UPDATE_')):
+                recovery_action = 'inspect'
+            elif isinstance(exc, _CodedDenial):
                 recovery_action = 'inspect'
             result.update({'decision': 'deny', 'reason': code if code in resolution_codes or isinstance(exc, doctor_repair.RepairError) else f'GUARD_UNAVAILABLE: {type(exc).__name__}',
                            'recovery': recovery_action})
@@ -1491,7 +1659,7 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
                     targets.update(resolved)
                 elif any(Path(token.replace('\\\\', '/')).name.lower() in {'git', 'git.exe'} for token in tokens):
                     raise TargetResolutionError('GIT_CONTEXT_NOT_BOUND')
-            if any(protected(path) for path in targets):
+            if any(protected(path) and not _unchanged_framework_payload(root, path) for path in targets):
                 result.update(decision='deny', reason='BOUND_HEAD_TRANSITION_AUTHORIZATION_REQUIRED', recovery='bounded_update_completion')
         except (TargetResolutionError, OSError, ValueError) as exc:
             result.update(decision='deny', reason=str(exc), recovery='inspect')
@@ -1499,6 +1667,13 @@ def decide(project_root: str | Path, payload: dict[str, Any], *, evidence: HostB
             and payload.get('tool_name') == 'Bash' and op_class == INTEGRATION_MUTATION
             and re.search(r'\bgit(?:\.exe)?\b.*\b(?:pull|merge|rebase|cherry-pick)\b', detail)):
         result.update(decision='deny', reason='BOUND_HEAD_TRANSITION_REQUIRED: use the installed head_transition.py execute route; another epoch resync does not authorize a bare Git command', recovery='inspect')
+    if host_confirmation and result['decision'] == 'allow':
+        result.update(decision='ask', reason=host_confirmation, recovery='human_resolution')
+    if result['decision'] == 'deny' and not result.get('next_step'):
+        try:
+            result['next_step'] = _next_step(root, result, payload)
+        except Exception:  # advice must never turn a denial into a crash
+            result['next_step'] = 'report this denial and its reason to the user; do not retry variants of the same call'
     result["event"] = {
         "type": ('recovery_required' if result.get('controlled_recovery') else ("child_started" if op_class == CHILD_SPAWN else "delivery_authorized")) if result["decision"] == "allow" and op_class in ENFORCED
         else ("delivery_blocked" if result["decision"] == "deny" else ("publication_requested" if op_class == PUBLICATION else None)),
@@ -1513,6 +1688,8 @@ def hook_output(result: dict[str, Any]) -> dict[str, Any] | None:
     if result["decision"] == "allow" and result["operation_class"] not in ENFORCED:
         return None
     reason = result["reason"] + (f" | recovery: {result['recovery']}" if result.get("recovery") else "")
+    if result["decision"] == "deny":
+        reason += (f" | next: {result['next_step']}" if result.get("next_step") else "") + f" | {HUMAN_OVERRIDE}"
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": result["decision"],
@@ -1546,6 +1723,8 @@ def observe_canonical_write(root: Path, payload: dict[str, Any]) -> None:
 
 
 def main() -> int:
+    requested = os.environ.get('MXAGILE_CONTROL_PLANE', '').strip().lower()
+    mode = 'off' if requested in ('off', '0', 'false', 'disabled') else requested if requested in ('advisory', 'enforce') else 'enforce'
     try:
         sys.stdin.reconfigure(encoding='utf-8', errors='strict')
         raw = sys.stdin.read(1_000_000)
@@ -1557,13 +1736,29 @@ def main() -> int:
             return 0
         if sys.argv[1:]:
             raise ValueError('Unknown enforcement operation')
+        if str(guard.SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(guard.SCRIPTS_DIR))
+        from project_compatibility import control_plane_mode
+        mode = control_plane_mode(root)
+        if mode == 'off':
+            return 0
         output = hook_output(decide(root, payload))
+        if mode == 'advisory' and output and output['hookSpecificOutput']['permissionDecision'] == 'deny':
+            # Advisory never blocks and never pre-approves: the host's normal permission flow continues.
+            output = {'systemMessage': 'MxAgile control plane (advisory, not blocking): '
+                      + output['hookSpecificOutput']['permissionDecisionReason'].removeprefix('MxAgile control plane: ')}
     except Exception as exc:
         if sys.argv[1:] == ['--post-tool-use']:
             print(f'MxAgile canonical write attestation unavailable: {getattr(exc, "code", type(exc).__name__)}', file=sys.stderr)
             return 2
-        output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                         "permissionDecisionReason": f"MxAgile control plane: GUARD_UNAVAILABLE: {type(exc).__name__}"}}
+        if mode == 'off':
+            return 0
+        text = f"GUARD_UNAVAILABLE: {type(exc).__name__} | next: report this to the user; do not retry variants of the same call"
+        if mode == 'advisory':
+            output = {'systemMessage': 'MxAgile control plane (advisory, not blocking): ' + text}
+        else:
+            output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": f"MxAgile control plane: {text} | {HUMAN_OVERRIDE}"}}
     if output:
         print(json.dumps(output))
     return 0

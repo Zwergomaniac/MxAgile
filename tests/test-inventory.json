@@ -1733,5 +1733,20 @@
     "ModifiesGlobalState": false,
     "ParallelSafe": true,
     "Reason": "Phase 1C structured Claude PreToolUse registration in GUID temp settings files: fresh, idempotent rerun, foreign hooks and unrelated settings preserved, outdated entry replaced and moved first, invalid JSON / mixed group / non-array PreToolUse stay byte-identical with UNKNOWN_OWNERSHIP, -Remove keeps foreign groups."
+  },
+  {
+    "File": "test-bash-installer-linux.ps1",
+    "Tier": 2,
+    "FastGate": false,
+    "NetworkRequired": false,
+    "RealMxcliRequired": false,
+    "CreatesSubprocesses": true,
+    "FilesystemFixture": true,
+    "UsesGit": true,
+    "UsesSharedCache": false,
+    "UsesFixedTempPath": false,
+    "ModifiesGlobalState": false,
+    "ParallelSafe": true,
+    "Reason": "Linux/macOS bash installer into a GUID temp fixture with a stub mxcli: projection generator relative paths, project-independent control-plane registration and persisted advisory default mode; reports NOT_RUN on Windows."
   }
 ]

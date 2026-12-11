@@ -3677,18 +3677,34 @@ CONTROL_PLANE_COMPONENTS = ('guard.py', 'enforcement.py', 'child_contract.py', '
                            'run_events.py', 'run-event.schema.json')
 CONTROL_PLANE_MARKER = '.mxagile/tools/control-plane/enforcement.py'
 CONTROL_PLANE_REQUIRED_MATCHERS = ('Write', 'Edit', 'Bash', 'Agent', 'mcp__')
-_CONTROL_PLANE_LAUNCHER = '''import base64,os,subprocess,sys
-root=base64.b64decode(sys.argv[1],validate=True).decode('utf-8')
-target=sys.argv[2]
-args=sys.argv[3:]
+CONTROL_PLANE_MODES = ('off', 'advisory', 'enforce')
+CONTROL_PLANE_MODE_ENV = 'MXAGILE_CONTROL_PLANE'
+# The launcher carries no project path: a committed .claude/settings.json stays valid on every
+# clone, machine and folder. It never exits 2 itself; only a real guard verdict may block.
+_CONTROL_PLANE_LAUNCHER = '''import json,os,subprocess,sys
+target=sys.argv[1] if len(sys.argv)>1 else ''
+args=sys.argv[2:]
+pre=target=='.mxagile/tools/control-plane/enforcement.py' and args==[]
+def inactive(text):
+    if pre:
+        print(json.dumps({'systemMessage':'MxAgile control plane inactive: '+text}))
+    sys.exit(0)
+if not ((target=='.mxagile/tools/control-plane/enforcement.py' and args in ([],['--post-tool-use']))
+        or (target=='.mxagile/tools/framework_update_recovery.py' and args==['session-start'])):
+    inactive('unrecognized hook registration; re-run install-core.ps1 to repair .claude/settings.json.')
+if os.environ.get('MXAGILE_CONTROL_PLANE','').strip().lower() in ('off','0','false','disabled'):
+    sys.exit(0)
+root=os.environ.get('CLAUDE_PROJECT_DIR') or ''
 if not os.path.isabs(root):
-    sys.exit(2)
-if target=='.mxagile/tools/control-plane/enforcement.py' and args in ([],['--post-tool-use']):
-    pass
-elif target=='.mxagile/tools/framework_update_recovery.py' and args==['session-start']:
-    args+=['--project-root',root]
-else:
-    sys.exit(2)
+    root=probe=os.getcwd()
+    while not os.path.isfile(os.path.join(probe,target)) and os.path.dirname(probe)!=probe:
+        probe=os.path.dirname(probe)
+    if os.path.isfile(os.path.join(probe,target)):
+        root=probe
+if not os.path.isfile(os.path.join(root,target)):
+    inactive(target+' is not installed under '+root+'; re-run install-core.ps1 for this project.')
+if target.endswith('framework_update_recovery.py'):
+    args=args+['--project-root',root]
 env=os.environ.copy()
 env['CLAUDE_PROJECT_DIR']=root
 sys.exit(subprocess.call([sys.executable,'-B',os.path.join(root,target),*args],env=env))
@@ -3696,17 +3712,33 @@ sys.exit(subprocess.call([sys.executable,'-B',os.path.join(root,target),*args],e
 
 
 def control_plane_hook_commands(root: Path) -> dict[str, str]:
+    """Canonical hook commands; project-independent so the registration survives moves and clones."""
     if not root.is_absolute():
         raise ValueError('Absolute canonical registration root required')
-    encoded_root = base64.b64encode(str(root.resolve()).encode('utf-8')).decode('ascii')
     encoded_launcher = base64.b64encode(_CONTROL_PLANE_LAUNCHER.encode('utf-8')).decode('ascii')
     # Encoded data avoids shell interpolation; the child inherits raw stdin/stdout/stderr.
-    prefix = f'''python -I -B -c "import base64;exec(base64.b64decode('{encoded_launcher}'))" {encoded_root}'''
+    prefix = f'''python -I -B -c "import base64;exec(base64.b64decode('{encoded_launcher}'))"'''
     return {
         'PreToolUse': f'{prefix} {CONTROL_PLANE_MARKER}',
         'PostToolUse': f'{prefix} {CONTROL_PLANE_MARKER} --post-tool-use',
         'SessionStart': f'{prefix} .mxagile/tools/framework_update_recovery.py session-start',
     }
+
+
+def control_plane_mode(root: Path) -> str:
+    """Effective mode: the host environment (human-only) wins over the installed provenance."""
+    requested = os.environ.get(CONTROL_PLANE_MODE_ENV, '').strip().lower()
+    if requested in ('0', 'false', 'disabled'):
+        requested = 'off'
+    if requested in CONTROL_PLANE_MODES:
+        return requested
+    try:
+        provenance = json.loads((root / '.mxagile/state/core-provenance.json').read_text(encoding='utf-8-sig'))
+        installed = str(provenance.get('control_plane_mode') or '').strip().lower() if isinstance(provenance, dict) else ''
+    except (OSError, ValueError):
+        installed = ''
+    # Installations that predate the mode keep their historical enforcing behavior.
+    return installed if installed in CONTROL_PLANE_MODES else 'enforce'
 
 
 def control_plane_health(root: Path) -> dict:
@@ -3764,9 +3796,9 @@ def control_plane_health(root: Path) -> dict:
         finding('CONFIG_UNKNOWN_OWNERSHIP', '.claude/settings.json hook ownership is ambiguous or unparseable.')
     else:
         if not registration['command_target_present']:
-            finding('ADAPTER_FILE_MISSING', 'Registered command points to a missing adapter; the hook blocks every matched call (exit 2).')
+            finding('ADAPTER_FILE_MISSING', 'Registered command points to a missing adapter; the launcher reports enforcement inactive.')
         if not registration['fail_closed']:
-            finding('REGISTRATION_NOT_FAIL_CLOSED', 'Registered command is not the exact canonical root-bound launcher.')
+            finding('REGISTRATION_NOT_FAIL_CLOSED', 'Registered command is not the exact canonical launcher (for example a legacy root-bound one); re-run install-core.ps1.')
         if not registration['matcher_complete']:
             finding('REGISTRATION_MATCHER_INCOMPLETE', 'Matcher does not cover Write/Edit/Bash/Agent/mcp__ tools.')
         if not registration['python_available']:
@@ -3842,9 +3874,120 @@ def board_smoke_exit_code(doctor_code: int, smoke: dict | None, *, required: boo
     return doctor_code
 
 
+MISSION_STATE = 'planning/mission/mission-state.yaml'
+PROCESS_STATE = 'planning/lifecycle/process-state.yaml'
+EXECUTION_PLAN = 'planning/execution-waves.md'
+MISSION_ARCHIVE_DIR = 'planning/mission/archive'
+MISSION_CLOSED_STATES = ('complete', 'archived')
+MISSION_SLUG_PATTERN = r'[a-z0-9]+(?:-[a-z0-9]+)*'
+
+
+def resync_command(root: Path) -> str:
+    """Exact canonical Context Epoch writer route accepted by the control plane."""
+    return (f'pwsh -NoProfile -File {root / ".mxagile/tools/Write-MxAgileEpochCheckpoint.ps1"} '
+            f'-ProjectRoot {root} -PreserveEvidence')
+
+
+def mission_start_command(root: Path, *, archive_previous: bool = False) -> str:
+    """Exact framework-owned Mission start route; placeholders are filled by the agent from the user's request."""
+    return (f'python -B {root / ".mxagile/tools/project_compatibility.py"} mission-start --project-root {root} '
+            '--mission-slug <slug> --objective "<objective>" --wave-id W01 --wave-title "<title>"'
+            + (' --archive-previous' if archive_previous else '') + ' --format json')
+
+
+def mission_start_plan(root: Path, *, mission_slug: str, objective: str, wave_id: str, wave_title: str,
+                       completion_boundary: str = 'ACCEPTANCE_COMPLETE', archive_previous: bool = False,
+                       today: str | None = None) -> dict[str, Any]:
+    """Validate and render one atomic Mission start without writing (bootstrap or after a closed Mission)."""
+    from projection_io import safe_path
+    from wave_ids import is_wave_id, planned_wave_ids
+    root = root.resolve()
+    if not isinstance(mission_slug, str) or not re.fullmatch(MISSION_SLUG_PATTERN, mission_slug or ''):
+        raise ResolutionFailure('MISSION_SLUG_INVALID')
+    if not isinstance(objective, str) or not objective.strip() or '\n' in objective:
+        raise ResolutionFailure('MISSION_OBJECTIVE_REQUIRED')
+    if not is_wave_id(wave_id):
+        raise ResolutionFailure('WAVE_ID_INVALID')
+    if not isinstance(wave_title, str) or not wave_title.strip() or '\n' in wave_title:
+        raise ResolutionFailure('WAVE_TITLE_REQUIRED')
+    day = today or datetime.date.today().isoformat()
+    mission_path = safe_path(root, MISSION_STATE)
+    process_path = safe_path(root, PROCESS_STATE)
+    plan_path = safe_path(root, EXECUTION_PLAN)
+    previous = load_yaml(mission_path.read_text(encoding='utf-8-sig')) if mission_path.is_file() else None
+    archive_target = None
+    if previous is not None:
+        state = ((previous.get('progress') or {}).get('mission') if isinstance(previous, dict) else None) or 'active'
+        if state not in MISSION_CLOSED_STATES:
+            raise ResolutionFailure('MISSION_STILL_OPEN')
+        if not archive_previous:
+            raise ResolutionFailure('MISSION_ARCHIVE_REQUIRED')
+        base = f'{MISSION_ARCHIVE_DIR}/{day}-mission-state'
+        archive_target, suffix = f'{base}.yaml', 2
+        while safe_path(root, archive_target).exists():
+            archive_target, suffix = f'{base}-{suffix}.yaml', suffix + 1
+    mission_id = f'MISSION-{day}-{mission_slug}'
+    if isinstance(previous, dict) and previous.get('mission_id') == mission_id:
+        raise ResolutionFailure('MISSION_ID_ALREADY_USED')
+    mission = {
+        'schema_version': 1, 'mission_id': mission_id, 'created_at': day, 'objective': objective.strip(),
+        'completion_boundary': completion_boundary,
+        'criteria': {'lifecycle_derived': {name: {'required': True, 'status': 'pending'}
+                                           for name in ('implementation', 'verification', 'acceptance')}},
+        'active_wave': wave_id, 'waves_in_scope': [wave_id], 'progress': {'mission': 'active'},
+    }
+    process = load_yaml(process_path.read_text(encoding='utf-8-sig')) if process_path.is_file() else {'waves': {}}
+    if not isinstance(process, dict) or not isinstance(process.get('waves') or {}, dict):
+        raise ResolutionFailure('PROCESS_STATE_UNREADABLE')
+    waves = dict(process.get('waves') or {})
+    if wave_id in waves:
+        raise ResolutionFailure('WAVE_ALREADY_REGISTERED')
+    waves[wave_id] = {'phase': 'discovery', 'gates': {'gate_to_refinement': {'result': 'not_recorded'},
+                                                       'gate_to_ready': {'result': 'not_recorded'}}}
+    process = {**process, 'waves': waves}
+    plan_text = plan_path.read_text(encoding='utf-8-sig') if plan_path.is_file() else '# Execution Waves\n'
+    if wave_id not in planned_wave_ids(plan_text):
+        plan_text = plan_text.rstrip('\n') + f'\n\n## Wave {wave_id} - {wave_title.strip()}\n'
+    rendered = {MISSION_STATE: yaml.safe_dump(mission, sort_keys=False, allow_unicode=True),
+                PROCESS_STATE: yaml.safe_dump(process, sort_keys=False, allow_unicode=True),
+                EXECUTION_PLAN: plan_text}
+    for relative in (MISSION_STATE, PROCESS_STATE):
+        errors = schema_errors(relative, load_yaml(rendered[relative]))
+        if errors:
+            raise ResolutionFailure('MISSION_START_CANDIDATE_INVALID')
+    return {'mission_id': mission_id, 'wave_id': wave_id, 'archive_target': archive_target, 'files': rendered}
+
+
+def start_mission(root: Path, **request: Any) -> dict[str, Any]:
+    """Apply one Mission start atomically per file; the Context Epoch is re-synced by its canonical writer next."""
+    from projection_io import safe_path
+    root = root.resolve()
+    plan = mission_start_plan(root, **request)
+    if plan['archive_target']:
+        target = safe_path(root, plan['archive_target'])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(safe_path(root, MISSION_STATE), target)
+    for relative, text in plan['files'].items():
+        path = safe_path(root, relative)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_replace(path, text.encode('utf-8'))
+    try:
+        _, events = _auxiliary_runtime()
+        events.append_event(root, 'mission_started', run_id=os.environ.get('MXAGILE_RUN_ID') or 'RUN-mission-start',
+                            actor='project_compatibility', host='mxagile',
+                            payload={'mission_id': plan['mission_id'], 'wave_id': plan['wave_id'],
+                                     'archived': plan['archive_target']})
+        audit = 'RECORDED'
+    except Exception:  # audit availability is reported separately from the applied state
+        audit = 'UNAVAILABLE'
+    return {'result': 'MISSION_STARTED', 'mission_id': plan['mission_id'], 'active_wave': plan['wave_id'],
+            'phase': 'discovery', 'archived_previous': plan['archive_target'], 'audit': audit,
+            'next_action': 'context_resync', 'next_command': resync_command(root)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Project compatibility Doctor and scoped contract recovery.', allow_abbrev=False)
-    parser.add_argument('command', choices=['doctor', 'repair', 'contract-snapshot', 'migrate', 'resolve', 'auxiliary', 'resync-preflight', 'validate-write', 'repair-last-write', 'delivery-preflight'], nargs='?', default='doctor')
+    parser.add_argument('command', choices=['doctor', 'repair', 'contract-snapshot', 'migrate', 'resolve', 'auxiliary', 'resync-preflight', 'validate-write', 'repair-last-write', 'delivery-preflight', 'mission-start'], nargs='?', default='doctor')
     parser.add_argument('--project-root', type=Path, default=Path.cwd())
     parser.add_argument('--format', choices=['json', 'human'], default='human')
     mode = parser.add_mutually_exclusive_group()
@@ -3870,6 +4013,12 @@ def main() -> int:
     parser.add_argument('--auxiliary-request')
     parser.add_argument('--board-smoke', action='store_true',
                         help='after the Doctor run, also run the bounded Board smoke (opt-in; Doctor exit codes 0/1/2 are kept, exit 4 on a failed smoke)')
+    parser.add_argument('--mission-slug', default='')
+    parser.add_argument('--objective', default='')
+    parser.add_argument('--wave-id', default='')
+    parser.add_argument('--wave-title', default='')
+    parser.add_argument('--completion-boundary', default='ACCEPTANCE_COMPLETE')
+    parser.add_argument('--archive-previous', action='store_true')
     parser.add_argument('--require-board-smoke', action='store_true',
                         help='like --board-smoke, but an UNAVAILABLE smoke (no browser) also exits 4')
     args = parser.parse_args()
@@ -3904,8 +4053,20 @@ def main() -> int:
         parser.error('Auxiliary accepts only its bounded request and dry-run or confirmed apply authorization.')
     if args.command == 'resolve' and (args.apply or args.apply_safe or args.plan_hash or args.candidate_dir or args.board_smoke or args.require_board_smoke or (args.dry_run and any(resolution_request.values()))):
         parser.error('Resolve accepts only a bound resolution or a read-only --dry-run.')
+    mission_selectors = (args.mission_slug, args.objective, args.wave_id, args.wave_title, args.archive_previous)
+    if args.command != 'mission-start' and any(mission_selectors):
+        parser.error('Mission start selectors require mission-start.')
+    if args.command == 'mission-start' and (args.apply or args.apply_safe or args.plan_hash or args.candidate_dir
+                                            or args.board_smoke or args.require_board_smoke or any(resolution_request.values())):
+        parser.error('mission-start accepts only its Mission selectors.')
     run_smoke = args.board_smoke or args.require_board_smoke
     try:
+        if args.command == 'mission-start':
+            result = start_mission(root, mission_slug=args.mission_slug, objective=args.objective,
+                                   wave_id=args.wave_id, wave_title=args.wave_title,
+                                   completion_boundary=args.completion_boundary, archive_previous=args.archive_previous)
+            print(json.dumps(public_recovery_view(result), sort_keys=True, indent=2))
+            return 0
         if args.command == 'validate-write':
             if not args.target_path or not args.candidate_file:
                 parser.error('validate-write requires --target-path and --candidate-file.')

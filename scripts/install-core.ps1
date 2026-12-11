@@ -24,7 +24,13 @@ param (
     [switch]$ResumeUpdate,
 
     # Explicit opt-in: run the bounded Board smoke after the Doctor handoff (never implied by CI or updates).
-    [switch]$BoardSmoke
+    [switch]$BoardSmoke,
+
+    # Control-plane hook mode. Omitted: keep the recorded mode, else Advisory (reports, never blocks).
+    # Off removes the MxAgile hook registration; Enforce blocks denied calls. The host environment
+    # variable MXAGILE_CONTROL_PLANE (off|advisory|enforce) always overrides it at runtime.
+    [ValidateSet('', 'Off', 'Advisory', 'Enforce')]
+    [string]$ControlPlaneMode = ''
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,6 +55,15 @@ $ownsUpdateTransaction = $false
 $transaction = $null
 . (Join-Path $PSScriptRoot 'update-transaction.ps1')
 
+function Get-MxAgileTextDigest {
+    # Identical to projection_io.text_digest: SHA-256 over the bytes with CRLF folded to LF.
+    param([string]$Path)
+    $latin1 = [Text.Encoding]::GetEncoding(28591)  # byte-preserving 1:1 mapping
+    $folded = $latin1.GetBytes($latin1.GetString([IO.File]::ReadAllBytes($Path)).Replace("`r`n", "`n"))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return -join ($sha.ComputeHash($folded) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+}
+
 function Invoke-CoreProjectionResume {
     param([string]$Root, [bool]$DeferCompatibility)
     $python = Get-Command python -ErrorAction Stop
@@ -66,16 +81,12 @@ validate_sources([str(root/'.mxagile'/name) for name in ('skills','agents','sche
 core=json.loads((root/'.mxagile/state/core-provenance.json').read_text(encoding='utf-8-sig'))
 assert re.fullmatch('[a-f0-9]{40}', core.get('commit',''))
 assert contract_snapshot(root)==core.get('artifact_contract')
-actual={}
+from projection_io import recovery_tools_mismatch
 for path in (root/'.mxagile/tools').rglob('*.py'):
  relative=path.relative_to(root).as_posix()
  assert safe_file(root,relative)==path
- actual[path.relative_to(root/'.mxagile/tools').as_posix()]=hashlib.sha256(path.read_bytes()).hexdigest()
-writer=root/'.mxagile/tools/Write-MxAgileEpochCheckpoint.ps1'
-actual[writer.name]=hashlib.sha256(writer.read_bytes()).hexdigest()
-helper=root/'.mxagile/tools/MxAgileAtomicReplace.ps1'
-if helper.is_file(): actual[helper.name]=hashlib.sha256(helper.read_bytes()).hexdigest()
-assert actual==core.get('recovery_tools')
+mismatch=recovery_tools_mismatch(root, core.get('recovery_tools'))
+assert not mismatch, 'Recovery tools differ from provenance: '+'; '.join(mismatch)
 assert (root/'.mxagile/skills').is_dir()
 repository=str(Path(sys.argv[2]).parent)
 commit=core['commit']
@@ -905,12 +916,35 @@ try {
         Copy-Item -LiteralPath $runEventFile.Source -Destination (Join-Path $controlPlaneDest $runEventFile.Name) -Force
     }
     Write-Host '[OK] Distributed .mxagile/tools/control-plane/ (guard, adapter, acceptor, run-event writer/schema).'
-    $hookRegistration = & (Join-Path $PSScriptRoot 'Register-MxAgileControlPlaneHook.ps1') -SettingsPath (Join-Path $ProjectRoot '.claude\settings.json')
+    $effectiveControlPlaneMode = $ControlPlaneMode.ToLowerInvariant()
+    if (-not $effectiveControlPlaneMode) {
+        $recordedProvenance = Join-Path $ProjectRoot '.mxagile/state/core-provenance.json'
+        try {
+            $recorded = if (Test-Path -LiteralPath $recordedProvenance -PathType Leaf) { Get-Content -LiteralPath $recordedProvenance -Raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
+            if ($recorded -and $recorded.PSObject.Properties.Name -contains 'control_plane_mode' -and $recorded.control_plane_mode -in @('off', 'advisory', 'enforce')) {
+                $effectiveControlPlaneMode = $recorded.control_plane_mode
+            }
+        } catch { }
+    }
+    if (-not $effectiveControlPlaneMode) { $effectiveControlPlaneMode = 'advisory' }
+    $settingsPath = Join-Path $ProjectRoot '.claude\settings.json'
+    if ($effectiveControlPlaneMode -eq 'off') {
+        $hookRegistration = & (Join-Path $PSScriptRoot 'Register-MxAgileControlPlaneHook.ps1') -SettingsPath $settingsPath -Remove
+    } else {
+        $hookRegistration = & (Join-Path $PSScriptRoot 'Register-MxAgileControlPlaneHook.ps1') -SettingsPath $settingsPath
+    }
     $hookStatus = ($hookRegistration | ConvertFrom-Json).status
     if ($hookStatus -eq 'UNKNOWN_OWNERSHIP') {
         Write-Host "[WARN] CONTROL_PLANE_HOOK: UNKNOWN_OWNERSHIP - .claude/settings.json left unchanged; enforcement is NOT active." -ForegroundColor Yellow
+    } elseif ($effectiveControlPlaneMode -eq 'off') {
+        Write-Host "[OK] CONTROL_PLANE_HOOK: $hookStatus (mode off; no MxAgile hook registered)."
     } else {
-        Write-Host "[OK] CONTROL_PLANE_HOOK: $hookStatus (Claude Code PreToolUse)."
+        $hookPython = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $hookPython) {
+            Write-Host "[WARN] CONTROL_PLANE_HOOK: INACTIVE_NO_PYTHON - registered, but 'python' is not on PATH; Claude Code treats the failing hook as non-blocking, so the control plane is NOT active. Provide 'python' (e.g. python-is-python3)." -ForegroundColor Yellow
+        } else {
+            Write-Host "[OK] CONTROL_PLANE_HOOK: $hookStatus (Claude Code PreToolUse, mode $effectiveControlPlaneMode)."
+        }
     }
 
     $mxcliResolverSource = Join-Path $PSScriptRoot "Resolve-MxAgileMxcli.ps1"
@@ -1083,14 +1117,15 @@ try {
     if ($ProvenanceFlavor -and $ProvenanceFlavor -notin @('core', 'company-layer')) { $productFlavor = $ProvenanceFlavor }
     $effectiveFlavor = if ($productFlavor) { $productFlavor } elseif ($ProvenanceFlavor) { $ProvenanceFlavor } else { $previousFlavor }
     $hasCompanyLayers = ($ProvenanceFlavor -eq 'company-layer') -or $CompanyLayerSource -or @(Get-ChildItem -LiteralPath (Join-Path $destMxAgile 'layers') -Directory -ErrorAction SilentlyContinue).Count -gt 0
+    # EOL-normalized text digests (projection_io.text_digest): a later Git CRLF/LF conversion keeps tool identity.
     $recoveryTools = [ordered]@{}
     foreach ($tool in (Get-ChildItem -LiteralPath $destToolsDir -Filter '*.py' -Recurse -File)) {
         $relative = [System.IO.Path]::GetRelativePath($destToolsDir, $tool.FullName).Replace('\', '/')
-        $recoveryTools[$relative] = (Get-FileHash -LiteralPath $tool.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $recoveryTools[$relative] = Get-MxAgileTextDigest $tool.FullName
     }
-    $recoveryTools['Write-MxAgileEpochCheckpoint.ps1'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'Write-MxAgileEpochCheckpoint.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $recoveryTools['MxAgileAtomicReplace.ps1'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'MxAgileAtomicReplace.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $recoveryTools['copilot-native-extension.mjs'] = (Get-FileHash -LiteralPath (Join-Path $destToolsDir 'copilot-native-extension.mjs') -Algorithm SHA256).Hash.ToLowerInvariant()
+    foreach ($extra in @('Write-MxAgileEpochCheckpoint.ps1', 'MxAgileAtomicReplace.ps1', 'copilot-native-extension.mjs')) {
+        $recoveryTools[$extra] = Get-MxAgileTextDigest (Join-Path $destToolsDir $extra)
+    }
     $coreProv = [ordered]@{
         schema_version        = "1"
         activation_state      = 'CORE_APPLIED_PROJECTIONS_PENDING'
@@ -1100,6 +1135,7 @@ try {
         artifact_contract     = Get-CoreArtifactContract -Root $ProjectRoot
         previous_artifact_contract = $previousArtifactContract
         recovery_tools        = $recoveryTools
+        control_plane_mode    = $effectiveControlPlaneMode
         source                = $ProvenanceCoreSource
         source_type           = $ProvenanceCoreSourceType
         source_identity       = $stableSourceIdentity

@@ -480,7 +480,10 @@ def _base_checks(
         findings.append(_finding("BRANCH_STALE", "Current branch differs from the Context Epoch.", "fail", recovery="resync"))
     checkpoint_head = str(repository.get("commit") or "")
     if not checkpoint_head or not (facts.head or "").startswith(checkpoint_head):
-        findings.append(_finding("HEAD_STALE", "Current HEAD differs from the Context Epoch.", "fail", recovery="resync"))
+        if repository.get("branch") == facts.branch and _head_advanced_without_lifecycle_change(facts.root, checkpoint_head, facts.head):
+            findings.append(_finding("HEAD_ADVANCED", "HEAD advanced by descendant commits that leave lifecycle, planning and framework state unchanged; the Context Epoch is re-synced lazily.", "advisory", recovery="resync"))
+        else:
+            findings.append(_finding("HEAD_STALE", "Current HEAD differs from the Context Epoch.", "fail", recovery="resync"))
 
     for blocker in facts.mission.get("blockers") or []:
         radius = blocker.get("blast_radius")
@@ -506,6 +509,83 @@ def _base_checks(
         f"context_branch:{repository.get('branch', 'unknown')}",
     ])
     return findings, checked, wave
+
+
+# Paths whose change makes a Context Epoch genuinely stale; other descendant commits only advance HEAD.
+EPOCH_SENSITIVE_PREFIXES = ("planning/", "requirements/", "specs/", "sprints/", ".mxagile/", ".concord/")
+
+
+def _head_advanced_without_lifecycle_change(root: Path, checkpoint_head: str, head: str | None) -> bool:
+    """True only for a same-branch fast-forward whose commits touch no Epoch-sensitive path."""
+    if (not checkpoint_head or not re.fullmatch(r"[0-9a-f]{7,40}", checkpoint_head)
+            or not head or not re.fullmatch(r"[0-9a-f]{40}", head)):
+        return False
+    try:
+        ancestor = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", checkpoint_head, head],
+                                  capture_output=True, text=True, timeout=10)
+        if ancestor.returncode != 0:
+            return False
+        changed = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--no-renames", checkpoint_head, head],
+                                 capture_output=True, text=True, timeout=10, check=True).stdout.splitlines()
+        reflog = subprocess.run(["git", "-C", str(root), "reflog", "show", "-n", "200", "--format=%H %gs", "HEAD"],
+                                capture_output=True, text=True, timeout=10, check=True).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    # Only local commits qualify. A merge, pull, rebase, reset or cherry-pick that moved HEAD
+    # still needs the bound head-transition route, even when it fast-forwards.
+    if not reflog or not reflog[0].startswith(head + " "):
+        return False  # the observed HEAD must be the repository's current reflog head
+    reached = False
+    for line in reflog:
+        sha, _, subject = line.partition(" ")
+        if sha.startswith(checkpoint_head) or checkpoint_head.startswith(sha):
+            reached = True
+            break
+        if not re.match(r"commit(?: \(amend\))?: ", subject):
+            return False
+    if not reached:
+        return False
+    return not any(path.startswith(EPOCH_SENSITIVE_PREFIXES) or path in {"AGENT.md", "AGENTS.md", "CLAUDE.md"}
+                   for path in changed)
+
+
+# Findings that a canonical Context Epoch re-sync resolves; they never block re-establishing canonical state.
+RESYNC_CLASS_CODES = {"CONTEXT_STALE_AFTER_UPDATE", "CONTEXT_STALE_AFTER_HUMAN_RESOLUTION",
+                      "AUXILIARY_INTERRUPTION_REQUIRES_RESYNC", "EPOCH_CHECKPOINT_TIMEZONE_MIGRATION_REQUIRED"}
+LIFECYCLE_STATE_TARGETS = ("planning/mission/mission-state.yaml", "planning/lifecycle/process-state.yaml")
+
+
+def state_repair_authorization(facts: ProjectFacts, targets: list[str] | tuple[str, ...], request_id: str = "host-pretool-state-repair",
+                               *, foreign_doctor_blockers_allowed: bool = True) -> dict[str, Any]:
+    """Integrity-only authorization for writes that (re)establish canonical state.
+
+    Mission/Wave/Epoch binding is intentionally not required: it is the state being repaired. Update,
+    migration, HEAD-transition, canonical-repair and commit-finalization barriers still apply.
+    """
+    findings, checked = _lifecycle_integrity(facts)
+    blocking_paths = {str(item.get("source_path")) for item in facts.doctor_diagnostics}
+    record = (facts.migration_state or {}).get("contract_migration") or {}
+    decision_paths = {str(item.get("source_path")) for item in record.get("decision_references") or [] if isinstance(item, dict)}
+    kept = []
+    for finding in findings:
+        if finding["code"] in RESYNC_CLASS_CODES or finding["code"] == "DOCTOR_PARTIAL":
+            continue
+        if finding["code"] == "CONTRACT_MIGRATION_NEEDS_HUMAN" and targets and set(targets) <= decision_paths:
+            # Writing the artifact the open decision names is how that decision is carried out; the
+            # caller turns it into a host confirmation, so the human still makes the decision.
+            kept.append(_finding("DECISION_REQUIRED_REPAIR", "The write resolves an open contract-migration decision and needs human confirmation.", "advisory", ".mxagile/migration/state.yaml", "human_resolution"))
+            continue
+        if finding["code"] == "DOCTOR_BLOCKED" and (foreign_doctor_blockers_allowed or (blocking_paths and blocking_paths <= set(targets))):
+            continue
+        kept.append(finding)
+    from commit_finalization import pending
+    if pending(facts.root):
+        kept.append(_finding("COMMIT_FINALIZATION_PENDING", "Bound wave finalization must resume before another mutation.", "unavailable", recovery="resume"))
+    kept.append(_finding("STATE_REPAIR_LANE", "Canonical state may be (re)established without the Mission/Wave/Epoch binding it defines.", "advisory"))
+    request = {"request_id": request_id, "gate_id": "GATE-mutation-STATE_REPAIR",
+               "mission_id": facts.mission.get("mission_id"), "wave_id": facts.mission.get("active_wave")}
+    checked.append("state_repair:" + ",".join(sorted(targets)))
+    return _finish(facts, request, "mutation", kept, checked)
 
 
 def _scope_matches(path: str, grants: list[str]) -> bool:

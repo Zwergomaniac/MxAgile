@@ -268,7 +268,7 @@ def append_event(
 def event_class_for(event_type: str) -> str:
     if event_type in {"unknown_tool_classification", "adapter_unavailable", "host_registration_missing", "event_write_failed"}:
         return "DIAGNOSTIC"
-    if event_type in {"lifecycle_resync_completed", "update_started", "update_partial", "update_completed", "migration_started", "migration_completed"}:
+    if event_type in {"lifecycle_resync_completed", "update_started", "update_partial", "update_completed", "migration_started", "migration_completed", "mission_started"}:
         return "PROJECT_HISTORY"
     return "RUN_AUDIT"
 
