@@ -1,0 +1,35 @@
+{
+  "source_repository": "MxAgile",
+  "source_commit": "93866ce3a341a1b0d507829174dce660f6703aef",
+  "paths": [
+    "products/MxMocketeer",
+    ".mxagile/schemas/business-flow.schema.json",
+    ".mxagile/schemas/test-contract.schema.json",
+    "scripts/mermaid_generator.py"
+  ],
+  "files": {
+    ".mxagile/schemas/business-flow.schema.json": "40a31123134a6f28eec0326bebf0755a8fa35ca0cee7dcb5272c4e56a52c46d0",
+    ".mxagile/schemas/test-contract.schema.json": "bb4562deb0779bf4372831907c2175c362b28d5add29e858ce1ece3e48ac8c64",
+    "products/MxMocketeer/README.md": "434159c1f1fed069b376fef35f5cd7e38e4836b150542ff5e085d966c4876df0",
+    "products/MxMocketeer/agent-builder-setup.md": "1d69797206e8ab6cfbd85f359baf6ced813bd9946ddb149dfb20737f3a36dbe9",
+    "products/MxMocketeer/future-plan-next-steps.md": "2ea0ed2cba73789776dc8861950f6405a4e162e51c39a08807b72e841d59d0cb",
+    "products/MxMocketeer/interaction-coverage-audit.md": "036dbfe0016cf1ed645026ebb141fc3a0305201bf7d926b557c65ebfc12f64ec",
+    "products/MxMocketeer/knowledge-migration.md": "5ac8ddad67c7965eafa67d52ec4c6ae3d7c324f1f9e0ed9ec95f00f95c8d81f6",
+    "products/MxMocketeer/scripts/verify_functional_contract.py": "08f025a62feeba20bb397b7e72436e67eb35c7c87347f65b72ab25b450e2d67c",
+    "products/MxMocketeer/skills/mocketeer-business-flows/SKILL.md": "67e5b9840aca8dbe96081d1e8dd1191a6724b96ad47f96466acc520fe79956bc",
+    "products/MxMocketeer/skills/mocketeer-design-contract/SKILL.md": "940030aefa255e9d86641146d007436c4ee45096da1dad5deae79dc0d261d7a1",
+    "products/MxMocketeer/skills/mocketeer-discovery/SKILL.md": "bf68d58ad12e280ada0e46097e212ac59b1441629a7c8205164a10f408fc9b8d",
+    "products/MxMocketeer/skills/mocketeer-handoff/SKILL.md": "1837f131cda66e61fb61985da8794f931a618730278c7e0fad8e0673c2a9d13f",
+    "products/MxMocketeer/skills/mocketeer-mockup-generation/SKILL.md": "10bc8d46dba26540541691582a3fd6a82bc009dc9c75bfa478f7ada74a4b2918",
+    "products/MxMocketeer/skills/mocketeer-mockup-generation/assets/golden-mockup.txt": "0073ed3812079ec2d97017b73451ecf562e541e00cc92d6966f0d7dab00ec409",
+    "products/MxMocketeer/skills/mocketeer-preservation/SKILL.md": "a047988d221d7df4c1d3b711fc12a056b62442d3e795346de94609d784e34142",
+    "products/MxMocketeer/skills/mocketeer-refinement/SKILL.md": "27b783f838309715847d889d47ced00543d1f5eaf42d1697854dd4487e73d48c",
+    "products/MxMocketeer/suggested-prompts.md": "7c93b7a403ce9e93590d9a84b9dd5137f2df7ce4fce738c9f2f9b7727a5a18f0",
+    "products/MxMocketeer/system-prompt.md": "118979fae210febef9d79fed2a81abfe1d27b8d0a427bdd3a9db0b6c2601cc31",
+    "products/MxMocketeer/tests/preservation-acceptance.md": "b4d62a20a5dad5d1f350d2c5620b4e50526bc47bdbb5b8ccb610428fa9d8e590",
+    "products/MxMocketeer/tests/test-mocketeer-validation.ps1": "92aaead672b8510acda194a0ad3aa593924ba8a3347072fd05f4f6a9b11c5d9e",
+    "products/MxMocketeer/tests/test-transformations.ps1": "838a9defe898fc1d7b991957324eb136e8a04436cd9ecc79b9f18fa0d070b718",
+    "products/MxMocketeer/tests/test_mocketeer_skills.py": "8526cf8ae6dca226550e6d541385872e8310c9b6e3862f9500255162154a3248",
+    "scripts/mermaid_generator.py": "67a3868d7d4be4af89d230e09c67cf67a12a88a47998073d79e9ab91dd80edf7"
+  }
+}

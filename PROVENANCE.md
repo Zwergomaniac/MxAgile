@@ -1,0 +1,64 @@
+# Provenance
+
+Source: MxAgile repository, commit in `vendor.lock.json` (`93866ce`, 2026-12-10).
+Toolkit conventions referenced (not copied): mxcli-project-toolkit `a6c135f`.
+mx-office behaviour referenced (not copied): mx-office `02cae77`.
+
+## Carried verbatim
+
+| Path | Why |
+|---|---|
+| `products/MxMocketeer/**` | The Mocketeer product. Its files are the physical source of the Microsoft Copilot agent (prompt length limit, two-field skill frontmatter, `.txt` golden asset), so they are not condensed or reworded. |
+| `.mxagile/schemas/business-flow.schema.json` | `verify_functional_contract.py` reads it at runtime (`parents[3]/.mxagile/schemas/…`); without it, flow checks degrade silently. |
+| `.mxagile/schemas/test-contract.schema.json` | Defines the proof-point shape the verifier emits; a product test validates against it. |
+| `scripts/mermaid_generator.py` | Named in contracts' `_flows_note` as the way to render flows. |
+
+Two vendored product tests still need MxAgile Core files the extension does not carry; `tests/run.py`
+deselects them and prints them as NOT RUN with the reason:
+`test_framework_keeps_only_canonical_mocketeer_sources` (Core projections and generator) and
+`test_debt_generates_existing_tc_schema_candidates_without_html_authority` (Core skill
+`verification-plan.md`).
+
+## Condensed for the toolkit
+
+### `skills/mocketeer-contract-intake.md` and `skills/mocketeer-contract-map.md`
+
+From `.mxagile/policies/design-contract-intake.md` (652 lines), `mockup-lifecycle.md`,
+`agents/mocketeer-agent.md`, and the Design Contract skill.
+
+Kept:
+- the three layers of a mockup and the rule to read the contract, not only the picture;
+- exactly one `mocketeer-spec` block; malformed JSON stops intake; schema versions 1 / 1.0 / 1.1;
+- source and project identity are separate; equal ids are a collision risk, never identity;
+  source ids stay namespaced and live in an id map;
+- the status mapping (confirmed, derived, recommendation, assumption, conflicting, open,
+  accepted risk, rejected, superseded);
+- `can[]` / `cannot[]` exactly as written; omitted = unknown; `cannot` → negative proof;
+  no `System.UserRole.Name` string checks;
+- the four-part decision qualification test;
+- every source acceptance criterion is accounted for;
+- `mendix_candidates` only when `confirmed: true`, as hints;
+- handoff readiness is an upstream assertion; prototype PASS never proves the app;
+  `required_consumer_verification` becomes test-plan debt;
+- obsolete or superseded intent never authorises deleting built functionality;
+- intake results COMPLETE / PARTIAL / FAILED / TRACEABILITY_ERROR;
+- the mockup is read-only for the consuming agent.
+
+Changed to fit the toolkit:
+- story specifications, canonical REQ/SPEC/TASK files and `design_contract_provenance` →
+  BRD use cases, `PROJECT.md` rows and `design/mockups/<id>/id-map.md`;
+- "consume CONFIRMED_BY_STAKEHOLDER directly" → recorded as ASSUMED with the source cited and
+  confirmed by the user at the next gate, because the toolkit counts a decision as CONFIRMED
+  only when the user answered it in chat;
+- revision impact propagation → one CR row per revision (`change-intake.md`);
+- DECISION REQUIRED blockers → the gate's question batch; nothing blocks an agent.
+
+Left behind (MxAgile Core lifecycle, not needed with the toolkit): canonical id allocation
+algorithm, Refinement/Verifying phases, test-contract and verification-plan materialisation,
+Doctor checks of the id map, `access_dimensions` vocabulary (revisit with M2/M3).
+
+## New in the extension
+
+- `bin/mocketeer-extract.py` — written for the extension (MxAgile had extraction only inside
+  `build_artifact_index.py` and `mermaid_generator.py`).
+- `bin/vendor-into-brain.py`, `bin/vendor-from-mxagile.py`, `tests/`, `examples/company-brain/`.
