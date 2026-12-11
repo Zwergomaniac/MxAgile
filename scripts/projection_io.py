@@ -40,6 +40,56 @@ def safe_path(root, relative):
     return current
 
 
+RECOVERY_TOOL_EXTRAS = ('Write-MxAgileEpochCheckpoint.ps1', 'MxAgileAtomicReplace.ps1', 'copilot-native-extension.mjs')
+
+
+def text_digest(data):
+    """SHA-256 over text bytes with CRLF folded to LF, so a Git EOL conversion keeps the identity."""
+    return hashlib.sha256(bytes(data).replace(b'\r\n', b'\n')).hexdigest()
+
+
+def digest_matches(data, expected):
+    """Accept the EOL-normalized digest and the historical raw digest of older provenance records."""
+    return isinstance(expected, str) and expected in (hashlib.sha256(data).hexdigest(), text_digest(data))
+
+
+def recovery_tools_mismatch(root, expected):
+    """Installed recovery tools that differ from provenance; [] when they match.
+
+    Every .py under .mxagile/tools still counts (an unexpected module could shadow an import),
+    but line-ending conversions no longer invalidate an unchanged tool.
+    """
+    root = Path(root)
+    if not isinstance(expected, dict) or not expected:
+        return ['recovery_tools: provenance missing']
+    try:
+        tools = safe_path(root, '.mxagile/tools')
+        if not tools.is_dir():
+            return ['.mxagile/tools: missing']
+        files = {}
+        for path in tools.rglob('*.py'):
+            safe_path(root, path.relative_to(root).as_posix())
+            files[path.relative_to(tools).as_posix()] = path
+        for name in RECOVERY_TOOL_EXTRAS:
+            path = safe_path(root, '.mxagile/tools/' + name)
+            if path.is_file():
+                files[name] = path
+    except (OSError, ValueError) as exc:
+        return [f'.mxagile/tools: {exc}']
+    if tools.is_symlink():
+        return ['.mxagile/tools: symlink']
+    linked = sorted(name + ': symlink' for name, path in files.items()
+                    if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != root and root in parent.parents))
+    if linked:
+        return linked
+    if RECOVERY_TOOL_EXTRAS[0] not in files:
+        return [RECOVERY_TOOL_EXTRAS[0] + ': missing']
+    mismatched = {name + (': unexpected' if name in files else ': missing') for name in set(files) ^ set(expected)}
+    mismatched.update(name + ': changed' for name, path in files.items()
+                      if name in expected and not digest_matches(path.read_bytes(), expected[name]))
+    return sorted(mismatched)
+
+
 def validate_sources(roots):
     for value in roots:
         root = Path(value).absolute()

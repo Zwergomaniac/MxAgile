@@ -135,6 +135,21 @@ if ($FinalizationId) {
     if ($finalizationContext.state -ne 'READY_FOR_RESYNC') { throw 'CF_CHECKPOINT_PREFLIGHT_FAILED' }
 }
 
+function Test-MxAgileToolDigest {
+    # Same identity as projection_io.digest_matches: raw SHA-256 (historical) or CRLF-folded text digest.
+    param([string]$Path, $Expected)
+    if (-not ($Expected -is [string]) -or -not $Expected) { return $false }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $raw = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+        if ($raw -eq $Expected) { return $true }
+        $latin1 = [Text.Encoding]::GetEncoding(28591)  # byte-preserving 1:1 mapping
+        $folded = $latin1.GetBytes($latin1.GetString($bytes).Replace("`r`n", "`n"))
+        return ((-join ($sha.ComputeHash($folded) | ForEach-Object { $_.ToString('x2') })) -eq $Expected)
+    } finally { $sha.Dispose() }
+}
+
 $atomicReplaceHelper = Join-Path $PSScriptRoot 'MxAgileAtomicReplace.ps1'
 if (-not (Test-Path -LiteralPath $atomicReplaceHelper -PathType Leaf)) { throw 'ATOMIC_REPLACE_HELPER_UNAVAILABLE' }
 $coreProvenancePath = Join-Path $ProjectRoot '.mxagile/state/core-provenance.json'
@@ -143,13 +158,13 @@ if (Test-Path -LiteralPath $coreProvenancePath -PathType Leaf) {
     if ($core.PSObject.Properties.Name -contains 'artifact_contract') {
         if ($core.PSObject.Properties.Name -notcontains 'recovery_tools' -or
             $core.recovery_tools.PSObject.Properties.Name -notcontains 'MxAgileAtomicReplace.ps1' -or
-            (Get-FileHash -LiteralPath $atomicReplaceHelper -Algorithm SHA256).Hash.ToLowerInvariant() -ne $core.recovery_tools.'MxAgileAtomicReplace.ps1') {
+            -not (Test-MxAgileToolDigest $atomicReplaceHelper $core.recovery_tools.'MxAgileAtomicReplace.ps1')) {
             throw 'RECOVERY_TOOL_INTEGRITY_FAILED: atomic Replace helper refused.'
         }
         $compatibilityTool = Join-Path $ProjectRoot '.mxagile/tools/project_compatibility.py'
         if (-not $core.artifact_contract -or -not (Test-Path -LiteralPath $compatibilityTool -PathType Leaf)) { throw 'CONTRACT_IDENTITY_NOT_OBSERVABLE: re-sync refused.' }
         if ($core.PSObject.Properties.Name -notcontains 'recovery_tools' -or
-            (Get-FileHash -LiteralPath $compatibilityTool -Algorithm SHA256).Hash.ToLowerInvariant() -ne $core.recovery_tools.'project_compatibility.py') {
+            -not (Test-MxAgileToolDigest $compatibilityTool $core.recovery_tools.'project_compatibility.py')) {
             throw 'RECOVERY_TOOL_INTEGRITY_FAILED: re-sync refused.'
         }
         $python = Get-Command python -ErrorAction SilentlyContinue
@@ -202,7 +217,7 @@ if ((Test-Path -LiteralPath $coreProvenancePath -PathType Leaf) -and
     $runtimeHelper -eq (Join-Path $ProjectRoot '.mxagile/tools/local_runtime_exclusions.py')) {
     if ($core.PSObject.Properties.Name -notcontains 'recovery_tools' -or
         $core.recovery_tools.PSObject.Properties.Name -notcontains 'local_runtime_exclusions.py' -or
-        (Get-FileHash -LiteralPath $runtimeHelper -Algorithm SHA256).Hash.ToLowerInvariant() -ne $core.recovery_tools.'local_runtime_exclusions.py') {
+        -not (Test-MxAgileToolDigest $runtimeHelper $core.recovery_tools.'local_runtime_exclusions.py')) {
         throw 'RECOVERY_TOOL_INTEGRITY_FAILED: local runtime provisioning refused.'
     }
 }

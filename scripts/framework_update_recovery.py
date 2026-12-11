@@ -521,20 +521,9 @@ def prepare_restart(root, update_id, human_reference, human_confirmed, run_id):
 
 
 def verify_recovery_tools(root, core):
-    tools = safe_path(root, '.mxagile/tools')
-    actual = {}
-    for path in tools.rglob('*.py'):
-        safe_path(root, path.relative_to(root).as_posix())
-        actual[path.relative_to(tools).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    writer = safe_path(root, '.mxagile/tools/Write-MxAgileEpochCheckpoint.ps1')
-    actual[writer.name] = hashlib.sha256(writer.read_bytes()).hexdigest()
-    helper = safe_path(root, '.mxagile/tools/MxAgileAtomicReplace.ps1')
-    if helper.is_file():
-        actual[helper.name] = hashlib.sha256(helper.read_bytes()).hexdigest()
-    launcher = safe_path(root, '.mxagile/tools/copilot-native-extension.mjs')
-    if launcher.is_file():
-        actual[launcher.name] = hashlib.sha256(launcher.read_bytes()).hexdigest()
-    if actual != core.get('recovery_tools') or compatibility.contract_snapshot(root) != core.get('artifact_contract'):
+    # EOL-normalized comparison: a Git CRLF/LF conversion of an unchanged tool is not tampering.
+    from projection_io import recovery_tools_mismatch
+    if recovery_tools_mismatch(root, core.get('recovery_tools')) or compatibility.contract_snapshot(root) != core.get('artifact_contract'):
         fail('UPDATE_RECOVERY_STATE_INVALID')
 
 
@@ -588,6 +577,46 @@ def acknowledge_restart(root, update_id=None, human_reference=None, human_confir
                             payload={'recovery': 'resync', 'source_commit': value['commit'], 'update_id': update_id})
     return {'result': 'RESTART_ACKNOWLEDGED', 'update_id': update_id, 'run_id': run_id,
             'contract_reads': restart_status(root)['contract_reads'], 'delivery_authorized': False}
+
+
+def reset_restart_loop(root, human_reference=None, human_confirmed=False, run_id=None):
+    """Human-confirmed exit from RESTART_RECOVERY_LOOP.
+
+    The loop state (restart acknowledged while a restart is still required) is
+    rejected by state() on every read, so no other route can repair it. The reset
+    returns the record to plain RESTART_REQUIRED; acknowledge-restart then runs
+    the normal, audited acknowledgement after a real host restart.
+    """
+    run_id = run_id or os.environ.get('MXAGILE_RUN_ID') or new_identity('RUN')
+    authorization(human_confirmed, human_reference, run_id)
+    _, events = compatibility._auxiliary_runtime()
+    events._safe_event_dir(root, create=True)
+    with events._FileLock(safe_path(root, '.mxagile/state/runs/framework-update-recovery.lock')):
+        path = safe_path(root, STATE)
+        try:
+            value = json.loads(path.read_bytes()) if path.is_file() else None
+        except ValueError:
+            value = None
+        progress = value.get('restart_progress') if isinstance(value, dict) else None
+        if (not isinstance(progress, dict) or set(progress) != set(RESTART_STAGES)
+                or not (progress.get('restart_acknowledged') is True and value.get('restart_required') is True)):
+            fail('RESTART_RECOVERY_LOOP_NOT_PRESENT')
+        core = json.loads(safe_path(root, '.mxagile/state/core-provenance.json').read_bytes())
+        verify_recovery_tools(root, core)
+        value['restart_progress'] = dict(zip(RESTART_STAGES, (True, False, False, False, False, False)))
+        for key in ('restart_reference', 'restart_run_id', 'restart_acknowledged_at', 'restart_observation'):
+            value.pop(key, None)
+        history = list(value.get('history', [])) if isinstance(value.get('history', []), list) else []
+        history.append({'disposition': 'RESTART_LOOP_RESET', 'reference': human_reference, 'run_id': run_id,
+                        'reset_at': datetime.now(timezone.utc).isoformat()})
+        value['history'] = history
+        atomic_replace(path, (json.dumps(value, sort_keys=True, indent=2) + '\n').encode())
+        events.append_event(root, 'run_resumed', run_id=run_id, actor='framework_session_restart', host='mxagile',
+                            payload={'recovery': 'reset_restart_loop', 'source_commit': value.get('commit'),
+                                     'update_id': value.get('update_id')})
+    return {'result': 'RESTART_REQUIRED', 'update_id': value.get('update_id'), 'run_id': run_id,
+            'next_step': 'Restart the host session, then run acknowledge-restart with --human-confirmed.',
+            'delivery_authorized': False}
 
 
 def recover_session(root, contracts_reloaded=False):
@@ -768,7 +797,7 @@ def controlled_call(root, args):
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument('command', choices=['check', 'preflight', 'apply', 'resume', 'restart-status', 'acknowledge-restart', 'recover-session', 'synchronize-update', 'session-start'])
+    parser.add_argument('command', choices=['check', 'preflight', 'apply', 'resume', 'restart-status', 'acknowledge-restart', 'reset-restart-loop', 'recover-session', 'synchronize-update', 'session-start'])
     parser.add_argument('--project-root', type=Path, required=True)
     for flag in ('source', 'ref', 'commit', 'plan-hash', 'human-reference', 'run-id', 'update-id'):
         parser.add_argument('--' + flag)
@@ -779,11 +808,13 @@ def main():
     root = args.project_root.resolve()
     if not args.project_root.is_absolute():
         parser.error('Absolute project root required.')
-    if args.command in ('restart-status', 'acknowledge-restart', 'recover-session', 'synchronize-update', 'session-start'):
+    if args.command in ('restart-status', 'acknowledge-restart', 'reset-restart-loop', 'recover-session', 'synchronize-update', 'session-start'):
         if any((args.source, args.ref, args.commit, args.plan_hash, args.source_evidence)):
             parser.error('Session recovery cannot update a source.')
-        if args.command != 'acknowledge-restart' and any((args.update_id, args.human_reference, args.run_id, args.human_confirmed)):
-            parser.error('Only restart acknowledgement accepts identity or confirmation selectors.')
+        if args.command not in ('acknowledge-restart', 'reset-restart-loop') and any((args.update_id, args.human_reference, args.run_id, args.human_confirmed)):
+            parser.error('Only restart acknowledgement or loop reset accept identity or confirmation selectors.')
+        if args.command == 'reset-restart-loop' and args.update_id:
+            parser.error('Loop reset does not take an update selector.')
     elif not args.source or not args.ref or args.update_id:
         parser.error('An exact existing source and explicit ref are required.')
     if args.contracts_reloaded and args.command != 'recover-session':
@@ -821,6 +852,8 @@ def main():
             result = synchronize_update(root)
         elif args.command == 'acknowledge-restart':
             result = acknowledge_restart(root, args.update_id, args.human_reference, args.human_confirmed, args.run_id)
+        elif args.command == 'reset-restart-loop':
+            result = reset_restart_loop(root, args.human_reference, args.human_confirmed, args.run_id)
         elif args.command == 'recover-session':
             result = recover_session(root, args.contracts_reloaded)
         else:
