@@ -24,6 +24,14 @@ Commands (read-only except `extract`, `screen`, `handoff` and `accept`, which wr
                           Copilot answer as JSON for scripts/apply-transformation-spec.ps1
   extract FILE --out DIR  store an immutable copy: DIR/<mockup.id>/r<revision>/
                           source file, contract.json, index.md, manifest.json
+  stale   HOME [--strict] [--json]
+                          compare the id map HOME/id-map.md (HOME = DIR/<mockup.id>) with the
+                          active target: each row CURRENT, STALE (element changed since the
+                          row's revision) or REMOVED; active elements without a row are
+                          UNMAPPED. Exit 1 for STALE or REMOVED (with --strict also UNMAPPED)
+  report  DIR --out PATH   self-contained HTML overview of every mockup stored under DIR: active
+                          revision, stored revisions, contract sizes, what needs a decision,
+                          id-map freshness (e.g. reports/design/mockup-contracts.html)
   accept  FILE --store DIR --decision REF
                           record the user's acceptance of a stored revision as the active
                           target in DIR/<mockup.id>/ACTIVE.json (REF = the PROJECT.md decision
@@ -453,6 +461,104 @@ def extract(path: Path, contract: dict, raw: bytes, out_root: Path) -> tuple[int
     return 0, f"stored: {target}"
 
 
+ID_MAP_ROW = re.compile(r"^\|\s*`?([^|`@]+)@r([^|:`]+):([^|`]+?)`?\s*\|([^|]*)\|([^|]*)\|([^|]*)\|")
+MAPPED_SECTIONS = {"requirements", "screens", "roles", "decisions", "business_rules", "calculations",
+                   "flows", "open_questions", "conflicts", "risks", "assumptions"}
+
+
+def stale(home: Path) -> dict:
+    """Rows of HOME/id-map.md against HOME/ACTIVE.json; see the module docstring."""
+    active_path, map_path = home / "ACTIVE.json", home / "id-map.md"
+    if not active_path.exists():
+        raise Unreadable(f"NO_ACTIVE_TARGET: {active_path} is missing; accept a revision first")
+    if not map_path.exists():
+        raise Unreadable(f"NO_ID_MAP: {map_path} is missing")
+    active = json.loads(active_path.read_text(encoding="utf-8"))
+    active_rev = str(active.get("active_revision"))
+    contracts: dict[str, dict | None] = {}
+
+    def contract_of(revision: str):
+        if revision not in contracts:
+            path = home / f"r{safe_name(revision)}" / "contract.json"
+            contracts[revision] = elements_by_id(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
+        return contracts[revision]
+
+    current = contract_of(active_rev)
+    if current is None:
+        raise Unreadable(f"NO_ACTIVE_CONTRACT: r{active_rev}/contract.json is missing under {home}")
+    rows, seen = [], set()
+    for line in map_path.read_text(encoding="utf-8").splitlines():
+        match = ID_MAP_ROW.match(line.strip())
+        if not match:
+            continue
+        mockup_id, revision, element, artifact, kind, status = (g.strip() for g in match.groups())
+        seen.add(element)
+        row = {"source": f"{mockup_id}@r{revision}:{element}", "artifact": artifact, "kind": kind, "map_status": status}
+        if mockup_id != str(active.get("mockup_id")):
+            row["result"], row["why"] = "STALE", f"row names {mockup_id}, active target is {active.get('mockup_id')}"
+        elif element not in current:
+            row["result"], row["why"] = "REMOVED", f"not in r{active_rev}"
+        elif revision == active_rev:
+            row["result"], row["why"] = "CURRENT", ""
+        else:
+            old = contract_of(revision)
+            if old is None or element not in old:
+                row["result"], row["why"] = "STALE", f"r{revision} is not stored; cannot prove the element unchanged"
+            elif json.dumps(old[element][1], sort_keys=True) == json.dumps(current[element][1], sort_keys=True):
+                row["result"], row["why"] = "CURRENT", f"unchanged since r{revision}; bump the row to r{active_rev}"
+            else:
+                row["result"], row["why"] = "STALE", f"changed between r{revision} and r{active_rev}"
+        rows.append(row)
+    unmapped = sorted(i for i, (section, _) in current.items() if section in MAPPED_SECTIONS and i not in seen)
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["result"]] = counts.get(row["result"], 0) + 1
+    counts["UNMAPPED"] = len(unmapped)
+    return {"mockup_id": active.get("mockup_id"), "active_revision": active.get("active_revision"),
+            "counts": counts, "rows": rows, "unmapped": unmapped}
+
+
+def report(store: Path) -> str:
+    import html as htmlmod
+    e = htmlmod.escape
+    parts = []
+    for home in sorted(p for p in store.iterdir() if p.is_dir()) if store.is_dir() else []:
+        revisions = sorted((p for p in home.glob("r*/manifest.json")), key=lambda p: p.parent.name)
+        if not revisions:
+            continue
+        active = json.loads((home / "ACTIVE.json").read_text(encoding="utf-8")) if (home / "ACTIVE.json").exists() else {}
+        shown_rev = str(active.get("active_revision") or json.loads(revisions[-1].read_text(encoding="utf-8"))["revision"])
+        contract_path = home / f"r{safe_name(shown_rev)}" / "contract.json"
+        contract = json.loads(contract_path.read_text(encoding="utf-8")) if contract_path.exists() else {}
+        sizes = ", ".join(f"{k} {len(v)}" for k, v in contract.items() if isinstance(v, list) and v)
+        open_items = [(e(str(x.get("id"))), e(str(status_of(x))), e(short(x.get("question") or x.get("title") or x.get("name")
+                       or x.get("goal") or x.get("statement") or "", 140).replace("\\|", "|")))
+                      for section in ("requirements", "decisions", "open_questions", "assumptions", "conflicts", "roles")
+                      for x in contract.get(section) or [] if isinstance(x, dict) and status_of(x) in NEEDS_DECISION]
+        rows = "".join(f"<tr><td>{i}</td><td>{s}</td><td>{t}</td></tr>" for i, s, t in open_items[:200])
+        freshness = "no id map"
+        if active and (home / "id-map.md").exists():
+            try:
+                counts = stale(home)["counts"]
+                freshness = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+            except (Unreadable, OSError, json.JSONDecodeError) as error:
+                freshness = f"not checked: {error}"
+        status = (f"active target r{e(str(active.get('active_revision')))} (decision {e(str(active.get('accepted_by_decision')))})"
+                  if active else f"no active target; newest stored r{e(shown_rev)} is not accepted")
+        parts.append(f"<section><h2>{e(home.name)}</h2><p>{status}<br>stored: "
+                     f"{e(', '.join(p.parent.name for p in revisions))}<br>contract r{e(shown_rev)}: {e(sizes) or 'not stored'}"
+                     f"<br>id map: {e(freshness)}</p><h3>Needs a decision or answer ({len(open_items)})</h3>"
+                     f"<table><tr><th>Id</th><th>Status</th><th>What</th></tr>{rows}</table></section>")
+    body = "".join(parts) or "<p>No stored mockups.</p>"
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Mockup contracts</title>
+<style>body{{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1d2430}}table{{border-collapse:collapse}}
+td,th{{border:1px solid #c9ced6;padding:4px 8px;text-align:left;vertical-align:top}}section{{margin-bottom:32px}}</style></head>
+<body><h1>Mockup contracts</h1><p>Generated from the stored revisions by mocketeer-extract.py report. Facts only: what the
+contracts say and what they leave open, not whether the app matches them.</p>{body}</body></html>
+"""
+
+
 ACCEPTABLE = {"PROPOSED"}
 
 
@@ -491,7 +597,7 @@ def accept(contract: dict, raw: bytes, store: Path, decision: str) -> tuple[int,
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "index", "get", "anchors", "screen", "diff", "handoff", "extract", "accept"):
+    for name in ("check", "index", "get", "anchors", "screen", "diff", "handoff", "extract", "accept", "stale", "report"):
         command = sub.add_parser(name)
         command.add_argument("file", type=Path)
         if name == "diff":
@@ -505,8 +611,11 @@ def main(argv=None) -> int:
             command.add_argument("--out", type=Path, required=True)
         if name == "check":
             command.add_argument("--json", action="store_true")
-        if name == "extract":
+        if name in ("extract", "report"):
             command.add_argument("--out", type=Path, required=True)
+        if name == "stale":
+            command.add_argument("--strict", action="store_true")
+            command.add_argument("--json", action="store_true")
         if name == "accept":
             command.add_argument("--store", type=Path, required=True)
             command.add_argument("--decision", required=True)
@@ -520,6 +629,25 @@ def main(argv=None) -> int:
             args.out.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             print(f"written: {args.out}")
             return 0
+        if args.command == "report":
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(report(args.file), encoding="utf-8")
+            print(f"written: {args.out}")
+            return 0
+        if args.command == "stale":
+            result = stale(args.file)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                print(f"{result['mockup_id']} active r{result['active_revision']}: "
+                      + ", ".join(f"{k} {v}" for k, v in sorted(result["counts"].items())))
+                for row in result["rows"]:
+                    if row["result"] != "CURRENT" or row["why"]:
+                        print(f"  {row['result']:<8} {row['source']} -> {row['artifact'] or '-'}  {row['why']}")
+                for identity in result["unmapped"]:
+                    print(f"  UNMAPPED {identity}")
+            bad = result["counts"].get("STALE", 0) + result["counts"].get("REMOVED", 0)
+            return 1 if bad or (args.strict and result["unmapped"]) else 0
         contract, raw = load(args.file)
         if args.command == "diff":
             newer, _ = load(args.new_file)

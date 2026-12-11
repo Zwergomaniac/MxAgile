@@ -1,0 +1,10 @@
+{
+  "_comment": "Copy to <project>/.vscode/mcp.json. It holds no secret: the launcher reads the local, untracked .mcp.json and refuses a config bound to another project. Adjust the path if the extension is not vendored at ext/mxagile.",
+  "servers": {
+    "concord-v2-mcp": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["${workspaceFolder}/ext/mxagile/bin/start-concord-mcp.py", "--project", "${workspaceFolder}"]
+    }
+  }
+}

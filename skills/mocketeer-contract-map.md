@@ -66,6 +66,9 @@ not the project's `F001/UC001`; equal-looking ids are a collision risk, never id
 | What changed between two revisions | `… diff OLD NEW` (exit 1: undeclared removals or renamed stable ids) |
 | A Copilot Transformation Spec, ready for the executor (writes) | `… handoff FILE --out SPEC.json`, then `mocketeer-transformation-handoff.md` |
 | Make a stored revision the build target, after the user's yes (writes `ACTIVE.json`) | `… accept FILE --store design/mockups --decision <PROJECT.md row>` |
+| Which id-map rows a newly accepted revision invalidated | `… stale design/mockups/<id>` (exit 1: STALE or REMOVED rows; `--strict` also UNMAPPED) |
+| Human-readable overview of every stored mockup (writes; mx-office Documents view) | `… report design/mockups --out reports/design/mockup-contracts.html` |
+| Built page vs accepted screen, seven dimensions | `python3 <ext>/bin/parity.py plan|check|html …`, see `mocketeer-parity.md` |
 | Store an immutable copy (writes) | `… extract FILE --out design/mockups` |
 | One screen as a wireframe (writes) | `… screen FILE SCREEN-001 --out design/wireframes/<Page>.html` |
 | Functional handoff evidence (static) | `python3 <ext>/products/MxMocketeer/scripts/verify_functional_contract.py FILE [--previous OLDFILE]` — exit 2 means *not handoff-ready*, a finding, not a tool failure |

@@ -76,7 +76,7 @@ Changed to fit the toolkit:
 
 Left behind (MxAgile Core lifecycle, not needed with the toolkit): canonical id allocation
 algorithm, Refinement/Verifying phases, test-contract and verification-plan materialisation,
-Doctor checks of the id map, `access_dimensions` vocabulary (revisit with M2/M3).
+Doctor checks of the id map, `access_dimensions` vocabulary (M2/M3 did not need it).
 
 ## New in the extension
 
@@ -90,3 +90,20 @@ Doctor checks of the id map, `access_dimensions` vocabulary (revisit with M2/M3)
   approved 2026-12-09) and the GitHub Copilot hooks and custom-agents references (github/docs),
   fetched 2026-12-11. Toolkit behaviour (hook files, `install-claude-hooks.sh` registration,
   agent stubs) read at toolkit `a6c135f`; no toolkit file is copied or modified.
+- `bin/parity.py`, `skills/mocketeer-parity.md` (M2). Rules restated, not copied, from MxAgile
+  `93866ce` policies `ui-parity.md`, `observe-before-mutate.md`, `ui-element-selection.md`,
+  `scss-engineering.md`: the seven dimensions, the status words, "visual PASS + content FAIL =
+  FAIL", DOM text for content, no inference across proof levels, reverse-parity classes, the
+  widget escalation ladder and theme-first styling. Left behind: MxAgile's evidence-layer names
+  (STATIC … FRONTEND) and Doctor coupling; the toolkit's module review (stage 4d,
+  `design-audit.js`, read at `a6c135f`) stays the design-quality check and is referenced, not
+  duplicated.
+- `mocketeer-extract.py stale` and `report` (M3, office view). From MxAgile `test-staleness.md`
+  (CURRENT / STALE, never delete what went stale). Evidence strength is left to the toolkit's
+  `coverage-ledger.md` and `journey-proof.md` instead of MxAgile's evidence levels.
+- `skills/concord.md`, `bin/start-concord-mcp.py`, `templates/concord/` (M4). From MxAgile's
+  `scripts/start-concord-mcp.ps1` (reads `.mcp.json`, sets env, runs the command) and its
+  Concord delegation assessment (a tool integration, not an agent harness), plus the toolkit's
+  `parallel-builds.md` merge order (`mxcli git merge`, `mx merge`, then Studio Pro). New: the
+  project-root binding check and the refusal of a committed bridge token. No Concord server was
+  available; only the launcher's behaviour is tested, with a fake server.

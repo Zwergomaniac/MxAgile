@@ -16,9 +16,10 @@ installer. The toolkit's process, `PROJECT.md` register and gates stay in charge
 | M1a′ Mockups in the repository | in | A coding agent creates, refines or adopts a MxMocketeer mockup in the project with the user as Product Owner (`skills/mocketeer-authoring.md`), applies Transformation Specs only through `scripts/apply-transformation-spec.ps1` (`skills/mocketeer-transformation-handoff.md`), and makes a revision the build target only after the user's yes (`mocketeer-extract.py accept`). Replaces MxAgile's developer-side `mocketeer-agent` and the in-project projection of the seven skills. |
 | M1b Contract intake | in | Takes a MxMocketeer mockup — prototype **and** its embedded Design Contract (requirements, decisions, roles, rules, flows, open questions, readiness) — into a toolkit project: `skills/mocketeer-contract-intake.md`, `skills/mocketeer-contract-map.md`, `bin/mocketeer-extract.py`. |
 | M5 Toolkit on Copilot | in | The toolkit's hooks and agents under GitHub Copilot without copying them: `bin/wire-copilot.py` wires, `bin/harness-hook.py` translates each hook's input and output at runtime (`skills/toolkit-on-copilot.md`). Live Copilot session not verified. |
-| M2 UI parity review | planned | Seven-dimension parity of built pages against the accepted target mockup. |
-| M3 Evidence maturity | planned | Evidence levels and staleness on requirement change. |
-| M4 Concord | planned | Model-conflict analysis through Concord MCP. |
+| M2 UI parity review | in | Seven-dimension parity of a built page against its screen in the accepted target (`skills/mocketeer-parity.md`, `bin/parity.py plan/check/html`), observe-before-mutate, reverse parity. Complements the toolkit's module review; the tool computes the overall, so a record cannot claim more than its evidence. Real-app parity not yet exercised. |
+| M3 Staleness | in | `mocketeer-extract.py stale` marks id-map rows CURRENT / STALE / REMOVED against the active target and lists UNMAPPED elements; parity records bound to an older revision turn STALE. Evidence strength stays the toolkit's (coverage ledger, journey proof); no second scale. |
+| M4 Concord | in | `skills/concord.md` (when Concord, when mxcli; configured ≠ healthy ≠ bound), `bin/start-concord-mcp.py` (binds only to this project, refuses a committed token, never prints it), `templates/concord/`. No live Concord server verified. |
+| Office view | in | Zero-code mx-office integration: `mocketeer-extract.py report` and `parity.py html` write self-contained pages under `reports/` and `design/ui-reviews/` for its Documents view; decisions escalate through `office-workers escalate`. |
 
 ## Where it sits
 
@@ -59,7 +60,10 @@ python3 -I bin/mocketeer-extract.py index path/to/mockup.html
 ROUTING.md                trigger → file; the rows between the markers are what gets vendored
 skills/                   the extension's own skills
 bin/mocketeer-extract.py  read a mockup's contract: check, index, get, anchors, screen, diff,
-                          handoff, extract, accept
+                          handoff, extract, accept, stale, report
+bin/parity.py             page-vs-mockup parity records: plan, check, html
+bin/start-concord-mcp.py  start Concord MCP for this project only, from a local untracked config
+templates/concord/        .mcp.json and VS Code mcp.json examples without secrets
 bin/vendor-into-brain.py  copy the extension into a company brain and route it
 bin/wire-copilot.py       register the toolkit's hooks and agents for GitHub Copilot
 bin/harness-hook.py       run a Claude Code hook under Copilot's hook runtime
@@ -88,6 +92,6 @@ and the refinement skill: they no longer name a "MxMocketeer Agent" on the devel
 
 ## Licence
 
-MIT (`LICENSE`). The copyright holder line is still a placeholder and must be set by the owner
-before this extension is shared outside the pilot. The toolkit publishes no licence; this
+MIT (`LICENSE`), copyright "The MxAgile Extension contributors" — a collective holder, so no
+personal name is published; each contributor keeps the copyright in their own contributions. The toolkit publishes no licence; this
 extension only refers to it by path and copies none of its files.

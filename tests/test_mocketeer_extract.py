@@ -141,6 +141,58 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual((active["active_revision"], active["superseded_revision"]), (4, 2))
         self.assertEqual(active["history"], [{"active_revision": 2, "accepted_by_decision": "D-07"}])
 
+    def test_stale_compares_the_id_map_with_the_active_target(self):
+        store = self.dir / "store"
+        first = json.loads(json.dumps(MINIMAL))
+        first["mockup"].update(lifecycle_status="SOURCE")
+        first["requirements"].append({"id": "REQ-002", "goal": "export", "status": "DERIVED"})
+        first["requirements"].append({"id": "REQ-003", "goal": "print", "status": "DERIVED"})
+        r1 = self.write("r1.html", mockup(first))
+        self.assertEqual(run("extract", r1, "--out", str(store))[0], 0)
+        self.assertEqual(run("accept", r1, "--store", str(store), "--decision", "D-01")[0], 0)
+        home = store / "MOCKUP-EXAMPLE"
+        (home / "id-map.md").write_text(
+            "| Source | Artifact | Kind | Status |\n|---|---|---|---|\n"
+            "| `MOCKUP-EXAMPLE@r1:REQ-001` | UC-01 | use case | mapped |\n"
+            "| `MOCKUP-EXAMPLE@r1:REQ-002` | UC-02 | use case | mapped |\n"
+            "| `MOCKUP-EXAMPLE@r1:REQ-003` | - | use case | excluded: later |\n"
+            "| `MOCKUP-EXAMPLE@r1:SCREEN-001` | Sales.Site_Overview | page | mapped |\n", encoding="utf-8")
+        code, out, _ = run("stale", str(home))
+        self.assertEqual(code, 0, out)
+        self.assertIn("UNMAPPED 2", out)
+        self.assertIn("UNMAPPED ACT-SAVE", out)
+        self.assertIn("UNMAPPED ROLE-A", out)
+        self.assertEqual(run("stale", str(home), "--strict")[0], 1)
+        second = json.loads(json.dumps(first))
+        second["mockup"].update(revision=2, previous_revision=1, lifecycle_status="REFINED_TARGET",
+                                refinement_status="PROPOSED")
+        second["requirements"][1]["goal"] = "export as CSV and PDF"
+        del second["requirements"][2]
+        r2 = self.write("r2.html", mockup(second))
+        self.assertEqual(run("extract", r2, "--out", str(store))[0], 0)
+        self.assertEqual(run("accept", r2, "--store", str(store), "--decision", "D-02")[0], 0)
+        code, out, _ = run("stale", str(home), "--json")
+        self.assertEqual(code, 1)
+        result = {row["source"].split(":")[-1]: row for row in json.loads(out)["rows"]}
+        self.assertEqual(result["REQ-001"]["result"], "CURRENT")
+        self.assertIn("bump the row to r2", result["REQ-001"]["why"])
+        self.assertEqual(result["REQ-002"]["result"], "STALE")
+        self.assertEqual(result["REQ-003"]["result"], "REMOVED")
+        (home / "ACTIVE.json").unlink()
+        self.assertEqual(run("stale", str(home))[0], 2)
+
+    def test_report_summarises_the_store_without_scripts(self):
+        store = self.dir / "store"
+        source = self.write("g.txt", GOLDEN.read_text(encoding="utf-8"))
+        self.assertEqual(run("extract", source, "--out", str(store))[0], 0)
+        out = self.dir / "reports/design/mockup-contracts.html"
+        self.assertEqual(run("report", str(store), "--out", str(out))[0], 0)
+        page = out.read_text(encoding="utf-8")
+        self.assertIn("MOCKUP-SITE-REGISTRY", page)
+        self.assertIn("no active target", page)
+        self.assertIn("Q-001", page)
+        self.assertNotIn("<script", page)
+
     def test_screen_cut_is_a_standalone_wireframe(self):
         target = self.dir / "wireframes" / "Site_Overview.html"
         self.assertEqual(run("screen", str(GOLDEN), "SCREEN-001", "--out", str(target))[0], 0)

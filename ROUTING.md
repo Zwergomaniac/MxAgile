@@ -16,4 +16,8 @@ rewrites them). Edit the rows between the markers; the vendor script copies exac
 | Deciding whether a mockup is ready for development, or preparing its handoff | `products/MxMocketeer/skills/mocketeer-handoff/SKILL.md` |
 | Building or updating the MxMocketeer agent in Microsoft Copilot (Agent Builder) | `products/MxMocketeer/agent-builder-setup.md` |
 | Working on a toolkit project with GitHub Copilot (VS Code Copilot harness, Copilot CLI, cloud agent), or toolkit hooks and agents do not take effect there | `skills/toolkit-on-copilot.md` |
+| Reviewing, building or changing a Mendix page that has a screen in the accepted MxMocketeer target — does the page match it, and before SCSS, widget, structure, content or role-visible changes | `skills/mocketeer-parity.md` |
+| A newer mockup revision was accepted: which mapped use cases, pages, journeys and parity records are now stale | `skills/mocketeer-contract-intake.md` |
+| Showing stored mockup contracts or parity results to people (an HTML page, e.g. for mx-office's Documents view) | `skills/mocketeer-contract-map.md` |
+| Concord (`concord-v2-mcp`) is installed, `mx merge` stops on model conflicts, or a model change must go through an open Studio Pro | `skills/concord.md` |
 <!-- MXAGILE-EXT:ROWS:END -->

@@ -36,7 +36,8 @@ def suite(name: str, command: list[str], cwd: Path = ROOT) -> tuple[str, str]:
 
 def main() -> int:
     results: list[tuple[str, str, str]] = []
-    for name in ("check_extension.py", "test_mocketeer_extract.py", "test_vendor_into_brain.py", "test_harness_adapters.py"):
+    for name in ("check_extension.py", "test_mocketeer_extract.py", "test_vendor_into_brain.py", "test_harness_adapters.py",
+                 "test_parity.py", "test_concord_launcher.py"):
         results.append((name, *suite(name, [sys.executable, "-I", f"tests/{name}"])))
 
     missing = [m for m in ("pytest", "yaml", "jsonschema") if importlib.util.find_spec(m) is None]

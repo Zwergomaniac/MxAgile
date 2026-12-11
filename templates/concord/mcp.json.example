@@ -1,0 +1,15 @@
+{
+  "_comment": "Copy to <project>/.mcp.json, fill in locally, and keep it out of Git (add .mcp.json to .gitignore). The bridge token is a secret: never commit, paste or log it. Studio Pro's Concord installation shows the real values.",
+  "mcpServers": {
+    "concord-v2-mcp": {
+      "command": "C:\\path\\to\\Concord.Mcp.exe",
+      "args": ["--stdio", "--runtime-fingerprint", "<fingerprint shown by Concord>"],
+      "env": {
+        "CONCORD_SP_VERSION": "<Studio Pro version, e.g. 11.12.3>",
+        "CONCORD_PROJECT_ROOT": "<absolute path of this project root>",
+        "CONCORD_BRIDGE_TOKEN": "<set locally only>",
+        "CONCORD_MCP_RUNTIME_FINGERPRINT": "<fingerprint shown by Concord>"
+      }
+    }
+  }
+}

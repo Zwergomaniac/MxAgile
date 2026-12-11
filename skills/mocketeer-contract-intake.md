@@ -56,8 +56,10 @@ Use the table in `mocketeer-contract-map.md`. Rules that hold for every row:
 
 - **Source ids stay namespaced.** Cite `<mockup.id>@r<rev>:<id>`; never use a source id as a BRD
   id, decision row id or journey id. Keep the mapping in
-  `design/mockups/<mockup.id>/id-map.md`: one row per source element — source id, toolkit
-  artifact and id (or `pending` / `excluded: reason`), revision. Equal ids are not identity.
+  `design/mockups/<mockup.id>/id-map.md`: one Markdown table row per source element, in this
+  shape so `… stale` can read it:
+  `| \`<mockup.id>@r<rev>:<id>\` | <toolkit artifact and id, or -> | <kind> | mapped / pending / excluded: <reason> |`
+  (kind: use case, page, journey, decision row, open question, …). Equal ids are not identity.
 - **Every source acceptance criterion is accounted for** in the id map: covered by a BRD use
   case, deliberately excluded with a reason, or pending. Silent drops are the failure mode.
 - **Roles:** copy `can[]` / `cannot[]` exactly. An action in neither list is *unknown*, never
@@ -104,6 +106,13 @@ A new revision is a change request, not a new project:
    `change_scope` verbatim, class from `change-intake.md` (usually requirement or visual).
 3. From `revision_delta` and the id map, list the affected BRD use cases, pages and journeys in
    the CR row's entry artifact; mark journeys derived from changed elements for re-run.
+   After `accept`, `python bin/mocketeer-extract.py stale design/mockups/<id>` names every id-map
+   row as CURRENT, STALE (changed since its row's revision) or REMOVED, and every new element
+   without a row as UNMAPPED. STALE rows: the mapped use case, page or journey is re-checked and
+   its evidence counts as old — record that with the toolkit's coverage ledger and journey-proof
+   evidence strength (`skills/coverage-ledger.md`, `skills/journey-proof.md`), not a second
+   scale. Parity records bound to the old revision turn STALE in `parity.py check`. Rows proven
+   unchanged are bumped to the new revision; nothing is ever deleted because it went stale.
 4. Superseded or obsolete source entries never authorise deleting built functionality on their
    own: list removal candidates and ask.
 
