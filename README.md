@@ -52,7 +52,8 @@ That copies the extension to `<brain>/ext/mxagile/` (with `VERSION`) and writes 
 into the brain's `ROUTING.md` between markers. Company rules that refine an extension rule go in
 the brain's own rows, above the block. Precedence: project decision > company brain > extension >
 toolkit. Then wire the brain as usual (toolkit `bin/wire-company-brain.sh`, or mx-office
-*Clients › Connect brain*). See `examples/company-brain/` for a synthetic brain.
+*Clients › Connect brain*). See `examples/company-brain/` for a synthetic brain and
+`skills/company-brain-setup.md` for building a brain and bringing it into an existing project.
 
 The extension never names a company, client or project. Knowledge flows upward only after
 anonymisation: project → brain `inbox/` → (if generic) a pull request here.
