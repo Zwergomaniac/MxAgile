@@ -12,7 +12,8 @@ installer. The toolkit's process, `PROJECT.md` register and gates stay in charge
 
 | Module | Status | What |
 |---|---|---|
-| M1a MxMocketeer | in | The mockup agent (Product Owner side): system prompt, seven skills, golden mockup, tests. Carried verbatim; these files build the Microsoft Copilot agent (`products/MxMocketeer/agent-builder-setup.md`). |
+| M1a MxMocketeer | in (PO side) | The mockup agent (Product Owner side): system prompt, seven skills, golden mockup, tests. Carried verbatim; these files build the Microsoft Copilot agent (`products/MxMocketeer/agent-builder-setup.md`). |
+| M1a′ Developer-side mockup agent | open | MxAgile's `mocketeer-agent` (revision acceptance, Transformation Spec execution for targeted mockup edits in the repo). Not ported yet: it is German and bound to MxAgile Core policies; 9 assertions of `test-transformations.ps1` wait for it (`tests/run.py` shows them as PARTIAL). |
 | M1b Contract intake | in | Takes a MxMocketeer mockup — prototype **and** its embedded Design Contract (requirements, decisions, roles, rules, flows, open questions, readiness) — into a toolkit project: `skills/mocketeer-contract-intake.md`, `skills/mocketeer-contract-map.md`, `bin/mocketeer-extract.py`. |
 | M2 UI parity review | planned | Seven-dimension parity of built pages against the accepted target mockup. |
 | M3 Evidence maturity | planned | Evidence levels and staleness on requirement change. |

@@ -19,6 +19,12 @@ deselects them and prints them as NOT RUN with the reason:
 `test_debt_generates_existing_tc_schema_candidates_without_html_authority` (Core skill
 `verification-plan.md`).
 
+Not carried yet: `.mxagile/agents/mocketeer-agent.md` (developer-side agent, Phase 6
+Transformation Spec execution) and `scripts/apply-transformation-spec.ps1`. The agent is written
+in German against MxAgile Core policies, so it needs a port, not a copy. Until then, 9 assertions
+of the vendored `test-transformations.ps1` fail by design; `tests/run.py` reports the suite as
+PARTIAL and fails if any other assertion fails.
+
 ## Condensed for the toolkit
 
 ### `skills/mocketeer-contract-intake.md` and `skills/mocketeer-contract-map.md`
