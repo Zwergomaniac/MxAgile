@@ -27,8 +27,14 @@ Absent, malformed, stale or unattestable evidence yields `execution_identity = U
 UNKNOWN never inherits MAIN rights, including after human commit approval. Commit, final
 commit-metadata completion and push fail closed; ordinary read/implementation/test operations
 remain subject to their existing guards. No implicit Compatibility fallback grants Main.
-The standalone stdin hook currently has no trusted identity provider: its identity-dependent
-operations remain blocked until a supported host bridge is available.
+The standalone stdin hook currently has no trusted identity provider. Final commit-metadata
+completion and push remain blocked until a supported host bridge is available. A **plain local
+`git commit`** (no global options, no chaining, no `--no-verify`/`-n`) issued by the main session
+is returned to the host as `ask` (`COMMIT_REQUIRES_HOST_CONFIRMATION`): the host permission
+dialog is answered by the human, never by the model, and is the witness for that one commit.
+This does not make UNKNOWN into MAIN. All other gates (scope, staging, mission authorization)
+still apply before the dialog. A call that carries self-declared identity fields, a subagent
+marker or a supplied but failing attestation stays denied.
 
 Attested Main is only a **local commit candidate**, not a scope/gate/lifecycle bypass.
 Existing deterministic staging, secrets, repository controls and mission authorization still

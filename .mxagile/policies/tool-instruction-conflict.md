@@ -52,6 +52,18 @@ switch, navigation path, or evidence behavior:
 These classifications are diagnostic outcomes, not new lifecycle states. Do not persist
 them as process state unless an existing schema explicitly provides a suitable field.
 
+## Control-Plane Denials
+
+When the MxAgile control plane denies a tool call, its reason names a concrete `next:` step.
+
+1. Report the reason and the `next:` step to the user in plain words.
+2. Execute the `next:` step only if it is an agent step; a step marked `human` is for the user.
+3. Do not retry variants of the denied call (other flags, shells, wrappers, paths or chained
+   commands). Variant retries are not a recovery route and are denied as well.
+4. Do not edit control-plane state, provenance or `.claude/settings.json` to get past a denial.
+   The human override (restarting the host with `MXAGILE_CONTROL_PLANE=advisory` or `off`)
+   belongs to the user alone.
+
 ## Tool-Specific Boundaries
 
 - **mxcli:** The project-pinned or project-local executable is selected before PATH. Every

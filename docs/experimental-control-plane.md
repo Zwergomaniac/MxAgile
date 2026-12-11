@@ -745,3 +745,32 @@ NOT_IMPLEMENTED.
   migration event producers, event archival, merge, push, or deployment automation.
 - `MEASUREMENT_REQUIRED`: compare blocked unauthorized/stale operations, missed scope violations,
   false-positive blocks, and safe-work throughput before proposing promotion from the experiment.
+
+## Deadlock Hardening
+
+Consumer-project analysis showed states in which an agent could not reach any permitted next
+step. The control plane now guarantees an explicit exit for each of them; regression coverage is
+`tests/test_control_plane_deadlocks.py` and `tests/test-bash-installer-linux.ps1`.
+
+| Finding | Behavior now |
+|---|---|
+| Absolute root embedded in the hook (moved/cloned project blocked every tool) | Project-independent launcher; root from `CLAUDE_PROJECT_DIR`, else nearest ancestor of the cwd holding the target. Missing installation reports `inactive` and exits 0, never 2. |
+| Closed or missing mission blocked everything | `project_compatibility.py mission-start` exact route → `ask`; archives a closed mission, registers the next wave, returns the re-sync command. |
+| Commit always denied without identity provider | Plain local `git commit` → `ask` (host dialog as human witness). Push, metadata completion, `--no-verify`, chained or self-declared-identity calls stay denied. |
+| `HEAD_STALE` after a local commit | `HEAD_ADVANCED` advisory if HEAD descends from the epoch via local commits only and no epoch-sensitive path changed. Merge, pull, rebase, reset and cherry-pick still require the bound head transition. |
+| Core update tightened a schema: artifacts invalid, contract migration `NEEDS_HUMAN`, Doctor `BLOCKED`; the decided fix was denied by the barrier it resolves (found on a real consumer snapshot) | A schema-valid write to an artifact named in `contract_migration.decision_references` is returned as `ask` (`DECISION_REQUIRED_REPAIR_REQUIRES_HUMAN_CONFIRMATION`); then `migrate --apply-safe`, `mission-start`, re-sync. Mission/process state keeps its rebind contract; other Doctor blockers keep the bound `doctor_repair.py` route, which `next:` names. |
+| A write could orphan the active wave | Rejected up front: `CANONICAL_WRITE_WOULD_ORPHAN_ACTIVE_WAVE`. |
+| CRLF checkout invalidated every recovery route | Recovery-tool digests accept the raw or the LF-normalized digest; extra `.py` files under `.mxagile/tools` still count (import shadowing). |
+| `RESTART_RECOVERY_LOOP` had no exit | Human-confirmed `reset-restart-loop`. |
+| Deny tokens were not actionable | Every deny carries `next:` and the human override. |
+| Bash installer failed on Linux; epoch writer used Windows-only `Get-Acl` | `GetRelativePath` with PS 5.1 fallback; POSIX file witness. |
+| Missing `python` silently disabled enforcement | Installer reports `INACTIVE_NO_PYTHON`. |
+
+Modes: `off | advisory | enforce` (`-ControlPlaneMode`, persisted as `control_plane_mode`; the host
+environment variable `MXAGILE_CONTROL_PLANE` overrides it). New installations default to
+`advisory`; installations without a recorded mode keep `enforce`.
+
+Host reality: the `ask` dialogs, the advisory `systemMessage` and `agent_id` subagent markers
+are host behaviors that synthetic tests do not observe; they remain `NOT_VERIFIED` until a live
+Claude Code session confirms them. Background-task ownership for `TaskStop` is unchanged
+(deferred: no host-provided session binding is observable).

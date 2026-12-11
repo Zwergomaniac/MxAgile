@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed: Control-Plane Deadlocks in Consumer Projects
+
+- Hook registration no longer embeds the absolute project root; a moved, cloned or
+	uninstalled project reports the control plane as inactive instead of blocking every tool.
+- New `-ControlPlaneMode Off|Advisory|Enforce` (default for new installs: Advisory),
+	persisted in Core provenance; `MXAGILE_CONTROL_PLANE` is the human-only override.
+- `project_compatibility.py mission-start` starts the next mission through a host
+	confirmation dialog when the previous mission is complete, archived or missing.
+- A plain local `git commit` is presented to the host as `ask`; push and metadata
+	completion remain separately authorized.
+- Local commits that leave lifecycle state untouched produce `HEAD_ADVANCED` (advisory)
+	instead of `HEAD_STALE`; lifecycle state repair is not blocked by foreign Doctor findings.
+- Writes that would orphan the active wave are rejected up front.
+- Recovery-tool integrity tolerates CRLF checkouts; `reset-restart-loop` exits
+	`RESTART_RECOVERY_LOOP`; every deny names a concrete `next:` step and the human override.
+- Linux/macOS: the bash installer and the Epoch writer work without Windows-only APIs;
+	a missing `python` is reported as `INACTIVE_NO_PYTHON`.
+
 ## [1.10.0] - 2026-11-01
 
 ### Compatibility Closure

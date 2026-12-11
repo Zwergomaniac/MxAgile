@@ -508,6 +508,27 @@ When USER_MISSION_COMPLETE:
 - Move to `planning/mission/archive/YYYY-MM-DD-mission-state.yaml` (do not delete)
 - Final mission-state.yaml must not be deleted before MISSION_REPORT is written
 
+### Starting the Next Mission
+
+A `complete`, `archived` or missing mission blocks lifecycle-bound writes (`MISSION_NOT_ACTIVE`,
+`CANONICAL_SOURCE_MISSING`). Do not hand-edit `mission-state.yaml` or `process-state.yaml` to
+escape that state: the control plane refuses those writes. Use the single bounded route instead:
+
+```
+python -B .mxagile/tools/project_compatibility.py mission-start --project-root <root> \
+  --mission-slug <slug> --objective "<objective>" --wave-id <W..> --wave-title "<title>" \
+  [--completion-boundary ACCEPTANCE_COMPLETE] [--archive-previous]
+```
+
+- The control plane answers this exact command with `ask`: the human confirms the new mission
+  in the host permission dialog. Any variation (chaining, redirection, repeated flags) is denied.
+- An open (`active`/`blocked`) mission is never replaced (`MISSION_STILL_OPEN`).
+- `--archive-previous` moves the closed mission to `planning/mission/archive/` (required if a
+  closed mission file exists). The new wave is registered in `process-state.yaml` with phase
+  `discovery` and appended to `planning/execution-waves.md`.
+- The result names `next_command`: the Context Epoch re-sync
+  (`Write-MxAgileEpochCheckpoint.ps1 -PreserveEvidence`). Run it before the next write.
+
 ---
 
 ## Reporting Semantics

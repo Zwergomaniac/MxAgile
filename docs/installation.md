@@ -112,6 +112,34 @@ Ausgegebene URL verwenden, Terminal offen lassen und mit Strg+C beenden. Das ist
 
 **Legacy:** Gesamtes Template kopieren, `.git` löschen, Core-Platzhalter global ersetzen oder `CLAUDE.md` nach separatem `mxcli init` manuell zusammensetzen ist nicht der aktuelle Standardweg.
 
+### Control-Plane-Modus und Notausgang
+
+Das Setup registriert die Control-Plane-Hooks in `.claude/settings.json`. Die Registrierung enthält
+keinen absoluten Projektpfad; verschobene oder geklonte Projekte bleiben funktionsfähig.
+
+| Modus | Wirkung | Setzen |
+|---|---|---|
+| `Advisory` (Default neuer Installationen) | Verweigerungen erscheinen als Hinweis, blockieren aber nicht; der Host-Freigabedialog bleibt aktiv. | `-ControlPlaneMode Advisory` |
+| `Enforce` | Verweigerte Tool-Aufrufe werden blockiert, jeweils mit `next:` (konkreter nächster Schritt). | `-ControlPlaneMode Enforce` |
+| `Off` | Keine MxAgile-Hooks registriert. | `-ControlPlaneMode Off` |
+
+Ohne Parameter behält ein Update den in `core-provenance.json` gespeicherten Modus; Installationen
+ohne gespeicherten Modus verhalten sich wie bisher (`Enforce`), bis sie neu installiert/aktualisiert werden.
+
+**Notausgang (nur Mensch):** Claude Code mit `MXAGILE_CONTROL_PLANE=advisory` (oder `off`) neu
+starten. Die Umgebungsvariable hat Vorrang vor dem gespeicherten Modus und ist für den Agenten nicht
+schreibbar. Fehlt `python` auf dem `PATH`, meldet das Setup `INACTIVE_NO_PYTHON`: Claude Code wertet
+den fehlschlagenden Hook dann als nicht blockierend, die Control Plane ist inaktiv.
+
+Häufige Blockaden und ihr Ausweg:
+
+- Mission abgeschlossen oder fehlend: `project_compatibility.py mission-start` (Host-Dialog), danach Re-Sync
+  (siehe `.mxagile/policies/mission-completion.md`).
+- Lokaler Commit: einfacher `git commit` wird als Host-Dialog (`ask`) vorgelegt; Push bleibt getrennt.
+- Lokale Commits ohne Lifecycle-/Planungsänderung: `HEAD_ADVANCED` (Hinweis), Re-Sync bei Gelegenheit.
+- `RESTART_RECOVERY_LOOP`: Mensch führt `framework_update_recovery.py reset-restart-loop --project-root <root>
+  --human-confirmed --human-reference USER-<name>` aus, startet den Host neu und bestätigt dann mit `acknowledge-restart`.
+
 
 ---
 
@@ -232,6 +260,8 @@ are idempotent. Subsequent sessions resume missing stages or normal Re-Sync with
 confirmation. Historical installer restart flags do not override that receipt for the same
 update; a later real update gets its own new identity and restart boundary.
 `RESTART_RECOVERY_LOOP` means inspect/reconcile a Framework finding, not repeatedly restart.
+Its human-confirmed exit is `reset-restart-loop --project-root $root --human-confirmed --human-reference USER-<name>`:
+it returns the record to RESTART_REQUIRED (audited in `history`) for a normal `acknowledge-restart`.
 A later successful receipt is current authority even when it requires only Re-Sync
 (`restart_required: false`). `restart-status` must not report an older update as pending.
 The bounded `synchronize-update --project-root $root` reconciles the operational store;
