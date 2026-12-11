@@ -7,8 +7,12 @@ separate product that lives in the MxAgile repository while it is being tried ou
 
 The parts of MxAgile that the [mxcli-project-toolkit](https://github.com/MendixMau/mxcli-project-toolkit)
 and mx-office do not cover, delivered as content an agent loads on demand: skills, small
-read-only tools and the MxMocketeer product. It adds no stage, gate, hook, state file or
-installer. The toolkit's process, `PROJECT.md` register and gates stay in charge.
+small tools and the MxMocketeer product. It adds no stage, gate or installer of its own. It writes
+only where a command says so: mockup records under `design/mockups/` (stored revisions, the
+accepted target in `ACTIVE.json`, the id map), review pages under `design/ui-reviews/` and
+`reports/`, and — only when you run `bin/wire-copilot.py` — Copilot registrations for the
+toolkit's existing hooks and agents. The toolkit's process, `PROJECT.md` register and gates stay
+in charge.
 
 | Module | Status | What |
 |---|---|---|

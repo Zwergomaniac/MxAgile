@@ -660,6 +660,9 @@ def main(argv=None) -> int:
     except OSError as error:
         print(f"UNREADABLE_FILE: {error}", file=sys.stderr)
         return 2
+    except json.JSONDecodeError as error:
+        print(f"MALFORMED_JSON in a stored record (ACTIVE.json or contract.json): {error}", file=sys.stderr)
+        return 2
     if args.command == "check":
         findings = check(contract)
         if args.json:

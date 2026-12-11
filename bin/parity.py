@@ -234,7 +234,11 @@ def main(argv=None) -> int:
     except Exception as error:  # the contract loader's Unreadable
         print(str(error), file=sys.stderr)
         return 2
-    result = check(record, args.store)
+    try:
+        result = check(record, args.store)
+    except json.JSONDecodeError as error:
+        print(f"unreadable: ACTIVE.json is not valid JSON: {error}", file=sys.stderr)
+        return 2
     if args.command == "html":
         args.out.write_text(render(record, result), encoding="utf-8")
         print(f"written: {args.out} (overall {result['overall']})")

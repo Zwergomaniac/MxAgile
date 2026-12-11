@@ -178,6 +178,11 @@ class ExtractTests(unittest.TestCase):
         self.assertIn("bump the row to r2", result["REQ-001"]["why"])
         self.assertEqual(result["REQ-002"]["result"], "STALE")
         self.assertEqual(result["REQ-003"]["result"], "REMOVED")
+        (home / "ACTIVE.json").write_text("{broken", encoding="utf-8")
+        code, _, err = run("stale", str(home))
+        self.assertEqual(code, 2)
+        self.assertIn("MALFORMED_JSON", err)
+        self.assertNotIn("Traceback", err)
         (home / "ACTIVE.json").unlink()
         self.assertEqual(run("stale", str(home))[0], 2)
 
