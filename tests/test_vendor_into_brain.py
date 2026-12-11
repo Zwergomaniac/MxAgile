@@ -83,6 +83,15 @@ class VendorIntoBrainTests(unittest.TestCase):
         result = self.vendor(toolkit=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_home_relative_toolkit_path_in_the_readme_is_expanded(self):
+        readme = self.brain / "README.md"
+        readme.write_text(readme.read_text(encoding="utf-8")
+                          + "\nToolkit root on this machine: `~/toolkit`\n", encoding="utf-8")
+        env_home = {"HOME": self.tmp.name}
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.brain)], capture_output=True, text=True,
+                                env={**{k: v for k, v in os.environ.items() if k != "MXTK_TOOLKIT_ROOT"}, **env_home})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_checks_the_project_is_set_up_and_reports_its_wiring(self):
         project = Path(self.tmp.name) / "app"
         project.mkdir()

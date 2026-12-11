@@ -58,14 +58,14 @@ TOOLKIT_MARKERS = ("bin/init-company-brain.sh", "bin/wire-company-brain.sh", "bi
 def find_toolkit(explicit: Path | None, brain: Path) -> tuple[Path | None, list[str]]:
     candidates = []
     if explicit:
-        candidates.append(("--toolkit", explicit))
+        candidates.append(("--toolkit", explicit.expanduser()))
     if os.environ.get("MXTK_TOOLKIT_ROOT"):
         candidates.append(("MXTK_TOOLKIT_ROOT", Path(os.environ["MXTK_TOOLKIT_ROOT"])))
     readme = brain / "README.md"
     if readme.is_file():
         match = TOOLKIT_LINE.search(readme.read_text(encoding="utf-8", errors="replace"))
         if match:
-            candidates.append(("brain README", Path(match.group(1))))
+            candidates.append(("brain README", Path(match.group(1)).expanduser()))
     tried = []
     for origin, path in candidates:
         if all((path / marker).is_file() for marker in TOOLKIT_MARKERS):
