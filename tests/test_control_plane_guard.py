@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -536,7 +537,7 @@ class HeadTransitionTests(GuardFixture):
 
     def test_writer_audit_failure_reports_successful_checkpoint_separately(self):
         self.write('.mxagile/tools/control-plane/run_events.py', 'raise SystemExit(2)\n')
-        completed = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(ROOT / 'scripts/Write-MxAgileEpochCheckpoint.ps1'),
+        completed = subprocess.run(['powershell.exe' if os.name == 'nt' else 'pwsh', '-NoProfile', '-File', str(ROOT / 'scripts/Write-MxAgileEpochCheckpoint.ps1'),
                                     '-ProjectRoot', str(self.root), '-MissionId', MISSION, '-PreserveEvidence'],
                                    capture_output=True, text=True, timeout=60)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)

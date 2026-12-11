@@ -67,8 +67,11 @@ function Get-MxAgileReplaceFileWitness {
     catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return @{ path = $full; exists = $false } }
     $file = Get-Item -LiteralPath $full -Force
     if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'ATOMIC_REPLACE_REPARSE_PATH' }
+    # Get-Acl exists only on Windows; POSIX hosts bind mode/owner/group as the equivalent leaf security witness.
+    $security = if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') { ConvertTo-MxAgileLeafSecurityWitness (Get-Acl -LiteralPath $full).Sddl }
+        else { 'posix:' + $file.UnixMode + ':' + $file.User + ':' + $file.Group }
     return [ordered]@{ path = $full; exists = $true; sha256 = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash;
-        readonly = [bool]($file.Attributes -band [IO.FileAttributes]::ReadOnly); acl = (ConvertTo-MxAgileLeafSecurityWitness (Get-Acl -LiteralPath $full).Sddl) }
+        readonly = [bool]($file.Attributes -band [IO.FileAttributes]::ReadOnly); acl = $security }
 }
 
 function Invoke-MxAgileReplaceNative {

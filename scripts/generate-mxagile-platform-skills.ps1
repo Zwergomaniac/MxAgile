@@ -57,8 +57,15 @@ function Get-FirstContentLine {
 
 function Get-ProjectionRelativePath {
     param([string]$Base, [string]$Path)
-    $baseUri=[Uri]([IO.Path]::GetFullPath($Base).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar)
-    $pathUri=[Uri][IO.Path]::GetFullPath($Path)
+    $fullBase = [IO.Path]::GetFullPath($Base).TrimEnd('\','/')
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    if ([IO.Path].GetMethod('GetRelativePath', [Type[]]@([string], [string]))) {
+        # PowerShell 7 / .NET Core: platform-correct on Windows, Linux and macOS.
+        return [IO.Path]::GetRelativePath($fullBase, $fullPath).Replace('\','/')
+    }
+    # Windows PowerShell 5.1 (.NET Framework): absolute Windows paths form valid file URIs.
+    $baseUri=[Uri]($fullBase + [IO.Path]::DirectorySeparatorChar)
+    $pathUri=[Uri]$fullPath
     return [Uri]::UnescapeDataString($baseUri.MakeRelativeUri($pathUri).ToString()).Replace('\','/')
 }
 

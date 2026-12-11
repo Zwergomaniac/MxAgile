@@ -14,6 +14,7 @@
 #     -DistributionSource <url|dir> MxAgile distribution Git URL or local path
 #     -DistributionRef <ref>        Git branch/tag (default: main)
 #     -NonInteractive               Skip confirmation prompt (CI/automation)
+#     -ControlPlaneMode <mode>      Off | Advisory | Enforce (default: keep recorded mode, else Advisory)
 #
 #   Example — fresh install from GitHub:
 #     bash install-mxagile.sh -DistributionSource "https://github.com/your-org/mxagile.git"
@@ -22,8 +23,10 @@
 #     bash install-mxagile.sh -NonInteractive -DistributionSource "https://..."
 #
 # Requirements:
-#   - pwsh (PowerShell Core 7+)  — installed automatically if missing (with user confirmation)
+#   - pwsh (PowerShell Core 7+)  — NOT installed by this script; install instructions are printed if missing
 #   - git                        — required only when acquiring distribution from a Git URL
+#   - python (on PATH as 'python') — needed by the Claude Code control-plane hooks at runtime;
+#                                  without it the hooks fail open and the control plane is inactive
 
 set -euo pipefail
 
@@ -94,6 +97,14 @@ if [ ! -f "$PS_SETUP" ]; then
     echo "ERROR: mxagile-setup.ps1 not found at: $PS_SETUP" >&2
     echo "       Ensure install-mxagile.sh is in the same directory as mxagile-setup.ps1." >&2
     exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Advisory only: the control-plane hooks call 'python'. Without it they are inactive.
+# ---------------------------------------------------------------------------
+if ! command -v python > /dev/null 2>&1; then
+    echo "WARNING: 'python' is not on PATH. The MxAgile control-plane hooks will be inactive" >&2
+    echo "         in Claude Code until 'python' resolves (e.g. install python-is-python3)." >&2
 fi
 
 # ---------------------------------------------------------------------------
