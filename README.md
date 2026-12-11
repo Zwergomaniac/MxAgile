@@ -38,8 +38,15 @@ The toolkit wires exactly one company brain per project, and mx-office only foll
 inside it. So the extension is **vendored into the company brain**, never wired on its own:
 
 ```bash
-python3 bin/vendor-into-brain.py /path/to/company-brain --ref <tag-or-commit>
+python3 bin/vendor-into-brain.py /path/to/company-brain --ref <tag-or-commit> \
+    [--toolkit /path/to/mxcli-project-toolkit] [--project /path/to/app]
 ```
+
+It refuses to install on its own: without a toolkit checkout (`--toolkit`, `MXTK_TOOLKIT_ROOT`,
+or the toolkit path in the brain README), without a brain, or — with `--project` — into a
+project the toolkit did not set up. Each refusal names the toolkit command that closes the gap
+(`init-company-brain.sh`, `init-project.sh`, `wire-company-brain.sh`); the extension never runs
+them or creates a brain itself. Updating is the same command with a newer `--ref`.
 
 That copies the extension to `<brain>/ext/mxagile/` (with `VERSION`) and writes its routing rows
 into the brain's `ROUTING.md` between markers. Company rules that refine an extension rule go in
