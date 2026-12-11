@@ -44,7 +44,7 @@ Overall = the worst present of FAIL > CONFLICT > STALE > NOT_VERIFIED > PARTIAL 
 
 1. **Plan** the record from the accepted revision (the source under `r<rev>/` named in
    `ACTIVE.json`):
-   `python bin/parity.py plan design/mockups/<id>/r<rev>/source.html SCREEN-ID --page <Module.Page> --out design/ui-reviews/<Page>.parity.json`
+   `python <ext>/bin/parity.py plan design/mockups/<id>/r<rev>/source.html SCREEN-ID --page <Module.Page> --out design/ui-reviews/<Page>.parity.json`
    The checklist lists the contract's texts, actions, states, viewports, roles and negative
    role checks for that screen. Remove a checklist entry only with a reason in that dimension
    (e.g. a mockup-only spec footer is `PLATFORM_BOUNDARY`, see §4).
@@ -54,9 +54,9 @@ Overall = the worst present of FAIL > CONFLICT > STALE > NOT_VERIFIED > PARTIAL 
 3. **Record** per dimension: status, evidence entries `{type, item, passed, ref}` (`item` must be
    the checklist entry it proves, `ref` the screenshot or test file), and deviations
    `{item, expected, actual, severity}` for anything not PASS.
-4. **Check**: `python bin/parity.py check design/ui-reviews/<Page>.parity.json --store design/mockups`.
+4. **Check**: `python <ext>/bin/parity.py check design/ui-reviews/<Page>.parity.json --store design/mockups`.
    Exit 0 only for PASS. Read its findings: they name every claim it downgraded.
-5. **Report**: `python bin/parity.py html … --out design/ui-reviews/<Page>.parity.html` — a
+5. **Report**: `python <ext>/bin/parity.py html … --out design/ui-reviews/<Page>.parity.html` — a
    self-contained page (mx-office shows it under Documents). A FAIL or CONFLICT the user must
    decide goes to PROJECT.md as an open question, or through mx-office's
    `office-workers escalate` when the project uses it.

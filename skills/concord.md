@@ -53,9 +53,9 @@ to close Studio Pro, and continue. Never write through an unproven Concord conne
 
 ## Setup
 
-1. Copy `templates/concord/mcp.json.example` to `<project>/.mcp.json`, fill in the values
+1. Copy `<ext>/templates/concord/mcp.json.example` to `<project>/.mcp.json`, fill in the values
    Concord shows in Studio Pro, and add `.mcp.json` to `.gitignore`.
-2. For VS Code: copy `templates/concord/vscode-mcp.json.example` to `.vscode/mcp.json` (no
+2. For VS Code: copy `<ext>/templates/concord/vscode-mcp.json.example` to `.vscode/mcp.json` (no
    secret in it; the launcher reads the local file).
 3. Claude Code reads `.mcp.json` directly; prefer pointing it at the launcher too, so the
    project binding is checked on every start.

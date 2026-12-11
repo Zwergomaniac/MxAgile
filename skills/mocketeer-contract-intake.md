@@ -106,7 +106,7 @@ A new revision is a change request, not a new project:
    `change_scope` verbatim, class from `change-intake.md` (usually requirement or visual).
 3. From `revision_delta` and the id map, list the affected BRD use cases, pages and journeys in
    the CR row's entry artifact; mark journeys derived from changed elements for re-run.
-   After `accept`, `python bin/mocketeer-extract.py stale design/mockups/<id>` names every id-map
+   After `accept`, `python <ext>/bin/mocketeer-extract.py stale design/mockups/<id>` names every id-map
    row as CURRENT, STALE (changed since its row's revision) or REMOVED, and every new element
    without a row as UNMAPPED. STALE rows: the mapped use case, page or journey is re-checked and
    its evidence counts as old — record that with the toolkit's coverage ledger and journey-proof
