@@ -112,6 +112,35 @@ class ExtractTests(unittest.TestCase):
         self.assertIn("immutable", err)
         self.assertEqual((stored / "source.txt").read_text(encoding="utf-8"), mockup(MINIMAL))
 
+    def test_accept_records_the_active_target_without_touching_the_mockup(self):
+        store = self.dir / "store"
+        proposed = json.loads(json.dumps(MINIMAL))
+        proposed["mockup"].update(revision=2, previous_revision=1, lifecycle_status="REFINED_TARGET",
+                                  refinement_status="PROPOSED", active_target=False)
+        source = self.write("r2.txt", mockup(proposed))
+        before = Path(source).read_bytes()
+        code, _, err = run("accept", source, "--store", str(store), "--decision", "D-07")
+        self.assertEqual(code, 1)
+        self.assertIn("extract first", err)
+        self.assertEqual(run("extract", source, "--out", str(store))[0], 0)
+        self.assertEqual(run("accept", source, "--store", str(store), "--decision", " ")[0], 1)
+        self.assertEqual(run("accept", source, "--store", str(store), "--decision", "D-07")[0], 0)
+        active = json.loads((store / "MOCKUP-EXAMPLE" / "ACTIVE.json").read_text(encoding="utf-8"))
+        self.assertEqual((active["active_revision"], active["accepted_by_decision"]), (2, "D-07"))
+        self.assertEqual(Path(source).read_bytes(), before)
+        rejected = json.loads(json.dumps(proposed))
+        rejected["mockup"].update(revision=3, refinement_status="REJECTED")
+        other = self.write("r3.txt", mockup(rejected))
+        self.assertEqual(run("extract", other, "--out", str(store))[0], 0)
+        self.assertEqual(run("accept", other, "--store", str(store), "--decision", "D-08")[0], 1)
+        proposed["mockup"].update(revision=4)
+        newer = self.write("r4.txt", mockup(proposed))
+        self.assertEqual(run("extract", newer, "--out", str(store))[0], 0)
+        self.assertEqual(run("accept", newer, "--store", str(store), "--decision", "D-09")[0], 0)
+        active = json.loads((store / "MOCKUP-EXAMPLE" / "ACTIVE.json").read_text(encoding="utf-8"))
+        self.assertEqual((active["active_revision"], active["superseded_revision"]), (4, 2))
+        self.assertEqual(active["history"], [{"active_revision": 2, "accepted_by_decision": "D-07"}])
+
     def test_screen_cut_is_a_standalone_wireframe(self):
         target = self.dir / "wireframes" / "Site_Overview.html"
         self.assertEqual(run("screen", str(GOLDEN), "SCREEN-001", "--out", str(target))[0], 0)

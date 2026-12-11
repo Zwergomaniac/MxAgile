@@ -29,7 +29,7 @@ Use the complete transformation, preservation, and revision guidance included be
    `PROPOSED` until the authorized acceptance step.
 
 Do not reconstruct a large file unsafely. Do not accept a revision or mutate MxAgile
-canonical artifacts; route those actions through the MxAgile Mocketeer Agent.
+canonical artifacts; acceptance is the developer's step in the MxAgile Extension.
 
 ---
 

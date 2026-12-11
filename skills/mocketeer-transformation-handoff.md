@@ -24,10 +24,12 @@ stays unchanged and the exit code is 1.
 ## Scope
 
 - Only `change_class: LOCAL_EDIT` or `CROSS_CUTTING_EDIT`.
-- Phase 6 does NOT apply FULL_REGENERATION or STRUCTURAL_REFACTOR changes; they go back to the
-  Product Owner: MxMocketeer in Copilot must produce the complete HTML for those.
-- The Product Owner asked for the change; the spec is the PO's change, carried by a file-capable
-  agent. A developer's own idea for the mockup is not a Transformation Spec.
+- Phase 6 does NOT apply FULL_REGENERATION or STRUCTURAL_REFACTOR changes; they go back to
+  MxMocketeer, which produces the complete HTML for those: in Copilot, or in the repository
+  (`mocketeer-authoring.md` §4).
+- The Product Owner asked for the change; the spec is the PO's change, written by MxMocketeer in
+  Copilot or by a coding agent following `mocketeer-authoring.md`. A developer's own idea for the
+  mockup is not a Transformation Spec.
 
 ## Steps
 
@@ -45,7 +47,7 @@ stays unchanged and the exit code is 1.
    For `business_flow_impact: NONE` it writes no flow, story or implementation effects into `revision_delta`.
 6. Take `NEW.html` through `mocketeer-contract-intake.md` §5 like any revision: `check`,
    `extract`, `verify_functional_contract.py --previous`, one CR row. It becomes the build
-   target only when the user accepts it at a gate (`CONFIRMED` row in `PROJECT.md`).
+   target only when the user accepts it (`mocketeer-authoring.md` §6: `CONFIRMED` row, then `accept`).
 7. Give `NEW.html` back to the Product Owner so the next Copilot refinement starts from it.
 
 The script needs PowerShell 7 (`pwsh`). Without it, say the handoff cannot be applied here — do

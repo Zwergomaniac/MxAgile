@@ -31,7 +31,14 @@ Changed after import (the extension is canonical):
 
 Not carried: `.mxagile/agents/mocketeer-agent.md`. It wrapped intake, revision acceptance and
 Phase 6 in MxAgile Core's lifecycle. With the toolkit, intake and revisions are the two contract
-skills, and Phase 6 is the script plus `skills/mocketeer-transformation-handoff.md`.
+skills, Phase 6 is the script plus `skills/mocketeer-transformation-handoff.md`, and acceptance
+is `mocketeer-extract.py accept` (a pointer file instead of rewriting the accepted mockup, so
+stored revisions stay immutable).
+
+MxAgile installed the seven product skills into consumer projects' agent skill folders so that
+coding agents could create and refine mockups there. The extension routes them instead, through
+`skills/mocketeer-authoring.md`, which adds the repository-specific rules (working copy, checks,
+acceptance, adopting a mockup without a contract).
 
 ## Condensed for the toolkit
 
@@ -76,4 +83,4 @@ Doctor checks of the id map, `access_dimensions` vocabulary (revisit with M2/M3)
 - `bin/mocketeer-extract.py` — written for the extension (MxAgile had extraction only inside
   `build_artifact_index.py` and `mermaid_generator.py`).
 - `bin/vendor-into-brain.py`, `tests/` (except the imported behavioural suite), `examples/company-brain/`.
-- `skills/mocketeer-transformation-handoff.md`.
+- `skills/mocketeer-transformation-handoff.md`, `skills/mocketeer-authoring.md`.

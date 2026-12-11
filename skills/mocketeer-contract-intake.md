@@ -17,7 +17,8 @@ layers and drops the requirements, decisions, roles and open questions the Produ
 A mockup without a `mocketeer-spec` block (an older prototype, a hand-built page, a mockup an
 agent edited directly) is a **visual reference only**: use it like any screenshot or sketch, say
 so in the intake report, and ask the PO to take it through MxMocketeer if its requirements and
-decisions should count. Never reconstruct a contract from its HTML, text or scripts.
+decisions should count (in Copilot, or in the repository via `mocketeer-authoring.md` §7).
+Never reconstruct a contract from its HTML, text or scripts during intake.
 
 1. `python3 -I <ext>/bin/mocketeer-extract.py check FILE`
    - exit 2 (no block, two blocks, malformed JSON): stop; tell the user the mockup is unreadable
@@ -38,8 +39,11 @@ decisions should count. Never reconstruct a contract from its HTML, text or scri
 
 ## 2. Is this the revision to build against?
 
-- Build only against the revision with `mockup.active_target: true`. A `REFINED_TARGET` with
-  `refinement_status: PROPOSED` is a proposal: intake it for questions, not for building.
+- Build only against the active target: the revision named in
+  `design/mockups/<id>/ACTIVE.json` (written by `… accept` after the user's yes, see
+  `mocketeer-authoring.md` §6); without that file, a revision with `mockup.active_target: true`.
+  A `REFINED_TARGET` with `refinement_status: PROPOSED` is a proposal until accepted: intake it
+  for questions, not for building.
 - `assessment.development_handoff_readiness` is the upstream tool's assertion. `HANDOFF_READY`
   is not acceptance and not a gate PASS; anything else names what is missing — those become
   questions or test-plan debt, not guesses.

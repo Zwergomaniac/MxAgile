@@ -6,7 +6,8 @@ requirements, decisions, roles, business rules, flows, open questions and its ow
 readiness assessment as JSON in <script type="application/json" id="mocketeer-spec">.
 This tool finds that block, checks its structure and makes it readable for agents.
 
-Commands (all read-only except `extract`, which only writes into --out):
+Commands (read-only except `extract`, `screen`, `handoff` and `accept`, which write only where
+--out / --store says):
   check   FILE            structural check; exit 0 clean, 1 findings, 2 unreadable
   index   FILE            Markdown overview: what the contract holds, what needs a decision
   get     FILE ID         one element by id, plus every place that references it
@@ -23,6 +24,10 @@ Commands (all read-only except `extract`, which only writes into --out):
                           Copilot answer as JSON for scripts/apply-transformation-spec.ps1
   extract FILE --out DIR  store an immutable copy: DIR/<mockup.id>/r<revision>/
                           source file, contract.json, index.md, manifest.json
+  accept  FILE --store DIR --decision REF
+                          record the user's acceptance of a stored revision as the active
+                          target in DIR/<mockup.id>/ACTIVE.json (REF = the PROJECT.md decision
+                          row the user confirmed). The mockup and stored revisions are not touched.
 
 FILE may be .html or the .txt upload form Microsoft Copilot uses; both hold the full HTML.
 Exit code 3: `extract` refused because that revision is already stored with other bytes.
@@ -448,10 +453,45 @@ def extract(path: Path, contract: dict, raw: bytes, out_root: Path) -> tuple[int
     return 0, f"stored: {target}"
 
 
+ACCEPTABLE = {"PROPOSED"}
+
+
+def accept(contract: dict, raw: bytes, store: Path, decision: str) -> tuple[int, str]:
+    mockup = contract.get("mockup") or {}
+    if "id" not in mockup or "revision" not in mockup:
+        return 1, "refused: mockup.id and mockup.revision are required"
+    if not decision.strip():
+        return 1, "refused: --decision must name the PROJECT.md decision row the user confirmed"
+    home = store / safe_name(mockup["id"])
+    manifest_path = home / f"r{safe_name(mockup['revision'])}" / "manifest.json"
+    if not manifest_path.exists():
+        return 1, f"refused: revision {mockup['revision']} is not stored yet; run extract first"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    sha = hashlib.sha256(raw).hexdigest()
+    if manifest.get("source_sha256") != sha:
+        return 1, f"refused: {manifest_path.parent} holds other bytes than this file"
+    lifecycle, status = mockup.get("lifecycle_status"), mockup.get("refinement_status")
+    if not (lifecycle == "SOURCE" or status in ACCEPTABLE):
+        return 1, f"refused: refinement_status is {status!r}; only a PROPOSED revision (or a SOURCE) can be accepted"
+    active_path = home / "ACTIVE.json"
+    previous = json.loads(active_path.read_text(encoding="utf-8")) if active_path.exists() else {}
+    if previous.get("source_sha256") == sha:
+        return 0, f"unchanged: revision {mockup['revision']} is already the active target"
+    record = {
+        "mockup_id": mockup["id"], "active_revision": mockup["revision"], "source_sha256": sha,
+        "accepted_by_decision": decision.strip(),
+        "superseded_revision": previous.get("active_revision"),
+        "history": previous.get("history", []) + ([{k: previous[k] for k in ("active_revision", "accepted_by_decision")}]
+                                                   if previous else []),
+    }
+    active_path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return 0, f"active target: {mockup['id']} r{mockup['revision']} ({active_path})"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "index", "get", "anchors", "screen", "diff", "handoff", "extract"):
+    for name in ("check", "index", "get", "anchors", "screen", "diff", "handoff", "extract", "accept"):
         command = sub.add_parser(name)
         command.add_argument("file", type=Path)
         if name == "diff":
@@ -467,6 +507,9 @@ def main(argv=None) -> int:
             command.add_argument("--json", action="store_true")
         if name == "extract":
             command.add_argument("--out", type=Path, required=True)
+        if name == "accept":
+            command.add_argument("--store", type=Path, required=True)
+            command.add_argument("--decision", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "handoff":
@@ -519,7 +562,10 @@ def main(argv=None) -> int:
         args.out.write_text(page, encoding="utf-8")
         print(f"written: {args.out}")
         return 0
-    code, message = extract(args.file, contract, raw, args.out)
+    if args.command == "accept":
+        code, message = accept(contract, raw, args.store, args.decision)
+    else:
+        code, message = extract(args.file, contract, raw, args.out)
     print(message, file=sys.stderr if code else sys.stdout)
     return code
 
