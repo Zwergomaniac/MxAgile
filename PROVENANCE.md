@@ -84,3 +84,9 @@ Doctor checks of the id map, `access_dimensions` vocabulary (revisit with M2/M3)
   `build_artifact_index.py` and `mermaid_generator.py`).
 - `bin/vendor-into-brain.py`, `tests/` (except the imported behavioural suite), `examples/company-brain/`.
 - `skills/mocketeer-transformation-handoff.md`, `skills/mocketeer-authoring.md`.
+- `bin/harness-hook.py`, `bin/wire-copilot.py`, `skills/toolkit-on-copilot.md`. Written from the
+  public VS Code documentation (microsoft/vscode-docs: agent-customization/hooks.md,
+  custom-agents.md, migrate-customizations.md, reference/custom-agent-file-reference.md,
+  approved 2026-12-09) and the GitHub Copilot hooks and custom-agents references (github/docs),
+  fetched 2026-12-11. Toolkit behaviour (hook files, `install-claude-hooks.sh` registration,
+  agent stubs) read at toolkit `a6c135f`; no toolkit file is copied or modified.

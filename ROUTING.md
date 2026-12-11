@@ -15,4 +15,5 @@ rewrites them). Edit the rows between the markers; the vendor script copies exac
 | Discovering requirements with a Product Owner through a clickable prototype — the first of the seven Mocketeer skills | `products/MxMocketeer/skills/mocketeer-discovery/SKILL.md` |
 | Deciding whether a mockup is ready for development, or preparing its handoff | `products/MxMocketeer/skills/mocketeer-handoff/SKILL.md` |
 | Building or updating the MxMocketeer agent in Microsoft Copilot (Agent Builder) | `products/MxMocketeer/agent-builder-setup.md` |
+| Working on a toolkit project with GitHub Copilot (VS Code Copilot harness, Copilot CLI, cloud agent), or toolkit hooks and agents do not take effect there | `skills/toolkit-on-copilot.md` |
 <!-- MXAGILE-EXT:ROWS:END -->

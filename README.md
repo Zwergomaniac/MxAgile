@@ -15,6 +15,7 @@ installer. The toolkit's process, `PROJECT.md` register and gates stay in charge
 | M1a MxMocketeer | in (PO side) | The mockup agent (Product Owner side): system prompt, seven skills, golden mockup, tests. Canonical here since the import from MxAgile; these files build the Microsoft Copilot agent (`products/MxMocketeer/agent-builder-setup.md`). |
 | M1a′ Mockups in the repository | in | A coding agent creates, refines or adopts a MxMocketeer mockup in the project with the user as Product Owner (`skills/mocketeer-authoring.md`), applies Transformation Specs only through `scripts/apply-transformation-spec.ps1` (`skills/mocketeer-transformation-handoff.md`), and makes a revision the build target only after the user's yes (`mocketeer-extract.py accept`). Replaces MxAgile's developer-side `mocketeer-agent` and the in-project projection of the seven skills. |
 | M1b Contract intake | in | Takes a MxMocketeer mockup — prototype **and** its embedded Design Contract (requirements, decisions, roles, rules, flows, open questions, readiness) — into a toolkit project: `skills/mocketeer-contract-intake.md`, `skills/mocketeer-contract-map.md`, `bin/mocketeer-extract.py`. |
+| M5 Toolkit on Copilot | in | The toolkit's hooks and agents under GitHub Copilot without copying them: `bin/wire-copilot.py` wires, `bin/harness-hook.py` translates each hook's input and output at runtime (`skills/toolkit-on-copilot.md`). Live Copilot session not verified. |
 | M2 UI parity review | planned | Seven-dimension parity of built pages against the accepted target mockup. |
 | M3 Evidence maturity | planned | Evidence levels and staleness on requirement change. |
 | M4 Concord | planned | Model-conflict analysis through Concord MCP. |
@@ -60,6 +61,8 @@ skills/                   the extension's own skills
 bin/mocketeer-extract.py  read a mockup's contract: check, index, get, anchors, screen, diff,
                           handoff, extract, accept
 bin/vendor-into-brain.py  copy the extension into a company brain and route it
+bin/wire-copilot.py       register the toolkit's hooks and agents for GitHub Copilot
+bin/harness-hook.py       run a Claude Code hook under Copilot's hook runtime
 products/MxMocketeer/     the MxMocketeer product: source of the Microsoft Copilot agent
 .mxagile/schemas/         two schemas the Mocketeer verifier reads at runtime
 scripts/apply-transformation-spec.ps1  applies a Copilot Transformation Spec (PowerShell 7)
