@@ -12,8 +12,8 @@ installer. The toolkit's process, `PROJECT.md` register and gates stay in charge
 
 | Module | Status | What |
 |---|---|---|
-| M1a MxMocketeer | in (PO side) | The mockup agent (Product Owner side): system prompt, seven skills, golden mockup, tests. Carried verbatim; these files build the Microsoft Copilot agent (`products/MxMocketeer/agent-builder-setup.md`). |
-| M1a′ Developer-side mockup agent | open | MxAgile's `mocketeer-agent` (revision acceptance, Transformation Spec execution for targeted mockup edits in the repo). Not ported yet: it is German and bound to MxAgile Core policies; 9 assertions of `test-transformations.ps1` wait for it (`tests/run.py` shows them as PARTIAL). |
+| M1a MxMocketeer | in (PO side) | The mockup agent (Product Owner side): system prompt, seven skills, golden mockup, tests. Canonical here since the import from MxAgile; these files build the Microsoft Copilot agent (`products/MxMocketeer/agent-builder-setup.md`). |
+| M1a′ Mockup changes from Copilot | in | Phase 6: a Copilot Transformation Spec is applied only by `scripts/apply-transformation-spec.ps1` (`skills/mocketeer-transformation-handoff.md`). MxAgile's developer-side `mocketeer-agent` was retired instead of ported; the contract skills cover the rest. |
 | M1b Contract intake | in | Takes a MxMocketeer mockup — prototype **and** its embedded Design Contract (requirements, decisions, roles, rules, flows, open questions, readiness) — into a toolkit project: `skills/mocketeer-contract-intake.md`, `skills/mocketeer-contract-map.md`, `bin/mocketeer-extract.py`. |
 | M2 UI parity review | planned | Seven-dimension parity of built pages against the accepted target mockup. |
 | M3 Evidence maturity | planned | Evidence levels and staleness on requirement change. |
@@ -57,23 +57,31 @@ python3 -I bin/mocketeer-extract.py index path/to/mockup.html
 ```
 ROUTING.md                trigger → file; the rows between the markers are what gets vendored
 skills/                   the extension's own skills
-bin/mocketeer-extract.py  read a mockup's contract: check, index, get, anchors, screen, extract
+bin/mocketeer-extract.py  read a mockup's contract: check, index, get, anchors, screen, diff,
+                          handoff, extract
 bin/vendor-into-brain.py  copy the extension into a company brain and route it
-bin/vendor-from-mxagile.py  re-take the verbatim MxAgile files from a MxAgile commit
-products/MxMocketeer/     verbatim from MxAgile (see vendor.lock.json)
-.mxagile/schemas/         two schemas the Mocketeer verifier reads at runtime, verbatim
-scripts/mermaid_generator.py  flow diagrams from a contract, verbatim
+products/MxMocketeer/     the MxMocketeer product: source of the Microsoft Copilot agent
+.mxagile/schemas/         two schemas the Mocketeer verifier reads at runtime
+scripts/apply-transformation-spec.ps1  applies a Copilot Transformation Spec (PowerShell 7)
+scripts/mermaid_generator.py  flow diagrams from a contract
+ORIGIN.json               which files came from MxAgile, and their hashes at import
 tests/run.py              every check; reports PASS, FAIL, UNAVAILABLE and NOT RUN separately
 examples/company-brain/   a synthetic company brain
 PROVENANCE.md             where each piece came from, and what was left behind
 ```
 
-## Verbatim files
+## MxMocketeer lives here now
 
-`products/MxMocketeer/`, the two schemas and `scripts/mermaid_generator.py` are copies of MxAgile
-files at the commit in `vendor.lock.json`. MxAgile stays their canonical home during the pilot:
-change them there, then run `bin/vendor-from-mxagile.py`. `tests/check_extension.py` fails when a
-copy drifts from the lock. MxAgile Core itself is not maintained further for now.
+`products/MxMocketeer/`, the two schemas and the two scripts came from MxAgile (commit and hashes
+at import in `ORIGIN.json`). The extension is their canonical home: change them here.
+MxAgile Core is not maintained further for now, and its developer-side MxMocketeer agent was not
+ported: intake, contract lookup and revisions are covered by the two contract skills, and the
+one step that changes a mockup file (Phase 6) is the deterministic script behind
+`skills/mocketeer-transformation-handoff.md`.
+
+**Republish the Copilot agent** after any change to `products/MxMocketeer/system-prompt.md` or
+`products/MxMocketeer/skills/**` (`agent-builder-setup.md`). The import changed the system prompt
+and the refinement skill: they no longer name a "MxMocketeer Agent" on the developer side.
 
 ## Licence
 

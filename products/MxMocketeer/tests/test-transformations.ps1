@@ -43,7 +43,9 @@ Write-Host "`nMxMocketeer Transformation Tests — $ProductRoot" -ForegroundColo
 
 $rtPath   = Join-Path $ProductRoot 'skills/mocketeer-refinement/SKILL.md'
 $spPath   = Join-Path $ProductRoot 'system-prompt.md'
-$agentDir = Join-Path (Split-Path $ProductRoot -Parent | Split-Path -Parent) '.mxagile/agents/mocketeer-agent.md'
+# Phase 6 (Transformation Spec execution) lives in the extension's handoff skill and its
+# deterministic executor scripts/apply-transformation-spec.ps1 (MxAgile's mocketeer-agent is retired).
+$agentDir = Join-Path (Split-Path $ProductRoot -Parent | Split-Path -Parent) 'skills/mocketeer-transformation-handoff.md'
 
 $rt = if (Test-Path $rtPath)   { Get-Content $rtPath   -Raw -Encoding UTF8 } else { '' }
 $sp = if (Test-Path $spPath)   { Get-Content $spPath   -Raw -Encoding UTF8 } else { '' }
@@ -55,7 +57,7 @@ $ag = if (Test-Path $agentDir) { Get-Content $agentDir -Raw -Encoding UTF8 } els
 Write-Host "`n[0] Required files"
 Assert (Test-Path $rtPath)   'mocketeer-refinement/SKILL.md exists'
 Assert (Test-Path $spPath)   'system-prompt.md exists'
-Assert (Test-Path $agentDir) 'canonical mocketeer-agent.md exists'
+Assert (Test-Path $agentDir) 'transformation handoff skill exists'
 
 # ──────────────────────────────────────────────────────────────
 # [A] LOCAL_EDIT — defined with execution characteristics
@@ -137,7 +139,7 @@ Write-Host "`n[I] Revision delta records only actual changes"
 Assert ($rt -match 'delta.*records.*only.*actually.changed|only.*actually.changed.*IDs|actually-changed' -or
         $rt -match 'revision_delta[\s\S]{0,300}only.*actual|actual.*changes.*only') 'I: revision_delta records only actually-changed IDs (not all targeted elements)'
 Assert ($rt -match 'Revision Lifecycle Integration')       'I: revision lifecycle integration section present'
-Assert ($ag -match 'tatsaechlich.*geaenderte|tatsaechlich.*geaenderten|nur.*tatsaechlich') 'I: mocketeer-agent records only actually-changed IDs in revision_history'
+Assert ($ag -match 'tatsaechlich.*geaenderte|tatsaechlich.*geaenderten|nur.*tatsaechlich|revision_history.*only what actually changed') 'I: handoff records only actually-changed IDs in revision_history'
 
 # ──────────────────────────────────────────────────────────────
 # [J] BUSINESS FLOW PRESERVATION — unrelated flows unchanged
@@ -148,7 +150,7 @@ Assert ($rt -match 'NONE.*presentation.only|presentation.only.*NONE|NONE.*flow.*
         $rt -match 'business_flow_impact.*NONE') 'J: NONE value defined for presentation-only changes'
 Assert ($rt -match 'must NOT.*fabricate.*Business Flow|must NOT.*flow.*changes|presentation.only.*must NOT' -or
         $rt -match 'NONE.*no.*Flow.*effects|no.*FLOW.*STORY.*IMPLEMENTATION') 'J: presentation-only change must not fabricate Business Flow entries'
-Assert ($ag -match 'business_flow_impact.*NONE|NONE.*keine.*Flow.*Story.*Implementation|keine.*Flow-.*Story') 'J: mocketeer-agent implements NONE flow impact as no-op for flow effects'
+Assert ($ag -match 'business_flow_impact.*NONE|NONE.*keine.*Flow.*Story.*Implementation|keine.*Flow-.*Story') 'J: handoff implements NONE flow impact as no-op for flow effects'
 
 # ──────────────────────────────────────────────────────────────
 # [K] STICKYHEADER FIXTURE — year-change succeeds as CROSS_CUTTING_EDIT
@@ -171,10 +173,10 @@ Write-Host "`n[Extra] Execution boundary and handoff"
 Assert ($rt -match 'Handoff Format|handoff.*format|machine-readable handoff') 'Extra: handoff format defined for file-capable agent execution'
 Assert ($rt -match 'mocketeer-transformation-spec|mocketeer.transformation.spec') 'Extra: mocketeer-transformation-spec element name defined'
 Assert ($rt -match 'handoff_target')            'Extra: handoff_target field defined in spec schema'
-Assert ($ag -match 'Phase 6|phase.*6|Phase.*6') 'Extra: mocketeer-agent has Phase 6 (Transformation Spec Execution)'
+Assert ($ag -match 'Phase 6|phase.*6|Phase.*6') 'Extra: handoff skill covers Phase 6 (Transformation Spec Execution)'
 Assert ($ag -match 'EINZIGE.*autorisierte|einzig.*autorisiert|only.*authorized.*path' -or
         $ag -match 'einzige.*autorisierte.*Weg|autorisierte.*Weg') 'Extra: Phase 6 is the only authorized path for HTML file mutation'
-Assert ($ag -match 'mocketeer-transformation-spec|transformation-spec')  'Extra: mocketeer-agent reads the transformation-spec handoff element'
+Assert ($ag -match 'mocketeer-transformation-spec|transformation-spec')  'Extra: handoff skill reads the transformation-spec handoff element'
 
 # ──────────────────────────────────────────────────────────────
 # [Extra] Spec schema completeness

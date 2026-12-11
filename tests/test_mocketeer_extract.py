@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -129,6 +131,51 @@ class ExtractTests(unittest.TestCase):
         page = target.read_text(encoding="utf-8")
         self.assertIn("<p>tail</p></section>", page)
         self.assertNotIn("after", page)
+
+
+    def test_diff_flags_undeclared_removal_and_renamed_stable_id(self):
+        old = json.loads(json.dumps(MINIMAL))
+        old["flows"] = [{"id": "FLOW-001", "name": "Register site"}]
+        old["requirements"].append({"id": "REQ-002", "status": "CONFIRMED_BY_STAKEHOLDER"})
+        new = json.loads(json.dumps(old))
+        new["mockup"]["revision"] = 2
+        new["flows"] = [{"id": "FLOW-REGISTER", "name": "Register site"}]   # renamed stable id
+        new["requirements"] = [new["requirements"][0]]                    # REQ-002 dropped silently
+        new["requirements"][0]["goal"] = "changed"
+        new["requirements"].append({"id": "REQ-003", "status": "OPEN"})
+        code, out, _ = run("diff", self.write("old.html", mockup(old)), self.write("new.html", mockup(new)))
+        result = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["by_section"]["requirements"], {"added": ["REQ-003"], "removed": ["REQ-002"], "changed": ["REQ-001"]})
+        self.assertIn("REQ-002", result["removed_undeclared"])
+        self.assertEqual(result["possible_renamed_stable_ids"][0]["old"], "FLOW-001")
+        new["revision_delta"] = {"affected_ids": ["REQ-002"]}
+        new["flows"] = old["flows"]
+        code, out, _ = run("diff", self.write("old.html", mockup(old)), self.write("new2.html", mockup(new)))
+        result = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["removed_declared_by_new_revision"], ["REQ-002"])
+
+    def test_handoff_block_is_saved_for_the_executor(self):
+        spec = json.loads((ROOT / "tests/fixtures/transformation/txspec-m365-handoff.json").read_text(encoding="utf-8"))
+        answer = ("Summary of the change.\n<!-- MXMOCKETEER TRANSFORMATION HANDOFF -->\n"
+                  f'<script type="application/json" id="mocketeer-transformation-spec">{json.dumps(spec)}</script>\n')
+        target = self.dir / "spec.json"
+        self.assertEqual(run("handoff", self.write("answer.txt", answer), "--out", str(target))[0], 0)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), spec)
+        self.assertEqual(run("handoff", self.write("answer2.txt", answer), "--out", str(target))[0], 3)
+        self.assertEqual(run("handoff", str(GOLDEN), "--out", str(self.dir / "none.json"))[0], 2)
+        pwsh = shutil.which("pwsh")
+        if pwsh is None:
+            self.skipTest("pwsh not installed: executor dry run NOT run")
+        source = self.dir / "mockup.html"
+        shutil.copy(ROOT / "tests/fixtures/transformation/revision-11-mockup.html", source)
+        before = source.read_bytes()
+        result = subprocess.run([pwsh, "-NoProfile", "-File", str(ROOT / "scripts/apply-transformation-spec.ps1"),
+                                 "-HtmlFile", str(source), "-SpecFile", str(target), "-DryRun"],
+                                capture_output=True, text=True, env=dict(os.environ, POWERSHELL_TELEMETRY_OPTOUT="1"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(source.read_bytes(), before)
 
 
 if __name__ == "__main__":

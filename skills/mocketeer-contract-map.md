@@ -63,6 +63,8 @@ not the project's `F001/UC001`; equal-looking ids are a collision risk, never id
 | Overview, what needs a decision | `… index FILE` |
 | One element and everything pointing at it | `… get FILE REQ-001` |
 | Visible element ↔ contract id | `… anchors FILE` |
+| What changed between two revisions | `… diff OLD NEW` (exit 1: undeclared removals or renamed stable ids) |
+| A Copilot Transformation Spec, ready for the executor (writes) | `… handoff FILE --out SPEC.json`, then `mocketeer-transformation-handoff.md` |
 | Store an immutable copy (writes) | `… extract FILE --out design/mockups` |
 | One screen as a wireframe (writes) | `… screen FILE SCREEN-001 --out design/wireframes/<Page>.html` |
 | Functional handoff evidence (static) | `python3 <ext>/products/MxMocketeer/scripts/verify_functional_contract.py FILE [--previous OLDFILE]` — exit 2 means *not handoff-ready*, a finding, not a tool failure |

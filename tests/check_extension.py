@@ -4,13 +4,13 @@
 - every ROUTING.md row points to an existing file, and every own skill is routed;
 - own text (not vendored files) is English and free of MxAgile-Core-only process terms;
 - own skills stay short enough to load on demand;
-- vendored files are byte-identical to vendor.lock.json;
+- every file imported from MxAgile (ORIGIN.json) is still present; edits are allowed, because
+  the extension is now their canonical home;
 - optional: no name from a deny list kept OUTSIDE Git appears anywhere
   (MXAGILE_EXT_DENYLIST=/path/to/file, one name per line).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -19,12 +19,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = json.loads((ROOT / "vendor.lock.json").read_text(encoding="utf-8"))
-VENDORED = set(LOCK["files"])
+ORIGIN = json.loads((ROOT / "ORIGIN.json").read_text(encoding="utf-8"))
+IMPORTED = set(ORIGIN["files_at_import"])
 CACHES = {".git", "__pycache__", ".pytest_cache"}
 OWN_TEXT = [p for p in ROOT.rglob("*") if p.is_file() and not CACHES.intersection(p.parts)
-            and p.relative_to(ROOT).as_posix() not in VENDORED and p.suffix in (".md", ".py", ".sh", ".json")
-            and p.name not in ("LICENSE", "vendor.lock.json")]
+            and p.relative_to(ROOT).as_posix() not in IMPORTED and p.suffix in (".md", ".py", ".sh", ".json")
+            and p.name not in ("LICENSE", "ORIGIN.json")]
 GERMAN = re.compile(r"[äöüÄÖÜß]|\b(?:und|nicht|oder|wird|werden|muss|für|über)\b")
 CORE_ONLY = re.compile(r"\b(?:Mission|Waves?|Doctor|control plane|process-state)\b")
 CORE_TERMS_ALLOWED = {"README.md", "PROVENANCE.md", "tests/check_extension.py"}
@@ -61,17 +61,9 @@ class ExtensionChecks(unittest.TestCase):
             lines = len(skill.read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(lines, MAX_SKILL_LINES, f"{skill.name}: {lines} lines")
 
-    def test_vendored_files_match_lock(self):
-        for relative, digest in LOCK["files"].items():
-            path = ROOT / relative
-            self.assertTrue(path.is_file(), relative)
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest, f"{relative} differs from vendor.lock.json")
-        for top in LOCK["paths"]:
-            base = ROOT / top
-            if base.is_dir():
-                for path in base.rglob("*"):
-                    if path.is_file() and not CACHES.intersection(path.parts):
-                        self.assertIn(path.relative_to(ROOT).as_posix(), VENDORED, f"unvendored file inside {top}: {path}")
+    def test_imported_files_are_present(self):
+        for relative in IMPORTED:
+            self.assertTrue((ROOT / relative).is_file(), f"{relative} (ORIGIN.json) is missing")
 
     def test_deny_list(self):
         deny_file = os.environ.get("MXAGILE_EXT_DENYLIST")

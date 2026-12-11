@@ -1,10 +1,11 @@
 # Provenance
 
-Source: MxAgile repository, commit in `vendor.lock.json` (`93866ce`, 2026-12-10).
+Source: MxAgile repository, commit `93866ce` (2026-12-10); files and hashes at import in
+`ORIGIN.json`. Since 2026-12-11 the extension is their canonical home.
 Toolkit conventions referenced (not copied): mxcli-project-toolkit `a6c135f`.
 mx-office behaviour referenced (not copied): mx-office `02cae77`.
 
-## Carried verbatim
+## Imported from MxAgile
 
 | Path | Why |
 |---|---|
@@ -12,18 +13,25 @@ mx-office behaviour referenced (not copied): mx-office `02cae77`.
 | `.mxagile/schemas/business-flow.schema.json` | `verify_functional_contract.py` reads it at runtime (`parents[3]/.mxagile/schemas/…`); without it, flow checks degrade silently. |
 | `.mxagile/schemas/test-contract.schema.json` | Defines the proof-point shape the verifier emits; a product test validates against it. |
 | `scripts/mermaid_generator.py` | Named in contracts' `_flows_note` as the way to render flows. |
+| `scripts/apply-transformation-spec.ps1`, `tests/test-transformation-behavioral.ps1`, `tests/fixtures/transformation/` | The Phase 6 executor and its behavioural tests against a real mockup fixture. |
 
-Two vendored product tests still need MxAgile Core files the extension does not carry; `tests/run.py`
+Two imported product tests still need MxAgile Core files the extension does not carry; `tests/run.py`
 deselects them and prints them as NOT RUN with the reason:
 `test_framework_keeps_only_canonical_mocketeer_sources` (Core projections and generator) and
 `test_debt_generates_existing_tc_schema_candidates_without_html_authority` (Core skill
 `verification-plan.md`).
 
-Not carried yet: `.mxagile/agents/mocketeer-agent.md` (developer-side agent, Phase 6
-Transformation Spec execution) and `scripts/apply-transformation-spec.ps1`. The agent is written
-in German against MxAgile Core policies, so it needs a port, not a copy. Until then, 9 assertions
-of the vendored `test-transformations.ps1` fail by design; `tests/run.py` reports the suite as
-PARTIAL and fails if any other assertion fails.
+Changed after import (the extension is canonical):
+- `products/MxMocketeer/system-prompt.md`, `skills/mocketeer-refinement/SKILL.md`: the
+  developer side is "the MxAgile Extension transformation tool", and the target becomes active
+  only on developer acceptance — no "MxMocketeer Agent" there any more.
+- `products/MxMocketeer/tests/test-transformations.ps1`: the Phase 6 assertions read
+  `skills/mocketeer-transformation-handoff.md` instead of `.mxagile/agents/mocketeer-agent.md`;
+  the revision_history assertion also accepts the skill's wording.
+
+Not carried: `.mxagile/agents/mocketeer-agent.md`. It wrapped intake, revision acceptance and
+Phase 6 in MxAgile Core's lifecycle. With the toolkit, intake and revisions are the two contract
+skills, and Phase 6 is the script plus `skills/mocketeer-transformation-handoff.md`.
 
 ## Condensed for the toolkit
 
@@ -67,4 +75,5 @@ Doctor checks of the id map, `access_dimensions` vocabulary (revisit with M2/M3)
 
 - `bin/mocketeer-extract.py` — written for the extension (MxAgile had extraction only inside
   `build_artifact_index.py` and `mermaid_generator.py`).
-- `bin/vendor-into-brain.py`, `bin/vendor-from-mxagile.py`, `tests/`, `examples/company-brain/`.
+- `bin/vendor-into-brain.py`, `tests/` (except the imported behavioural suite), `examples/company-brain/`.
+- `skills/mocketeer-transformation-handoff.md`.

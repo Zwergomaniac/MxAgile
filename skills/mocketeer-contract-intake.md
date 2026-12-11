@@ -14,6 +14,11 @@ layers and drops the requirements, decisions, roles and open questions the Produ
 
 ## 1. Store and read — with the tools, not by eye
 
+A mockup without a `mocketeer-spec` block (an older prototype, a hand-built page, a mockup an
+agent edited directly) is a **visual reference only**: use it like any screenshot or sketch, say
+so in the intake report, and ask the PO to take it through MxMocketeer if its requirements and
+decisions should count. Never reconstruct a contract from its HTML, text or scripts.
+
 1. `python3 -I <ext>/bin/mocketeer-extract.py check FILE`
    - exit 2 (no block, two blocks, malformed JSON): stop; tell the user the mockup is unreadable
      and why. Do not reconstruct the contract from the HTML.
@@ -60,6 +65,10 @@ Use the table in `mocketeer-contract-map.md`. Rules that hold for every row:
 - **`mendix_candidates`:** only `confirmed: true`, and only as hints you verify against the model.
 - **Screens:** cut each screen to `design/wireframes/<Page>.html` with `… screen` and add the
   `PAGE-MAP.tsv` row, so the toolkit's page checks and `page-fidelity.js` work unchanged.
+- **Platform boundaries:** login, password, session and account screens, and the demo role
+  switcher MxMocketeer adds for clicking through roles, belong to the platform (Mendix runtime or
+  an SSO module), listed in `platform_boundaries[]`. They go to the CAC-1 "out" list, get no
+  wireframe or app-level journey, and the report says they were not tested at app level.
 
 ## 4. Decisions and questions — the user confirms, not the agent
 
@@ -84,7 +93,9 @@ confirmed by a stakeholder inside MxMocketeer is strong evidence, not that answe
 A new revision is a change request, not a new project:
 
 1. `check`, `extract` (new `r<rev>` folder), `verify_functional_contract.py --previous` against
-   the last stored source.
+   the last stored source, and `… diff OLD_SOURCE NEW_FILE` for the element-level delta.
+   `diff` exit 1 means ids vanished that the new revision does not declare as removed, or a
+   stable id looks renamed: a finding for the PO, never silently accepted.
 2. One CR row in `PROJECT.md ## Change log` per revision: source = `<mockup.id>@r<rev>`, the
    `change_scope` verbatim, class from `change-intake.md` (usually requirement or visual).
 3. From `revision_delta` and the id map, list the affected BRD use cases, pages and journeys in
@@ -107,7 +118,8 @@ mockup. `PARTIAL` is normal and lets work continue on the complete parts.
 
 ## Never
 
-- edit the mockup or its contract — changes go back to the Product Owner via MxMocketeer;
+- edit the mockup or its contract — changes go back to the Product Owner via MxMocketeer; a
+  Copilot Transformation Spec is applied only by `mocketeer-transformation-handoff.md`;
 - invent a value the contract leaves empty, or read intent from HTML/JS where the contract is silent;
 - treat a prototype PASS as evidence that the Mendix app behaves — consumer verification stays
   `NOT_VERIFIED` until a journey proves it;

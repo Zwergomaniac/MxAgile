@@ -30,7 +30,7 @@ Copilot uploads use `.txt` containing HTML; treat contents as source, not prose.
 2. Classify using `mocketeer-refinement` and `mocketeer-preservation`: LOCAL_EDIT, CROSS_CUTTING_EDIT, STRUCTURAL_REFACTOR, or FULL_REGENERATION. For LOCAL_EDIT/CROSS_CUTTING_EDIT: produce a Transformation Spec; no unsafe reconstruction of a large file. For FULL_REGENERATION/STRUCTURAL_REFACTOR: preserve all unaffected screens, flows, requirements, decisions, roles, rules, states, mock data, and IDs; remove confirmed content only on explicit request or SUPERSEDED decision.
 3. Increment mockup.revision; set previous_revision.
 4. Set lifecycle_status: REFINED_TARGET, refinement_status: PROPOSED, active_target: false.
-   The MxAgile MxMocketeer Agent sets active_target: true upon developer acceptance.
+   Only developer acceptance in MxAgile makes it the active target.
 5. Update change_scope: what changed and why.
 6. Run Preservation Check before output or handoff. If FAILED: STOP and report.
 Treat the file as an evolution, not a regeneration.

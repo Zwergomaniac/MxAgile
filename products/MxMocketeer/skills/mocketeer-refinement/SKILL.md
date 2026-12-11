@@ -222,7 +222,7 @@ file mutation capability), output the following handoff after the normal output 
 ```
 <!-- MXMOCKETEER TRANSFORMATION HANDOFF
      This transformation spec requires a file-capable agent to execute.
-     Do not apply manually. Use the MxAgile MxMocketeer Agent or repository
+     Do not apply manually. Use the MxAgile Extension transformation tool or repository
      transformation tooling with the spec below.
      source_revision: N
      target_revision: N+1
@@ -234,7 +234,7 @@ file mutation capability), output the following handoff after the normal output 
 
 The handoff:
 - Preserves the complete refinement intent; the user need not re-explain the change.
-- Is machine-readable by the repository MxMocketeer Agent (Phase 6).
+- Is machine-readable by the MxAgile Extension transformation tool (Phase 6).
 - Includes the updated Design Contract fields (revision, change_scope, affected IDs)
   even though the HTML file itself is not yet updated.
 - Does NOT claim the revision is complete — refinement_status remains PROPOSED until
@@ -245,7 +245,7 @@ The handoff:
 2. The complete Transformation Spec JSON block.
 3. Updated Design Contract delta: affected_contract_ids, affected_screens,
    new revision number, change_scope, revision_delta skeleton.
-4. Explicit instruction: "Apply using the MxAgile MxMocketeer Agent."
+4. Explicit instruction: "Apply using the MxAgile Extension transformation tool."
 
 ---
 
@@ -259,7 +259,7 @@ Upon successful execution:
 - mockup.previous_revision set to source_revision
 - lifecycle_status: REFINED_TARGET
 - refinement_status: PROPOSED (ACCEPTED only on developer confirmation + DEC-NNN)
-- active_target: false (set to true by MxAgile MxMocketeer Agent on acceptance)
+- active_target: false (the target becomes active only on developer acceptance in MxAgile)
 - revision_history entry appended (only actually-changed IDs recorded)
 - revision_delta.effects[] contains only actual changes (not all targeted elements
   if their content was already correct or if they were no-op matches)

@@ -1,13 +1,18 @@
 {
+  "note": "Files imported from MxAgile. Since decision D6(b) on 2026-12-11 the extension is their canonical home; hashes are the state at import, kept to show what changed since.",
   "source_repository": "MxAgile",
   "source_commit": "93866ce3a341a1b0d507829174dce660f6703aef",
+  "imported_at": "2026-12-11",
   "paths": [
     "products/MxMocketeer",
     ".mxagile/schemas/business-flow.schema.json",
     ".mxagile/schemas/test-contract.schema.json",
-    "scripts/mermaid_generator.py"
+    "scripts/mermaid_generator.py",
+    "scripts/apply-transformation-spec.ps1",
+    "tests/test-transformation-behavioral.ps1",
+    "tests/fixtures/transformation"
   ],
-  "files": {
+  "files_at_import": {
     ".mxagile/schemas/business-flow.schema.json": "40a31123134a6f28eec0326bebf0755a8fa35ca0cee7dcb5272c4e56a52c46d0",
     ".mxagile/schemas/test-contract.schema.json": "bb4562deb0779bf4372831907c2175c362b28d5add29e858ce1ece3e48ac8c64",
     "products/MxMocketeer/README.md": "434159c1f1fed069b376fef35f5cd7e38e4836b150542ff5e085d966c4876df0",
@@ -30,6 +35,16 @@
     "products/MxMocketeer/tests/test-mocketeer-validation.ps1": "92aaead672b8510acda194a0ad3aa593924ba8a3347072fd05f4f6a9b11c5d9e",
     "products/MxMocketeer/tests/test-transformations.ps1": "838a9defe898fc1d7b991957324eb136e8a04436cd9ecc79b9f18fa0d070b718",
     "products/MxMocketeer/tests/test_mocketeer_skills.py": "8526cf8ae6dca226550e6d541385872e8310c9b6e3862f9500255162154a3248",
-    "scripts/mermaid_generator.py": "67a3868d7d4be4af89d230e09c67cf67a12a88a47998073d79e9ab91dd80edf7"
+    "scripts/apply-transformation-spec.ps1": "e6043f005c40d9c0c161359fe1e9dcd72b1ffc972691258a741718cbacb41fc2",
+    "scripts/mermaid_generator.py": "67a3868d7d4be4af89d230e09c67cf67a12a88a47998073d79e9ab91dd80edf7",
+    "tests/fixtures/transformation/revision-11-mockup.html": "21b608bf13561f4e7c44380fe18bdd56eb6ebd39a4828a14049797e20c10df4d",
+    "tests/fixtures/transformation/txspec-cross-cutting.json": "a747fc6f3eca1348fd34351104ba3d0c0d35a16d87429aea17ffcce1893e24d5",
+    "tests/fixtures/transformation/txspec-extra-target.json": "c17ce2bb83c667bcec308dea0df91db56d347cfa092c262b8485250dafafc687",
+    "tests/fixtures/transformation/txspec-local-edit.json": "744fcc60af70a87046f2ad543e76cb5a9948da2e64b7fa31835b55bfa80d4b94",
+    "tests/fixtures/transformation/txspec-m365-handoff.json": "5ff3f2db352bd033cdcc88fdfba748600affed163b08dd161d603d8fa78a488c",
+    "tests/fixtures/transformation/txspec-missing-target.json": "ef8b8adaa8c7ba99e585cd16a2f34407cbfeac20c36dbfb49bac363a23ddf497",
+    "tests/fixtures/transformation/txspec-precondition-mismatch.json": "ef50ad170ffe7263e45508a21ee5687d3e1723519d425308ed2958fe76d11cff",
+    "tests/fixtures/transformation/txspec-stable-id-mismatch.json": "3d8828cbbd0012ae6ab003c0c9782a06b501b8d560a9459fff67f21bce5c770e",
+    "tests/test-transformation-behavioral.ps1": "cdd0506990270ff1c48f4f4845469424293180cc060a74b0075859c2e3cccbe2"
   }
 }

@@ -16,6 +16,11 @@ Commands (all read-only except `extract`, which only writes into --out):
                           write one screen (the element with data-mx-screen=SCREEN-ID plus the
                           mockup's <style> blocks) as a standalone wireframe, e.g. for the
                           toolkit's design/wireframes/<Page>.html and page-fidelity.js
+  diff    OLD NEW         ids added, removed and changed between two revisions; removals the
+                          new revision does not declare, and likely renamed stable ids, are
+                          flagged (exit 1)
+  handoff FILE --out SPEC save the <script id="mocketeer-transformation-spec"> block of a
+                          Copilot answer as JSON for scripts/apply-transformation-spec.ps1
   extract FILE --out DIR  store an immutable copy: DIR/<mockup.id>/r<revision>/
                           source file, contract.json, index.md, manifest.json
 
@@ -51,18 +56,23 @@ EXTERNAL_REF_KEYS = {"evidence_refs", "source_refs"}
 ID_SHAPE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)+$")
 
 
-class SpecBlocks(HTMLParser):
-    """Collect the text of every <script id="mocketeer-spec"> element."""
+CONTRACT_BLOCK = "mocketeer-spec"
+HANDOFF_BLOCK = "mocketeer-transformation-spec"
 
-    def __init__(self, html: str):
+
+class SpecBlocks(HTMLParser):
+    """Collect the text of every <script id="<block_id>"> element."""
+
+    def __init__(self, html: str, block_id: str = CONTRACT_BLOCK):
         super().__init__(convert_charrefs=True)
+        self.block_id = block_id
         self.blocks: list[list[str]] = []
         self._current: list[str] | None = None
         self.feed(html)
         self.close()
 
     def handle_starttag(self, tag, attrs):
-        if tag == "script" and dict(attrs).get("id") == "mocketeer-spec":
+        if tag == "script" and dict(attrs).get("id") == self.block_id:
             self._current = []
             self.blocks.append(self._current)
 
@@ -167,13 +177,14 @@ class Unreadable(Exception):
     """The file holds no single parseable contract."""
 
 
-def load(path: Path) -> tuple[dict, bytes]:
+def load(path: Path, block_id: str = CONTRACT_BLOCK) -> tuple[dict, bytes]:
     raw = path.read_bytes()
-    blocks = SpecBlocks(raw.decode("utf-8-sig")).blocks
+    blocks = SpecBlocks(raw.decode("utf-8-sig"), block_id).blocks
+    what = "CONTRACT" if block_id == CONTRACT_BLOCK else "HANDOFF"
     if not blocks:
-        raise Unreadable("NO_CONTRACT: no <script id=\"mocketeer-spec\"> block")
+        raise Unreadable(f"NO_{what}: no <script id=\"{block_id}\"> block")
     if len(blocks) > 1:
-        raise Unreadable(f"DUPLICATE_CONTRACT: {len(blocks)} mocketeer-spec blocks; exactly one is allowed")
+        raise Unreadable(f"DUPLICATE_{what}: {len(blocks)} {block_id} blocks; exactly one is allowed")
     try:
         contract = json.loads("".join(blocks[0]))
     except json.JSONDecodeError as error:
@@ -355,6 +366,53 @@ def get(contract: dict, identity: str) -> dict:
     return {"id": identity, "found": hits, "referenced_by": referenced_by}
 
 
+def elements_by_id(contract: dict) -> dict[str, tuple[str, dict]]:
+    """id -> (top-level section, element) for every element carrying an id."""
+    found = {}
+    for path, obj in walk(contract):
+        for key in ID_KEYS:
+            value = obj.get(key)
+            if isinstance(value, str) and value and value not in found:
+                section = path[2:].split("[")[0].split(".")[0] if path != "$" else "$"
+                found[value] = (section, obj)
+    return found
+
+
+def diff(old: dict, new: dict) -> dict:
+    before, after = elements_by_id(old), elements_by_id(new)
+    added = sorted(set(after) - set(before))
+    removed = sorted(set(before) - set(after))
+    changed = sorted(i for i in set(before) & set(after)
+                     if json.dumps(before[i][1], sort_keys=True) != json.dumps(after[i][1], sort_keys=True))
+    declared_text = json.dumps({k: new.get(k) for k in ("revision_delta", "preservation", "revision_history")})
+    declared = [i for i in removed if i in declared_text]
+    superseding = {ref for _, key, ref in refs_of(new) if key in ("superseded_by", "replacement_ref", "replacement_refs")}
+    undeclared = [i for i in removed if i not in declared and i not in superseding]
+
+    def name_of(element):
+        return element.get("name") or element.get("title") or element.get("label")
+
+    renames = []
+    for gone in removed:
+        section, element = before[gone]
+        for new_id in added:
+            new_section, new_element = after[new_id]
+            if section == new_section and name_of(element) and name_of(element) == name_of(new_element):
+                renames.append({"old": gone, "new": new_id, "section": section, "name": name_of(element)})
+    by_section: dict[str, dict[str, list[str]]] = {}
+    for label, ids, source in (("added", added, after), ("removed", removed, before), ("changed", changed, after)):
+        for identity in ids:
+            by_section.setdefault(source[identity][0], {}).setdefault(label, []).append(identity)
+    return {
+        "old": {"id": (old.get("mockup") or {}).get("id"), "revision": (old.get("mockup") or {}).get("revision")},
+        "new": {"id": (new.get("mockup") or {}).get("id"), "revision": (new.get("mockup") or {}).get("revision")},
+        "by_section": by_section,
+        "removed_declared_by_new_revision": declared,
+        "removed_undeclared": undeclared,
+        "possible_renamed_stable_ids": renames,
+    }
+
+
 def safe_name(value) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(value)) or "unnamed"
 
@@ -393,9 +451,13 @@ def extract(path: Path, contract: dict, raw: bytes, out_root: Path) -> tuple[int
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "index", "get", "anchors", "screen", "extract"):
+    for name in ("check", "index", "get", "anchors", "screen", "diff", "handoff", "extract"):
         command = sub.add_parser(name)
         command.add_argument("file", type=Path)
+        if name == "diff":
+            command.add_argument("new_file", type=Path)
+        if name == "handoff":
+            command.add_argument("--out", type=Path, required=True)
         if name == "get":
             command.add_argument("id")
         if name == "screen":
@@ -407,7 +469,20 @@ def main(argv=None) -> int:
             command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "handoff":
+            spec, _ = load(args.file, HANDOFF_BLOCK)
+            if args.out.exists():
+                print(f"refused: {args.out} exists; choose a new file", file=sys.stderr)
+                return 3
+            args.out.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            print(f"written: {args.out}")
+            return 0
         contract, raw = load(args.file)
+        if args.command == "diff":
+            newer, _ = load(args.new_file)
+            result = diff(contract, newer)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 1 if result["removed_undeclared"] or result["possible_renamed_stable_ids"] else 0
     except Unreadable as error:
         print(str(error), file=sys.stderr)
         return 2
