@@ -80,7 +80,7 @@ def write_fixture(root: Path) -> dict[str, Path]:
     (b.parent / "img/logo.png").write_bytes(b"\x89PNG fake")
     (b.parent / "style.css").write_text(".screen{display:none}.screen.active{display:block}"
                                         "body{background:url('img/logo.png')}", encoding="utf-8")
-    (b.parent / "js/app.js").write_text("window.app={navigate:function(id){document.querySelectorAll('.screen')"
+    (b.parent / "js/app.js").write_text("const app={navigate:function(id){document.querySelectorAll('.screen')"
                                         ".forEach(function(s){s.classList.toggle('active',s.id===id)})},"
                                         "switchRole:function(r){window.roleSet=r}};"
                                         "document.addEventListener('DOMContentLoaded',function(){app.navigate('workspace')});",
@@ -134,12 +134,26 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((m["A>B"]["SCREEN-001"]["kind"], m["A>B"]["SCREEN-001"]["targets"][0]["id"]), ("MERGED", "SCREEN-010"))
         self.assertEqual(m["A>B"]["SCREEN-003"]["kind"], "SAME")
         self.assertEqual(m["A>C"]["SCREEN-001"]["kind"], "SPLIT")
-        self.assertEqual({t["id"] for t in m["A>C"]["SCREEN-001"]["targets"]}, {"SCREEN-020", "SCREEN-021"})
+        self.assertEqual({t["id"] for t in m["A>C"]["SCREEN-001"]["targets"] if not t.get("also")}, {"SCREEN-020", "SCREEN-021"})
         self.assertEqual(m["A>C"]["SCREEN-002"]["kind"], "SAME")
         self.assertEqual(m["A>C"]["SCREEN-003"]["kind"], "NONE")
         self.assertEqual(m["B>A"]["SCREEN-010"]["kind"], "SPLIT")
         self.assertEqual(m["C>A"]["SCREEN-021"]["kind"], "MERGED", "the filter lives on A's list together with more")
         self.assertEqual((m["C>A"]["SCREEN-022"]["kind"], m["C>A"]["SCREEN-022"]["confidence"]), ("NONE", "fixed"))
+
+    def test_inherited_requirement_screen_refs_do_not_undo_a_split(self):
+        for key in ("a", "c"):
+            text = self.paths[key].read_text(encoding="utf-8").replace(
+                '"goal": "See all sites", ', '"goal": "See all sites", "screen_refs": ["SCREEN-001"], ').replace(
+                '"goal": "Filter sites", ', '"goal": "Filter sites", "screen_refs": ["SCREEN-001"], ')
+            self.paths[key].write_text(text, encoding="utf-8")
+        text = self.paths["c"].read_text(encoding="utf-8").replace(
+            '"id": "SCREEN-020", "name": "All sites", "requirement_refs": ["REQ-001"]',
+            '"id": "SCREEN-001", "name": "All sites", "requirement_refs": ["REQ-001"]').replace(
+            'data-mx-screen="SCREEN-020"', 'data-mx-screen="SCREEN-001"')
+        self.paths["c"].write_text(text, encoding="utf-8")
+        m = self.matches()["matches"]["A>C"]["SCREEN-001"]
+        self.assertEqual((m["kind"], {t["id"] for t in m["targets"] if not t.get("also")}), ("SPLIT", {"SCREEN-001", "SCREEN-021"}))
 
     def test_partly_covered_screen(self):
         text = self.paths["a"].read_text(encoding="utf-8").replace('"requirement_refs": ["REQ-004"]',
@@ -262,9 +276,16 @@ const { chromium } = require('playwright');
   out.a_current = await current('A');
   await page.selectOption('#variant', 'B');
   await page.waitForTimeout(400);
+  out.b_notice = await page.textContent('#notice');
+  // quick successive requests: a superseded one must not fall back over the newer one
+  await page.selectOption('#role', 'ROLE-MANAGER');
+  await page.selectOption('#screen', 'SCREEN-003');
+  await page.selectOption('#role', 'ROLE-VIEWER');
+  await page.selectOption('#screen', 'SCREEN-010');
+  await page.waitForTimeout(900);
   out.b_current = await current('B');
   out.b_role = await frame('B').evaluate(() => window.roleSet);
-  out.b_notice = await page.textContent('#notice');
+  out.b_fallback_hidden = await frame('B').evaluate(() => document.querySelectorAll('[data-mx-compare-hidden]').length);
   await page.selectOption('#variant', 'A');
   await page.waitForTimeout(400);
   out.back_in_a = await current('A');
@@ -319,7 +340,8 @@ class CompareBrowserTests(unittest.TestCase):
         self.assertEqual(seen["a_hook_role"], "ROLE-VIEWER", "the documented hook receives the role")
         self.assertEqual(seen["a_current"], ["SCREEN-001"])
         self.assertEqual(seen["b_current"], ["SCREEN-010"], "merged screen in B")
-        self.assertEqual(seen["b_role"], "viewer", "app.switchRole adapter")
+        self.assertEqual(seen["b_role"], "viewer", "app.switchRole adapter, with app as a top-level const")
+        self.assertEqual(seen["b_fallback_hidden"], 0, "the mockup's own navigation was used, not the fallback")
         self.assertIn("combined with more content", seen["b_notice"])
         self.assertEqual(seen["back_in_a"], ["SCREEN-001"], "split back to A shows the first part")
         self.assertIn("split across several screens", seen["back_notice"])

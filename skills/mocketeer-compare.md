@@ -53,8 +53,10 @@ Rules (written down in `mocketeer-design-contract`, section Variants):
 For every screen of every variant, against every other variant, from these signals in order:
 
 1. a fixed mapping or `no_counterpart` in the set file — `fixed`;
-2. requirement overlap — `requirements`. A screen's requirements are its `requirement_refs`, the
-   `req_refs` of its actions, the requirements whose `screen_refs` name it, and the flow steps on it;
+2. requirement overlap — `requirements`. A screen's requirements are its own links: its
+   `requirement_refs`, the `req_refs` of its actions and the flow steps on it. `screen_refs` on a
+   requirement count only for a screen without own links, because a variant inherits them from
+   the base and so from the base's layout;
 3. the same screen id — `hint`;
 4. the same name (letters and digits, case ignored) — `hint`.
 
@@ -115,7 +117,7 @@ The bridge tries, in order:
 1. `window.mocketeer.showScreen(screenId, roleId)` — the documented hook. A mockup that needs
    setup to show a screen (log-in state, a selected record) should offer it;
 2. the mockup's own navigation: `app.switchRole(<role without ROLE->)` and `app.navigate(<element id>)`
-   when `window.app` has them;
+   when a global `app` has them (a top-level `const app` counts);
 3. a fallback that unhides the screen's `[data-mx-screen]` element and hides its siblings.
 
 The fallback can show a screen that the mockup would render with data first; then the screen

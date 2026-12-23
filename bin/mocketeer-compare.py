@@ -73,20 +73,30 @@ def norm(text) -> str:
 
 
 def screen_requirements(contract: dict) -> dict[str, set[str]]:
-    """screen id -> requirement ids the screen realises, from every place the contract says so."""
+    """screen id -> requirement ids the screen realises.
+
+    The screen's own links count first: its requirement_refs, its actions' req_refs and the flow
+    steps on it. requirements[].screen_refs count only for screens without own links, because a
+    variant inherits its requirements, screen_refs included, from the base and so from the base's
+    layout.
+    """
     found: dict[str, set[str]] = {}
     for screen in contract.get("screens") or []:
         refs = set(screen.get("requirement_refs") or screen.get("req_refs") or [])
         for action in screen.get("actions") or []:
             refs.update(action.get("req_refs") or action.get("requirement_refs") or [])
         found[screen.get("id")] = refs
-    for requirement in contract.get("requirements") or []:
-        for screen_id in requirement.get("screen_refs") or []:
-            found.setdefault(screen_id, set()).add(requirement.get("id"))
     for flow in contract.get("flows") or []:
         for step in flow.get("steps") or []:
             if step.get("screen_ref"):
                 found.setdefault(step["screen_ref"], set()).update(step.get("req_refs") or flow.get("req_refs") or [])
+    fallback: dict[str, set[str]] = {}
+    for requirement in contract.get("requirements") or []:
+        for screen_id in requirement.get("screen_refs") or []:
+            fallback.setdefault(screen_id, set()).add(requirement.get("id"))
+    for screen_id, refs in fallback.items():
+        if not found.get(screen_id):
+            found[screen_id] = refs
     return found
 
 
@@ -147,11 +157,17 @@ def match_screen(screen: dict, target: dict, fixed: dict, intended_none: dict) -
                         "targets": [{"id": best["id"], "coverage": 1.0}]
                         + [{"id": o["id"], "coverage": round(len(own & set(o["reqs"])) / len(own), 2), "also": True}
                            for o in others]}
-            covered = set().union(*(own & set(c[3]["reqs"]) for c in candidates))
-            kind = "SPLIT" if covered == own and len(candidates) > 1 else "PARTIAL"
+            covered: set[str] = set()
+            parts, rest = [], []
+            for c in candidates:  # greedy: the smallest set of screens that covers what can be covered
+                gain = (own & set(c[3]["reqs"])) - covered
+                (parts if gain else rest).append(c)
+                covered |= gain
+            kind = "SPLIT" if covered == own and len(parts) > 1 else "PARTIAL"
             return {"kind": kind, "confidence": "requirements", "signal": "requirements",
                     "coverage": round(len(covered) / len(own), 2),
-                    "targets": [{"id": c[3]["id"], "coverage": round(c[0] / len(own), 2)} for c in candidates]}
+                    "targets": [{"id": c[3]["id"], "coverage": round(c[0] / len(own), 2)} for c in parts]
+                    + [{"id": c[3]["id"], "coverage": round(c[0] / len(own), 2), "also": True} for c in rest]}
     if screen["id"] in by_id:
         return {"kind": "SAME", "confidence": "hint", "signal": "same screen id",
                 "targets": [{"id": screen["id"], "coverage": None}]}
@@ -386,20 +402,7 @@ BRIDGE = """<script id="mx-compare-bridge">
     return leaf.length ? leaf[0].getAttribute('data-mx-screen') : null;
   }
   function roleName(roleId) { return String(roleId || '').replace(/^ROLE-/, '').toLowerCase(); }
-  function show(id, role) {
-    var el = document.querySelector('[data-mx-screen="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
-    if (!el) return 'missing';
-    document.querySelectorAll('[data-mx-compare-hidden]').forEach(function (s) { s.hidden = false; s.removeAttribute('data-mx-compare-hidden'); });
-    var hook = window.mocketeer && window.mocketeer.showScreen;
-    if (typeof hook === 'function') { try { hook(id, role || null); return 'hook'; } catch (e) {} }
-    var app = window.app;
-    if (app && typeof app.navigate === 'function' && el.id) {
-      try {
-        if (role && typeof app.switchRole === 'function') app.switchRole(roleName(role));
-        app.navigate(el.id);
-        if (current() === id) return 'app.navigate';
-      } catch (e) {}
-    }
+  function fallback(el) {
     screens().forEach(function (s) {
       if (s !== el && !s.contains(el) && !el.contains(s) && !s.hidden) {
         s.hidden = true; s.setAttribute('data-mx-compare-hidden', ''); s.classList.remove('screen--active', 'active');
@@ -407,15 +410,39 @@ BRIDGE = """<script id="mx-compare-bridge">
     });
     for (var p = el; p && p !== document.body; p = p.parentElement) { p.hidden = false; }
     el.classList.add('screen--active', 'active');
-    el.style.display = el.style.display === 'none' ? '' : el.style.display;
-    return 'fallback';
+    if (el.style.display === 'none') el.style.display = '';
+  }
+  var request = 0;
+  function show(id, role, done) {
+    var mine = ++request;
+    var el = document.querySelector('[data-mx-screen="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
+    if (!el) return done('missing');
+    document.querySelectorAll('[data-mx-compare-hidden]').forEach(function (s) { s.hidden = false; s.removeAttribute('data-mx-compare-hidden'); });
+    var hook = window.mocketeer && window.mocketeer.showScreen;
+    if (typeof hook === 'function') { try { hook(id, role || null); return done('hook'); } catch (e) {} }
+    // a top-level `const app = ...` is a global binding but not a window property
+    var api = (typeof app !== 'undefined' && app) || window.app;
+    if (api && typeof api.navigate === 'function' && el.id) {
+      try {
+        if (role && typeof api.switchRole === 'function') api.switchRole(roleName(role));
+        api.navigate(el.id);
+        // the mockup may animate the change: give it time before falling back
+        return setTimeout(function () {
+          if (mine !== request) return done('superseded');
+          if (current() === id) { done('app.navigate'); } else { fallback(el); done('fallback'); }
+        }, 600);
+      } catch (e) {}
+    }
+    fallback(el);
+    done('fallback');
   }
   function tell(message) { message.mxCompare = message.mxCompare || 'here'; message.label = label; parent.postMessage(message, '*'); }
   addEventListener('message', function (event) {
     var d = event.data || {};
     if (d.mxCompare === 'show') {
-      var how = show(d.screen, d.role);
-      setTimeout(function () { tell({ mxCompare: 'shown', screen: d.screen, how: how, current: current() }); }, 50);
+      show(d.screen, d.role, function (how) {
+        setTimeout(function () { tell({ mxCompare: 'shown', screen: d.screen, how: how, current: current() }); }, 50);
+      });
     } else if (d.mxCompare === 'where') {
       tell({ current: current() });
     }
@@ -515,7 +542,8 @@ iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
     } else {
       post(label, main[0].id); fillScreens();
       notice(esc(name(from, screen)) + ' is ' + KIND[m.kind] + ' in ' + esc(label) + hint + ': ' +
-             main.map(function (t) { return chooser(label, t); }).join(''));
+             main.map(function (t) { return chooser(label, t); }).join('') +
+             (m.targets.length > main.length ? ' Also on: ' + m.targets.filter(function (t) { return t.also; }).map(function (t) { return chooser(label, t); }).join('') : ''));
     }
   }
   function chooser(label, t) {
