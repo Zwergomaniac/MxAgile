@@ -21,4 +21,5 @@ rewrites them). Edit the rows between the markers; the vendor script copies exac
 | Showing stored mockup contracts or parity results to people (an HTML page, e.g. for mx-office's Documents view) | `skills/mocketeer-contract-map.md` |
 | Concord (`concord-v2-mcp`) is installed, `mx merge` stops on model conflicts, or a model change must go through an open Studio Pro | `skills/concord.md` |
 | Setting up a company brain (glossary, module descriptions, process pictures, company knowledge for MxMocketeer), updating the extension in it, or bringing brain and extension into an existing project for the first time | `skills/company-brain-setup.md` |
+| Comparing two or more mockup variants (alternative UX for the same requirements), setting up a comparison set, or choosing between variants | `skills/mocketeer-compare.md` |
 <!-- MXAGILE-EXT:ROWS:END -->

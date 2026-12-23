@@ -494,6 +494,29 @@ During refinement:
 - `change_scope` lists only affected IDs.
 - Before output, compare before/after IDs. Unexpected loss: STOP and report.
 
+## Variants (optional, backward-compatible)
+A **variant** is an alternative UX for the same requirements, made to be compared with other
+variants. A **revision** develops one mockup further. Keep them apart:
+
+| | Revision | Variant |
+|---|---|---|
+| `mockup.id` | unchanged | new (e.g. `MOCKUP-EXAMPLE-VB`) |
+| `mockup.revision` | +1, `previous_revision` set | starts at 1 |
+| Origin | `previous_revision` | `mockup.variant_of: {"mockup_id": "MOCKUP-EXAMPLE", "revision": 1}` |
+| Must be preserved | everything in the Preservation Contract | requirements of the base: same ids, goals and acceptance criteria, statuses unchanged |
+| Free to change | only what the request names | screens, navigation, layout, interaction states, flows |
+
+Rules:
+- `variant_of` names the base mockup and its revision; it never names the variant itself.
+- A variant copies the base's `requirements[]` unchanged. A requirement the variant cannot meet
+  stays in the contract and is listed as a gap; a new requirement goes to the base first.
+- Screen ids of the base may be reused where a screen keeps the same purpose; equal ids are a
+  hint for comparison, never identity. New screens get new ids.
+- Each variant has its own revision line afterwards (`r1`, `r2`, …) under its own `mockup.id`.
+- Choosing a variant is a decision; the chosen variant becomes the line that is developed further.
+  Variants not chosen are kept, never deleted.
+- A mockup without `variant_of` is an independent line, as before.
+
 ## Privacy and Security
 No secrets, tokens, real credentials, or unnecessary personal data. Mark synthetic personal examples as mock data. Include sensitive technical information only when required for a design decision and explicitly approved.
 

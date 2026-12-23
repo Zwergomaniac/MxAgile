@@ -107,3 +107,7 @@ Doctor checks of the id map, `access_dimensions` vocabulary (M2/M3 did not need 
   `parallel-builds.md` merge order (`mxcli git merge`, `mx merge`, then Studio Pro). New: the
   project-root binding check and the refusal of a committed bridge token. No Concord server was
   available; only the launcher's behaviour is tested, with a fake server.
+- `bin/mocketeer-compare.py`, `skills/mocketeer-compare.md`, the optional `mockup.variant_of`
+  field (`products/MxMocketeer/skills/mocketeer-design-contract/SKILL.md`) and its check in
+  `mocketeer-extract.py` (variant comparison). New; no counterpart in MxAgile or the toolkit.
+  The rule that equal ids are a hint, never identity, is MxAgile's intake rule applied to screens.

@@ -266,6 +266,16 @@ def check(contract: dict) -> list[dict]:
         for entry in contract.get(section) or []:
             if isinstance(entry, dict) and "status" in entry and entry["status"] not in STATUSES:
                 findings.append({"code": "UNKNOWN_STATUS", "detail": f"{section} {entry.get('id', '?')}: {entry['status']}"})
+    mockup = contract.get("mockup") if isinstance(contract.get("mockup"), dict) else {}
+    if "variant_of" in mockup:
+        origin = mockup["variant_of"]
+        if not (isinstance(origin, dict) and isinstance(origin.get("mockup_id"), str) and origin["mockup_id"]
+                and isinstance(origin.get("revision"), int) and not isinstance(origin.get("revision"), bool)):
+            findings.append({"code": "MALFORMED_VARIANT_OF",
+                             "detail": "mockup.variant_of must be {\"mockup_id\": <id>, \"revision\": <integer>}"})
+        elif origin["mockup_id"] == mockup.get("id"):
+            findings.append({"code": "MALFORMED_VARIANT_OF",
+                             "detail": "mockup.variant_of names the mockup itself; a further development is a revision"})
     return findings
 
 

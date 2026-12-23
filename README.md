@@ -23,6 +23,7 @@ in charge.
 | M2 UI parity review | in | Seven-dimension parity of a built page against its screen in the accepted target (`skills/mocketeer-parity.md`, `bin/parity.py plan/check/html`), observe-before-mutate, reverse parity. Complements the toolkit's module review; the tool computes the overall, so a record cannot claim more than its evidence. Real-app parity not yet exercised. |
 | M3 Staleness | in | `mocketeer-extract.py stale` marks id-map rows CURRENT / STALE / REMOVED against the active target and lists UNMAPPED elements; parity records bound to an older revision turn STALE. Evidence strength stays the toolkit's (coverage ledger, journey proof); no second scale. |
 | M4 Concord | in | `skills/concord.md` (when Concord, when mxcli; configured ≠ healthy ≠ bound), `bin/start-concord-mcp.py` (binds only to this project, refuses a committed token, never prints it), `templates/concord/`. No live Concord server verified. |
+| Variant comparison | in | Two or more mockup variants of one base (same requirements, different UX) side by side in one switcher that keeps the screen and role (`bin/mocketeer-compare.py check/build`, `skills/mocketeer-compare.md`); screens matched 1:1, merged, split, partly or not at all, from requirement overlap. Comparison only: choosing is a decision, then `accept`. |
 | Office view | in | Zero-code mx-office integration: `mocketeer-extract.py report` and `parity.py html` write self-contained pages under `reports/` and `design/ui-reviews/` for its Documents view; decisions escalate through `office-workers escalate`. |
 
 ## Where it sits
@@ -74,6 +75,7 @@ skills/                   the extension's own skills
 bin/mocketeer-extract.py  read a mockup's contract: check, index, get, anchors, screen, diff,
                           handoff, extract, accept, stale, report
 bin/parity.py             page-vs-mockup parity records: plan, check, html
+bin/mocketeer-compare.py  compare mockup variants of one base: check, build (switcher + matrix)
 bin/start-concord-mcp.py  start Concord MCP for this project only, from a local untracked config
 templates/concord/        .mcp.json and VS Code mcp.json examples without secrets
 bin/vendor-into-brain.py  copy the extension into a company brain and route it

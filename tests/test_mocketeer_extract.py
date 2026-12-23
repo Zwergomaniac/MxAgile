@@ -96,6 +96,21 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(codes, {"UNSUPPORTED_SCHEMA_VERSION", "INCOMPLETE_CONTRACT", "DANGLING_REF", "DUPLICATE_ID", "UNKNOWN_STATUS"})
 
+    def test_variant_of_must_name_another_mockup_revision(self):
+        own_id = MINIMAL["mockup"]["id"]
+        cases = {"good": ({"mockup_id": "MOCKUP-OTHER", "revision": 1}, 0),
+                 "itself": ({"mockup_id": own_id, "revision": 1}, 1),
+                 "text": ("MOCKUP-OTHER@1", 1), "no revision": ({"mockup_id": "MOCKUP-OTHER"}, 1),
+                 "string revision": ({"mockup_id": "MOCKUP-OTHER", "revision": "1"}, 1)}
+        for name, (value, expected) in cases.items():
+            contract = json.loads(json.dumps(MINIMAL))
+            contract["mockup"]["variant_of"] = value
+            code, out, _ = run("check", self.write("v.html", mockup(contract)), "--json")
+            with self.subTest(name):
+                self.assertEqual(code, expected, out)
+                if expected:
+                    self.assertEqual({f["code"] for f in json.loads(out)["findings"]}, {"MALFORMED_VARIANT_OF"})
+
     def test_extract_is_immutable_per_revision(self):
         source = self.write("m.txt", mockup(MINIMAL))
         out = self.dir / "store"
